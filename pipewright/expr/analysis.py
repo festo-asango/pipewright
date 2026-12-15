@@ -113,3 +113,54 @@ def partition_conjuncts(node: Node, available: set[str] | frozenset[str]) -> tup
     for part in split_conjuncts(node):
         (pushable if referenced_columns(part) <= set(available) else remaining).append(part)
     return conjunction(pushable), conjunction(remaining)
+
+
+class _Renamer(NodeTransformer):
+    def __init__(self, mapping: Mapping[str, str]) -> None:
+        self.mapping = mapping
+
+    def visit_Column(self, node: Column) -> Node:
+        new_name = self.mapping.get(node.name)
+        if new_name is None or new_name == node.name:
+            return node
+        return Column(new_name, pos=node.pos, end=node.end)
+
+
+def rename_columns(node: Node, mapping: Mapping[str, str]) -> Node:
+    """Return ``node`` with column references renamed according to ``mapping``."""
+    return _Renamer(mapping).visit(node)
+
+
+class _Substituter(NodeTransformer):
+    def __init__(self, replacements: Mapping[str, Node]) -> None:
+        self.replacements = replacements
+
+    def visit_Column(self, node: Column) -> Node:
+        return self.replacements.get(node.name, node)
+
+
+def substitute(node: Node, replacements: Mapping[str, Node], *, max_rounds: int = 32) -> Node:
+    """Replace column references by expressions, e.g. to inline derived columns.
+
+    Replacements may themselves refer to other replaced columns; substitution
+    repeats until no replaced column remains.  Cyclic definitions raise
+    :class:`ExpressionError`.
+    """
+    current = node
+    for _ in range(max_rounds):
+        if not referenced_columns(current) & set(replacements):
+            return current
+        current = _Substituter(replacements).visit(current)
+    cycle = sorted(referenced_columns(current) & set(replacements))
+    raise ExpressionError(f"cyclic column definitions involving {', '.join(map(repr, cycle))}")
+
+
+def complexity(node: Node) -> dict[str, int]:
+    """Size metrics: node count, tree depth, column references and function calls."""
+    nodes = list(walk(node))
+    return {
+        "nodes": count_nodes(node),
+        "depth": depth(node),
+        "columns": sum(1 for n in nodes if isinstance(n, Column)),
+        "calls": sum(1 for n in nodes if isinstance(n, Call)),
+    }
