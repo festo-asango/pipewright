@@ -158,3 +158,44 @@ def run_summary(run: Mapping[str, Any], *, title: str | None = None) -> Report:
         if len(timed) >= 2:
             section.chart(bar_chart([n for n, _ in timed], [d for _, d in timed], horizontal=True, title="Step durations", value_format="duration"))
     return report
+
+
+def validation_summary(result: Mapping[str, Any], *, title: str = "Validation results") -> Report:
+    """Pass/fail overview of validation rule results, failures first by severity."""
+    _require(result, ("passed", "results"), "validation result")
+    results = list(result["results"])
+    for index, item in enumerate(results):
+        _require(item, ("rule", "passed"), f"results[{index}]")
+    failures = [r for r in results if not r["passed"]]
+    report = Report(title)
+    by_severity: dict[str, int] = {}
+    for item in failures:
+        severity = str(item.get("severity") or "error").lower()
+        by_severity[severity] = by_severity.get(severity, 0) + 1
+    pairs: list[tuple[str, Any]] = [("Overall", "passed" if result["passed"] else "failed"), ("Rules", len(results)), ("Passed", len(results) - len(failures))]
+    pairs.extend((f"Failed ({severity})", count) for severity, count in sorted(by_severity.items(), key=lambda kv: SEVERITY_RANK.get(kv[0], 9)))
+    report.key_values(pairs)
+    if not failures:
+        report.callout(f"All {_plural(len(results), 'rule')} passed.", "success")
+    else:
+        level = "error" if not result["passed"] else "warning"
+        report.callout(f"{format_integer(len(failures))} of {_plural(len(results), 'rule')} failed.", level)
+    ordered = sorted(results, key=lambda r: (bool(r["passed"]), SEVERITY_RANK.get(str(r.get("severity") or "error").lower(), 9)))
+    rows = [
+        {
+            "status": "pass" if r["passed"] else "FAIL",
+            "rule": str(r["rule"]),
+            "severity": str(r.get("severity") or ""),
+            "failing rows": r.get("failing_rows"),
+            "message": r.get("message") or "",
+        }
+        for r in ordered
+    ]
+    schema = Schema.of(status="string", rule="string", severity="string", **{"failing rows": "int"}, message="string")
+    report.table(Table(schema, rows), title="Rules", formats={"message": {"max_width": 60}})
+    counted = [(str(r["rule"]), r.get("failing_rows")) for r in failures if not is_null(r.get("failing_rows"))]
+    if len(counted) >= 2:
+        report.chart(bar_chart([n for n, _ in counted], [c for _, c in counted], horizontal=True, title="Failing rows per rule"))
+    elif len(counted) == 1:
+        report.paragraph(f"{code(counted[0][0])} failed on {format_number(counted[0][1])} rows.")
+    return report
