@@ -32,3 +32,134 @@ from .document import (
 from .inline import parse_inline, render_spans
 from .numfmt import format_integer
 from .textutil import Alignment, clean, display_width, fit_widths, indent, pad, truncate, underline, wrap
+
+
+@dataclasses.dataclass(frozen=True)
+class BoxStyle:
+    """Characters for one table border style.
+
+    Each rule is ``(left, horizontal, junction, right)``; ``vertical`` is
+    ``(left, inner, right)``.  Empty strings omit a border.
+    """
+
+    top: tuple[str, str, str, str]
+    header: tuple[str, str, str, str]
+    bottom: tuple[str, str, str, str]
+    vertical: tuple[str, str, str]
+    row: tuple[str, str, str, str] | None = None
+
+
+BOX_STYLES: dict[str, BoxStyle] = {
+    "unicode": BoxStyle(("┌", "─", "┬", "┐"), ("├", "─", "┼", "┤"), ("└", "─", "┴", "┘"), ("│", "│", "│"), ("├", "─", "┼", "┤")),
+    "rounded": BoxStyle(("╭", "─", "┬", "╮"), ("├", "─", "┼", "┤"), ("╰", "─", "┴", "╯"), ("│", "│", "│"), ("├", "─", "┼", "┤")),
+    "heavy": BoxStyle(("┏", "━", "┳", "┓"), ("┣", "━", "╋", "┫"), ("┗", "━", "┻", "┛"), ("┃", "┃", "┃"), ("┣", "━", "╋", "┫")),
+    "double": BoxStyle(("╔", "═", "╦", "╗"), ("╠", "═", "╬", "╣"), ("╚", "═", "╩", "╝"), ("║", "║", "║"), ("╟", "─", "╫", "╢")),
+    "ascii": BoxStyle(("+", "-", "+", "+"), ("+", "=", "+", "+"), ("+", "-", "+", "+"), ("|", "|", "|"), ("+", "-", "+", "+")),
+    "compact": BoxStyle(("", "", "", ""), ("", "─", " ", ""), ("", "", "", ""), ("", " ", "")),
+    "compact-ascii": BoxStyle(("", "", "", ""), ("", "-", " ", ""), ("", "", "", ""), ("", " ", "")),
+}
+
+_CALLOUT_ICONS = {
+    True: {"info": "ℹ", "warning": "⚠", "error": "✖", "success": "✔"},
+    False: {"info": "[i]", "warning": "[!]", "error": "[x]", "success": "[ok]"},
+}
+_UNDERLINES = {1: "=", 2: "-", 3: "~"}
+
+
+def inline_to_text(text: str) -> str:
+    """Inline markup as plain text: emphasis dropped, code kept in backticks, links as ``label (url)``."""
+    return render_spans(
+        parse_inline(text),
+        text=lambda t: t,
+        code=lambda t: f"`{t}`",
+        em=lambda t: t,
+        strong=lambda t: t,
+        link=lambda label, href: label if not href or label == href else f"{label} ({href})",
+    )
+
+
+def render_grid(
+    headers: list[str],
+    rows: list[list[str]],
+    aligns: list[Alignment],
+    *,
+    width: int = 100,
+    style: str = "unicode",
+    max_cell_width: int | None = 40,
+    column_limits: list[int | None] | None = None,
+    wrap_cells: bool = False,
+    row_lines: bool = False,
+) -> str:
+    """Draw a table of already formatted strings.
+
+    Column widths start at their content width (capped by ``max_cell_width``
+    or the per-column ``column_limits``) and are shrunk with
+    :func:`~pipewright.report.textutil.fit_widths` until the table fits in
+    ``width`` cells.  Overlong cells are truncated with an ellipsis, or
+    wrapped onto several lines when ``wrap_cells`` is true.
+    """
+    try:
+        box = BOX_STYLES[style]
+    except KeyError:
+        raise ConfigError(f"unknown table style {style!r}", details={"available": sorted(BOX_STYLES)}) from None
+    count = len(headers)
+    if any(len(r) != count for r in rows):
+        raise ConfigError("every table row needs one cell per header")
+    if count == 0:
+        return "(no columns)"
+    headers = [clean(h) for h in headers]
+    rows = [[clean(c, newlines="\n" if wrap_cells else " ") for c in row] for row in rows]
+    limits = column_limits or [None] * count
+    natural = []
+    for index in range(count):
+        column_cells = [headers[index]] + [r[index] for r in rows]
+        size = max(display_width(line) for cell in column_cells for line in cell.split("\n"))
+        cap = limits[index] or max_cell_width
+        natural.append(max(1, min(size, cap) if cap else size))
+    pad_cells = 0 if style.startswith("compact") else 2
+    chrome = sum(display_width(v) for v in box.vertical[::2]) + display_width(box.vertical[1]) * (count - 1) + pad_cells * count
+    minimum = [min(max(display_width(h), 3), 8) for h in headers]
+    widths = fit_widths(natural, max(count, width - chrome), minimum)
+
+    def cell_lines(text: str, column: int) -> list[str]:
+        size = widths[column]
+        if wrap_cells:
+            return wrap(text, size) or [""]
+        return [truncate(text, size)]
+
+    def rule(parts: tuple[str, str, str, str]) -> str | None:
+        left, fill, joint, right = parts
+        if not fill:
+            return None
+        spans = [fill * (w + pad_cells) for w in widths]
+        return (left + joint.join(spans) + right).rstrip()
+
+    def line(cells: list[list[str]], line_index: int) -> str:
+        left, inner, right = box.vertical
+        space = " " if pad_cells else ""
+        texts = []
+        for column, lines in enumerate(cells):
+            text = lines[line_index] if line_index < len(lines) else ""
+            texts.append(f"{space}{pad(text, widths[column], aligns[column])}{space}")
+        return (left + inner.join(texts) + right).rstrip()
+
+    out = []
+    top = rule(box.top)
+    if top:
+        out.append(top)
+    header_cells = [cell_lines(h, i) for i, h in enumerate(headers)]
+    out.extend(line(header_cells, k) for k in range(max(len(c) for c in header_cells)))
+    separator = rule(box.header)
+    if separator:
+        out.append(separator)
+    for number, row in enumerate(rows):
+        if row_lines and number and box.row:
+            between = rule(box.row)
+            if between:
+                out.append(between)
+        cells = [cell_lines(text, i) for i, text in enumerate(row)]
+        out.extend(line(cells, k) for k in range(max(len(c) for c in cells)))
+    bottom = rule(box.bottom)
+    if bottom:
+        out.append(bottom)
+    return "\n".join(out)
