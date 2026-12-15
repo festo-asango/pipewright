@@ -259,3 +259,10 @@ def validate_pipeline(pipeline: Any, *, check_components: bool = True, load_comp
     if check_components and load_components:
         load_builtin_components()
     return _Checker(pipeline, check_components).run()
+
+
+def check_pipeline(pipeline: Any, *, check_components: bool = True) -> ValidationReport:
+    """Validate and raise on errors; returns the report (with warnings) otherwise."""
+    report = validate_pipeline(pipeline, check_components=check_components)
+    report.raise_for_errors()
+    return report
