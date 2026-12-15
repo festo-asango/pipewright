@@ -282,3 +282,64 @@ def resolve_params(
         summary = problems[0] if len(problems) == 1 else f"{len(problems)} parameter problems: " + "; ".join(problems)
         raise ConfigError(summary, details={"problems": problems})
     return resolved
+
+
+def parse_param_assignments(items: Iterable[str]) -> dict[str, str]:
+    """Parse ``NAME=VALUE`` strings (e.g. from ``--param``) into a dictionary."""
+    result: dict[str, str] = {}
+    for item in items:
+        name, sep, value = item.partition("=")
+        name = name.strip()
+        if not sep or not name:
+            raise ConfigError(f"parameter assignment {item!r} must look like NAME=VALUE", details={"value": item})
+        if not PARAM_NAME_RE.match(name):
+            raise ConfigError(f"invalid parameter name {name!r} in {item!r}", details={"param": name})
+        result[name] = value.strip()
+    return result
+
+
+def find_param_references(value: Any) -> set[str]:
+    """Names of all ``${param.NAME}`` placeholders inside ``value``."""
+    found: set[str] = set()
+    if isinstance(value, str):
+        found.update(m.group("name") for m in PARAM_REF_RE.finditer(value))
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            found |= find_param_references(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            found |= find_param_references(item)
+    return found
+
+
+def substitute_params(value: Any, params: Mapping[str, Any], *, where: str = "value") -> Any:
+    """Replace ``${param.NAME}`` placeholders in ``value``.
+
+    A string consisting of a single placeholder takes the parameter's typed
+    value; embedded placeholders are formatted as text.  Unresolved
+    placeholders raise a :class:`ConfigError` naming ``where``.
+    """
+    present = {k: ("" if v is None else v) for k, v in params.items()}
+    result = interpolate(value, {}, params=present)
+    leftover = find_param_references(result)
+    if leftover:
+        name = sorted(leftover)[0]
+        hint = suggest(name, params)
+        message = f"{where} references undefined parameter {name!r}"
+        if hint:
+            message += f"; did you mean {hint!r}?"
+        raise ConfigError(message, details={"param": name, "where": where})
+    return result
+
+
+def substitute_options(options: Mapping[str, Any], params: Mapping[str, Any], *, step: str) -> dict[str, Any]:
+    """Substitute parameters in every option of ``step``, naming the option on error."""
+    return {
+        key: substitute_params(value, params, where=f"option {key!r} of step {step!r}")
+        for key, value in options.items()
+    }
+
+
+def mask_params(params: Mapping[str, Any], specs: Mapping[str, ParamSpec]) -> dict[str, Any]:
+    """Copy of ``params`` with secret values replaced by ``***``."""
+    return {name: specs[name].display(value) if name in specs else value for name, value in params.items()}
