@@ -162,3 +162,54 @@ class CompiledExpr:
 
 def _rebuild(source: str, schema: Schema | None, params: dict[str, Any], optimized: bool, mode: str) -> CompiledExpr:
     return compile_expr(source, schema, params=params, optimize=optimized, mode=mode)
+
+
+def compile_expr(
+    source: str | Node,
+    schema: Schema | None = None,
+    *,
+    params: Mapping[str, Any] | None = None,
+    optimize: bool = True,
+    mode: str = "compiled",
+    strict: bool = False,
+) -> CompiledExpr:
+    """Parse, type check, optimize and compile ``source``.
+
+    ``schema`` supplies column types; columns missing from it raise
+    :class:`~pipewright.core.errors.ColumnNotFoundError`.  ``params`` binds
+    ``$name`` placeholders to constant values.  ``mode`` selects the closure
+    compiler (default) or the tree-walking interpreter.  With ``strict``
+    type-checking warnings are raised as errors too.
+    """
+    if mode not in MODES:
+        raise ExpressionError(f"unknown evaluation mode {mode!r}; use one of {', '.join(MODES)}")
+    tree, text = _tree_and_text(source)
+    if params:
+        tree = bind_parameters(tree, params, source=text)
+    report = check(tree, schema, source=text)
+    report.raise_first()
+    if strict and report.warnings:
+        raise report.warnings[0]
+    rules: list[str] = []
+    plan = tree
+    if optimize:
+        optimizer = Optimizer(schema)
+        plan = optimizer.optimize(tree)
+        rules = optimizer.applied
+    if mode == "compiled":
+        fn = Compiler(text).compile(plan)
+    else:
+        fn = functools.partial(Evaluator(text).evaluate, plan)
+    return CompiledExpr(
+        text,
+        tree,
+        plan,
+        fn,
+        output_type=report.output_type,
+        warnings=report.warnings,
+        schema=schema,
+        params=params,
+        mode=mode,
+        optimized=optimize,
+        rules=rules,
+    )
