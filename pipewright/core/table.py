@@ -294,3 +294,48 @@ class Table:
         return counts
 
     # -- rendering ----------------------------------------------------------
+
+    def pretty(self, max_rows: int = 20, max_width: int = 30) -> str:
+        """Plain-text grid, truncated to ``max_rows`` rows."""
+        names = self.columns
+        shown = self._rows[:max_rows]
+        cells = [[_cell(row[n], max_width) for n in names] for row in shown]
+        widths = [len(n) for n in names]
+        for line in cells:
+            widths = [max(w, len(c)) for w, c in zip(widths, line)]
+        sep = "+" + "+".join("-" * (w + 2) for w in widths) + "+"
+        out = [sep, "| " + " | ".join(n.ljust(w) for n, w in zip(names, widths)) + " |", sep]
+        for line in cells:
+            out.append("| " + " | ".join(c.ljust(w) for c, w in zip(line, widths)) + " |")
+        out.append(sep)
+        if len(self._rows) > max_rows:
+            out.append(f"... {len(self._rows) - max_rows} more rows")
+        return "\n".join(out)
+
+
+def _cell(value: Any, max_width: int) -> str:
+    text = "null" if value is None else str(value)
+    text = text.replace("\n", "\\n")
+    if len(text) > max_width:
+        text = text[: max_width - 1] + "…"
+    return text
+
+
+def _hashable(value: Any) -> Any:
+    if isinstance(value, list):
+        return tuple(_hashable(v) for v in value)
+    if isinstance(value, dict):
+        return tuple(sorted((k, _hashable(v)) for k, v in value.items()))
+    if isinstance(value, set):
+        return frozenset(value)
+    return value
+
+
+def _infer_or_any(values: Iterable[Any]) -> DataType:
+    dtype = infer_type(values)
+    return DataType.ANY if dtype is DataType.NULL else dtype
+
+
+def hashable(value: Any) -> Any:
+    """Public alias of the hashing helper used by grouping operations."""
+    return _hashable(value)
