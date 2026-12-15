@@ -251,3 +251,33 @@ class FiscalCalendar:
         start, _ = self.year_bounds(fiscal_year)
         first = add_months(start, 3 * (q - 1))
         return first, add_months(first, 3) - dt.timedelta(days=1)
+
+
+def get_zone(name: str | dt.tzinfo) -> dt.tzinfo:
+    """Resolve an IANA zone name (``"Europe/Berlin"``) or ``"UTC"``; tzinfo objects pass through."""
+    if isinstance(name, dt.tzinfo):
+        return name
+    if name.upper() in ("UTC", "Z", "GMT"):
+        return dt.timezone.utc
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ConfigError(f"unknown time zone {name!r}", details={"zone": name}) from None
+
+
+def localize(value: dt.datetime, zone: str | dt.tzinfo) -> dt.datetime:
+    """Attach ``zone`` to a naive datetime (wall-clock time is kept).
+
+    Aware datetimes are rejected because re-labelling them would silently
+    change the instant they represent; use :func:`to_timezone` instead.
+    """
+    if value.tzinfo is not None:
+        raise ConfigError("localize expects a naive datetime", details={"value": value.isoformat()})
+    return value.replace(tzinfo=get_zone(zone))
+
+
+def to_timezone(value: dt.datetime, zone: str | dt.tzinfo, *, assume: str | dt.tzinfo = "UTC") -> dt.datetime:
+    """Convert to ``zone``; naive inputs are first interpreted in ``assume`` (UTC by default)."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=get_zone(assume))
+    return value.astimezone(get_zone(zone))
