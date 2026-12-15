@@ -105,3 +105,56 @@ class TokenBucket(Limiter):
             self._refill()
             missing = tokens - self._tokens
             return max(0.0, missing / self.rate)
+
+
+class SlidingWindowLimiter(Limiter):
+    """At most ``limit`` acquisitions in any trailing ``window`` seconds."""
+
+    def __init__(self, limit: int, window: float, *, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+        if limit < 1 or window <= 0:
+            raise ConfigError("sliding window needs limit >= 1 and window > 0", details={"limit": limit, "window": window})
+        self.limit = int(limit)
+        self.window = float(window)
+        self._clock = clock
+        self._sleep = sleep
+        self._events: collections.deque[float] = collections.deque()
+        self._lock = threading.Lock()
+
+    def _expire(self, now: float) -> None:
+        cutoff = now - self.window
+        while self._events and self._events[0] <= cutoff:
+            self._events.popleft()
+
+    def _check(self, tokens: float) -> int:
+        count = int(tokens)
+        if count != tokens or count < 1 or count > self.limit:
+            raise ConfigError(f"cannot acquire {tokens!r} slot(s) from a window of limit {self.limit}", details={"tokens": tokens})
+        return count
+
+    @property
+    def remaining(self) -> int:
+        """Acquisitions still allowed in the current window."""
+        with self._lock:
+            self._expire(self._clock())
+            return self.limit - len(self._events)
+
+    def try_acquire(self, tokens: float = 1) -> bool:
+        count = self._check(tokens)
+        with self._lock:
+            now = self._clock()
+            self._expire(now)
+            if len(self._events) + count > self.limit:
+                return False
+            self._events.extend([now] * count)
+            return True
+
+    def wait_time(self, tokens: float = 1) -> float:
+        count = self._check(tokens)
+        with self._lock:
+            now = self._clock()
+            self._expire(now)
+            excess = len(self._events) + count - self.limit
+            if excess <= 0:
+                return 0.0
+            return max(0.0, self._events[excess - 1] + self.window - now)
