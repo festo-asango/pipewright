@@ -277,3 +277,68 @@ class RunStore:
         if record is None:
             raise NotFoundError(f"step of run {run_id!r}", step, [s.step for s in self.steps(run_id)])
         return record
+
+    def steps(self, run_id: str) -> list[StepRunRecord]:
+        rows = self.db.query("SELECT * FROM step_runs WHERE run_id = ? ORDER BY started_at, id", (run_id,))
+        return [StepRunRecord.from_row(row) for row in rows]
+
+    # -- analytics -------------------------------------------------------------------
+
+    def durations(
+        self, pipeline: str, *, limit: int = 100, status: RunStatus | str | None = RunStatus.SUCCESS
+    ) -> list[tuple[str, float]]:
+        """``(run_id, seconds)`` of the most recent finished runs."""
+        runs = self.list_runs(pipeline=pipeline, status=status, limit=limit)
+        return [(r.run_id, r.duration) for r in runs if r.duration is not None]
+
+    def duration_stats(self, pipeline: str, *, limit: int = 100) -> dict[str, Any]:
+        values = [seconds for _, seconds in self.durations(pipeline, limit=limit)]
+        if not values:
+            return {"count": 0, "mean": None, "min": None, "max": None, "p50": None, "p90": None, "stdev": None}
+        return {
+            "count": len(values),
+            "mean": statistics.fmean(values),
+            "min": min(values),
+            "max": max(values),
+            "p50": percentile(values, 0.5),
+            "p90": percentile(values, 0.9),
+            "stdev": statistics.stdev(values) if len(values) > 1 else 0.0,
+        }
+
+    def status_counts(self, *, pipeline: str | None = None, since: _dt.datetime | str | None = None) -> dict[str, int]:
+        where, params = self._run_filters(pipeline=pipeline, since=since)
+        rows = self.db.query(f"SELECT status, COUNT(*) AS n FROM runs{where} GROUP BY status ORDER BY status", params)
+        return {row["status"]: row["n"] for row in rows}
+
+    # -- retention ---------------------------------------------------------------------
+
+    def purge(
+        self,
+        *,
+        older_than: _dt.timedelta | _dt.datetime,
+        keep_last: int = 0,
+        pipeline: str | None = None,
+        status: RunStatus | str | Iterable[RunStatus | str] | None = None,
+    ) -> int:
+        """Delete finished runs started before a cut-off.
+
+        ``older_than`` is an age (relative to the store's clock) or an
+        absolute instant.  The newest ``keep_last`` runs of every pipeline
+        are always kept.  Running runs are never deleted.  Returns the
+        number of runs removed (their steps and lineage go with them).
+        """
+        if keep_last < 0:
+            raise CatalogError(f"keep_last must not be negative, got {keep_last}")
+        cutoff = self.clock() - older_than if isinstance(older_than, _dt.timedelta) else older_than
+        where, params = self._run_filters(pipeline=pipeline, status=status, until=cutoff)
+        terminal = [s.value for s in RunStatus if s.is_terminal]
+        where += (" AND " if where else " WHERE ") + f"status IN ({', '.join('?' for _ in terminal)})"
+        params.extend(terminal)
+        if keep_last:
+            where += (
+                " AND run_id NOT IN (SELECT run_id FROM (SELECT run_id, ROW_NUMBER() OVER "
+                "(PARTITION BY pipeline ORDER BY started_at DESC) AS position FROM runs) WHERE position <= ?)"
+            )
+            params.append(keep_last)
+        cursor = self.db.execute(f"DELETE FROM runs{where}", params)
+        return cursor.rowcount
