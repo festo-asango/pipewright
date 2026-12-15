@@ -142,3 +142,47 @@ class CatalogDatabase:
                 raise CatalogError(f"catalog constraint violated: {exc}", details={"sql": _short(sql)}) from exc
             except sqlite3.Error as exc:
                 raise CatalogError(f"catalog query failed: {exc}", details={"sql": _short(sql)}) from exc
+
+    def executemany(self, sql: str, rows: Iterable[Sequence[Any]]) -> int:
+        """Run a statement for each parameter row; returns affected rows."""
+        with self._lock:
+            self._check_open()
+            try:
+                cursor = self._conn.executemany(sql, rows)
+            except sqlite3.Error as exc:
+                raise CatalogError(f"catalog batch failed: {exc}", details={"sql": _short(sql)}) from exc
+            return cursor.rowcount
+
+    def query(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self.execute(sql, params).fetchall()
+
+    def query_one(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> sqlite3.Row | None:
+        with self._lock:
+            return self.execute(sql, params).fetchone()
+
+    def scalar(self, sql: str, params: Sequence[Any] | dict[str, Any] = (), default: Any = None) -> Any:
+        row = self.query_one(sql, params)
+        return row[0] if row is not None and row[0] is not None else default
+
+    def table_counts(self) -> dict[str, int]:
+        """Row count of every catalog table (migration bookkeeping excluded)."""
+        names = [
+            row["name"]
+            for row in self.query(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations' ORDER BY name"
+            )
+        ]
+        return {name: int(self.scalar(f'SELECT COUNT(*) FROM "{name}"', default=0)) for name in names}
+
+    def vacuum(self) -> None:
+        """Reclaim free pages (not allowed inside a transaction)."""
+        if self.in_transaction:
+            raise CatalogError("cannot VACUUM inside a transaction")
+        self.execute("VACUUM")
+
+
+def _short(sql: str, limit: int = 160) -> str:
+    flat = " ".join(sql.split())
+    return flat if len(flat) <= limit else flat[: limit - 3] + "..."
