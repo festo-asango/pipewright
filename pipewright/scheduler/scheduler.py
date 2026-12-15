@@ -423,3 +423,77 @@ class Scheduler:
                 if earliest is None or moment < earliest:
                     earliest = moment
         return earliest
+
+    def run(self, *, until: _dt.datetime | None = None, max_ticks: int | None = None) -> int:
+        """Tick repeatedly, sleeping until the next fire time between ticks.
+
+        Stops when :meth:`stop` is called, when the clock passes ``until`` or
+        after ``max_ticks`` ticks.  Returns the number of ticks performed.
+        """
+        self._stop.clear()
+        ticks = 0
+        while not self._stop.is_set():
+            now = self.clock.now()
+            if until is not None and now > until:
+                break
+            self.tick(now)
+            ticks += 1
+            if max_ticks is not None and ticks >= max_ticks:
+                break
+            wake = self.next_wakeup()
+            delay = self.max_sleep if wake is None else min(self.max_sleep, (wake - now).total_seconds())
+            if until is not None:
+                remaining = (until - now).total_seconds()
+                if remaining <= 0:
+                    break
+                delay = min(delay, remaining)
+            if self.clock.sleep(max(delay, 0.001), self._stop):
+                break
+        return ticks
+
+    def start(self) -> None:
+        """Run the loop in a background daemon thread."""
+        if self._thread is not None and self._thread.is_alive():
+            raise SchedulerError("scheduler is already running")
+        self._stop.clear()
+        self._thread = threading.Thread(target=self.run, name="pipewright-scheduler", daemon=True)
+        self._thread.start()
+
+    def stop(self, *, wait: bool = True, timeout: float | None = None) -> None:
+        """Stop the loop and shut the runner down."""
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout if wait else 0)
+            self._thread = None
+        self.runner.shutdown(wait=wait)
+
+    @property
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def __enter__(self) -> "Scheduler":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.stop()
+
+    def status(self) -> list[dict[str, Any]]:
+        """One summary dictionary per job, for dashboards and the CLI."""
+        rows = []
+        for job in self.store.list():
+            state = self.store.load_state(job.id)
+            rows.append(
+                {
+                    "id": job.id,
+                    "name": job.name,
+                    "schedule": job.schedule.describe(),
+                    "enabled": job.enabled,
+                    "paused": state.paused,
+                    "next_fire": _iso(state.next_fire),
+                    "last_status": state.last_status.value if state.last_status else None,
+                    "running": self.running(job.id),
+                    "runs": state.run_count,
+                    "failures": state.failure_count,
+                }
+            )
+        return rows
