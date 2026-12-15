@@ -258,3 +258,62 @@ class HolidayCalendar(Calendar):
             "dates": {d.isoformat(): n for d, n in sorted(self._dates.items())},
             "rules": [rule.to_dict() for rule in self._rules],
         }
+
+
+class WeekendCalendar(Calendar):
+    """Excludes fixed weekdays (Saturday and Sunday by default)."""
+
+    kind = "weekends"
+
+    def __init__(self, weekend: Iterable[int | str] = (5, 6), name: str = "weekends") -> None:
+        super().__init__(name)
+        self.weekend = frozenset(_weekday_number(d) for d in weekend)
+        if len(self.weekend) == 7:
+            raise SchedulerError("a weekend calendar cannot exclude all seven weekdays")
+
+    def is_excluded(self, day: _dt.date) -> bool:
+        return day.weekday() in self.weekend
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"type": self.kind, "name": self.name, "weekend": sorted(self.weekend)}
+
+
+class DateRangeCalendar(Calendar):
+    """Excludes inclusive date ranges, e.g. change-freeze periods."""
+
+    kind = "ranges"
+
+    def __init__(self, ranges: Iterable[tuple[_dt.date | str, _dt.date | str]] = (), name: str = "blackout") -> None:
+        super().__init__(name)
+        self.ranges: list[tuple[_dt.date, _dt.date]] = []
+        for start, end in ranges:
+            self.add_range(start, end)
+
+    def add_range(self, start: _dt.date | str, end: _dt.date | str) -> None:
+        first, last = _as_date(start), _as_date(end)
+        if last < first:
+            raise SchedulerError(f"range end {last} is before its start {first}")
+        self.ranges.append((first, last))
+        self.ranges.sort()
+
+    def is_excluded(self, day: _dt.date) -> bool:
+        return any(first <= day <= last for first, last in self.ranges)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"type": self.kind, "name": self.name, "ranges": [[a.isoformat(), b.isoformat()] for a, b in self.ranges]}
+
+
+class CombinedCalendar(Calendar):
+    """Excludes a date when any member calendar excludes it."""
+
+    kind = "combined"
+
+    def __init__(self, calendars: Iterable[Calendar], name: str = "combined") -> None:
+        super().__init__(name)
+        self.calendars = list(calendars)
+
+    def is_excluded(self, day: _dt.date) -> bool:
+        return any(calendar.is_excluded(day) for calendar in self.calendars)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"type": self.kind, "name": self.name, "calendars": [c.to_dict() for c in self.calendars]}
