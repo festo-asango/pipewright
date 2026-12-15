@@ -223,3 +223,60 @@ class RunResult:
             return self.steps[step_id]
         except KeyError:
             raise PipelineError(f"run {self.run_id} has no result for step {step_id!r}", details={"step": step_id}) from None
+
+    def output(self, step_id: str) -> Table:
+        """Output table of ``step_id``; raises if the step produced none."""
+        if step_id in self.outputs:
+            return self.outputs[step_id]
+        result = self.steps.get(step_id)
+        state = f" (step {result.status.value})" if result else ""
+        raise PipelineError(f"no output for step {step_id!r}{state}", details={"step": step_id})
+
+    def timings(self) -> dict[str, float]:
+        """Step durations, slowest first."""
+        ordered = sorted(self.steps.values(), key=lambda r: r.duration, reverse=True)
+        return {r.step_id: r.duration for r in ordered if r.status is not StepStatus.SKIPPED}
+
+    def status_map(self) -> dict[str, str]:
+        """``{step: status}`` with ``cached`` for cache hits (for diagrams)."""
+        return {sid: ("cached" if r.cached else r.status.value) for sid, r in self.steps.items()}
+
+    def raise_for_status(self) -> "RunResult":
+        """Raise :class:`StepFailed` or :class:`Cancelled` unless the run succeeded."""
+        if self.status is RunStatus.CANCELLED:
+            raise Cancelled(self.error or f"run {self.run_id} was cancelled")
+        if self.status is RunStatus.FAILED:
+            failed = self.failed
+            if failed:
+                first = self.steps[failed[0]]
+                error = StepFailed(first.step_id, RuntimeError(first.error or "failed"), max(first.attempts, 1))
+                error.details["run_id"] = self.run_id
+                raise error
+            raise PipelineError(self.error or f"run {self.run_id} failed", details={"run_id": self.run_id})
+        return self
+
+    def to_dict(self, *, include_outputs: bool = False, max_rows: int | None = 100) -> dict[str, Any]:
+        """JSON-friendly representation; outputs are included on request."""
+        data: dict[str, Any] = {
+            "run_id": self.run_id,
+            "pipeline": self.pipeline,
+            "status": self.status.value,
+            "executor": self.executor,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "duration": round(self.duration, 6),
+            "params": {k: to_jsonable(v) for k, v in self.params.items()},
+            "steps": [r.to_dict() for r in self.steps.values()],
+        }
+        if self.error:
+            data["error"] = self.error
+        if include_outputs:
+            data["outputs"] = {
+                sid: {
+                    "schema": table.schema.to_dict(),
+                    "num_rows": table.num_rows,
+                    "rows": [{k: to_jsonable(v) for k, v in row.items()} for row in (table.rows if max_rows is None else table.rows[:max_rows])],
+                }
+                for sid, table in self.outputs.items()
+            }
+        return data
