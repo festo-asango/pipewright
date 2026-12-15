@@ -293,3 +293,30 @@ class TextRenderer(Renderer):
         if block.caption:
             parts.append("\n".join(wrap(inline_to_text(block.caption), self.width)))
         return "\n".join(parts)
+
+    def _pairs(self, items: list[tuple[str, str]]) -> str:
+        if not items:
+            return ""
+        key_width = min(max(display_width(k) for k, _ in items), max(8, self.width // 3))
+        value_width = max(10, self.width - key_width - 2)
+        lines = []
+        for key, value in items:
+            label = pad(truncate(clean(key), key_width), key_width)
+            wrapped = wrap(value, value_width) or [""]
+            lines.append(f"{label}  {wrapped[0]}".rstrip())
+            lines.extend(f"{' ' * key_width}  {extra}".rstrip() for extra in wrapped[1:])
+        return "\n".join(lines)
+
+    def render_key_value(self, block: KeyValue, depth: int) -> str:
+        body = self._pairs([(k, v) for k, v in block.formatted()])
+        return f"{clean(block.title)}\n{body}" if block.title else body
+
+    def render_chart(self, block: Chart, depth: int) -> str:
+        chart = render_ascii(block.spec, width=min(self.width, 100), height=self.chart_height, unicode=self.unicode)
+        if block.caption:
+            chart += "\n" + "\n".join(wrap(inline_to_text(block.caption), self.width))
+        return chart
+
+    def render_code(self, block: CodeBlock, depth: int) -> str:
+        body = indent(block.code.expandtabs(4).rstrip("\n"), "    ")
+        return f"{clean(block.title)}:\n{body}" if block.title else body
