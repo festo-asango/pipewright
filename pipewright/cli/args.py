@@ -28,3 +28,31 @@ _INT_RE = re.compile(r"^[+-]?\d+$")
 _FLOAT_RE = re.compile(r"^[+-]?(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?$")
 _IDENTIFIER_RE = re.compile(r"[^0-9A-Za-z_]+")
 _KEY_RE = re.compile(r"^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)*$")
+
+
+def coerce_value(text: str) -> Any:
+    """Interpret a command-line value.
+
+    ``true``/``false`` (any case) become booleans, ``null``/``none`` ``None``,
+    integers and floats numbers, text starting with ``[`` or ``{`` is parsed
+    as JSON and quoted text loses its quotes (``'"007"'`` stays the string
+    ``007``).  Anything else is returned unchanged.
+    """
+    stripped = text.strip()
+    lowered = stripped.lower()
+    if lowered in ("true", "false"):
+        return lowered == "true"
+    if lowered in ("null", "none"):
+        return None
+    if _INT_RE.match(stripped):
+        return int(stripped)
+    if _FLOAT_RE.match(stripped):
+        return float(stripped)
+    if stripped[:1] in ("[", "{"):
+        try:
+            return json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            raise ConfigError(f"invalid JSON value {text!r}: {exc.msg} at column {exc.colno}", details={"value": text}) from exc
+    if len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in "\"'":
+        return stripped[1:-1]
+    return text
