@@ -372,3 +372,27 @@ def col(name: str) -> Column:
 def call(name: str, *args: Node) -> Call:
     """Shorthand for :class:`Call` (the name is lower-cased)."""
     return Call(name.lower(), tuple(args))
+
+
+def conjunction(nodes: list[Node] | tuple[Node, ...]) -> Node:
+    """Combine predicates with ``and`` (``true`` for an empty list)."""
+    return _combine("and", nodes, True)
+
+
+def disjunction(nodes: list[Node] | tuple[Node, ...]) -> Node:
+    """Combine predicates with ``or`` (``false`` for an empty list)."""
+    return _combine("or", nodes, False)
+
+
+def _combine(op: str, nodes: list[Node] | tuple[Node, ...], empty: bool) -> Node:
+    flat: list[Node] = []
+    for node in nodes:
+        if isinstance(node, BoolOp) and node.op == op:
+            flat.extend(node.operands)
+        else:
+            flat.append(node)
+    if not flat:
+        return Literal(empty)
+    if len(flat) == 1:
+        return flat[0]
+    return BoolOp(op, tuple(flat))
