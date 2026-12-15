@@ -192,3 +192,8 @@ class ValidateTransform(Transform):
                     details={"suite": report.suite_name, "rejected_rows": len(dropped)},
                 )
         return table.take(keep)
+
+    def _store(self, ctx: Any, report: ValidationReport, rejected: Table | None) -> None:
+        if ctx is None or not hasattr(ctx, "state"):
+            return
+        ctx.state[self.state_key] = {"report": report, "rejected": rejected}
