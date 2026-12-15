@@ -360,3 +360,49 @@ def like_regex(pattern: str, escape: str | None = "\\", case_insensitive: bool =
         i += 1
     flags = re.DOTALL | (re.IGNORECASE if case_insensitive else 0)
     return re.compile("".join(parts), flags)
+
+
+def like(value: Any, pattern: Any, escape: str | None = "\\", case_insensitive: bool = False) -> bool | None:
+    """SQL ``LIKE``/``ILIKE``; ``%`` matches any run and ``_`` one character."""
+    if is_null(value) or is_null(pattern):
+        return None
+    regex = like_regex(to_text(pattern), escape, case_insensitive)
+    return regex.fullmatch(to_text(value)) is not None
+
+
+def compare_for_sort(a: Any, b: Any, descending: bool, nulls_first: bool) -> int:
+    """Compare two sort-key values honouring direction and NULL placement."""
+    a_null, b_null = is_null(a), is_null(b)
+    if a_null or b_null:
+        if a_null and b_null:
+            return 0
+        return -1 if a_null == nulls_first else 1
+    if type(a) is not type(b):
+        a, b = _align(a, b)
+    result = compare_values(a, b)
+    return -result if descending else result
+
+
+def sort_rows(
+    rows: Sequence[Any],
+    keys: Sequence[Callable[[Any], Any]],
+    directions: Sequence[tuple[bool, bool]],
+) -> list[Any]:
+    """Stable multi-key sort.
+
+    ``keys`` extract the sort values from a row and ``directions`` holds a
+    ``(descending, nulls_first)`` pair for each key.
+    """
+    if not keys:
+        return list(rows)
+    decorated = [(tuple(key(row) for key in keys), row) for row in rows]
+
+    def cmp(x: tuple[tuple[Any, ...], Any], y: tuple[tuple[Any, ...], Any]) -> int:
+        for i, (descending, nulls_first) in enumerate(directions):
+            result = compare_for_sort(x[0][i], y[0][i], descending, nulls_first)
+            if result:
+                return result
+        return 0
+
+    decorated.sort(key=functools.cmp_to_key(cmp))
+    return [row for _, row in decorated]
