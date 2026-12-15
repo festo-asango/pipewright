@@ -1,0 +1,96 @@
+"""The :class:`Pipeline` model.
+
+A pipeline is a named, ordered collection of :class:`~.step.Step` objects
+plus parameter declarations, per-kind option defaults and run settings.
+Steps are immutable; the pipeline replaces them when they change, so a step
+object obtained earlier never changes underneath its holder.
+
+Pipelines are built either from configuration files (see
+:mod:`pipewright.pipeline.loader`) or in Python with the fluent methods::
+
+    p = Pipeline("orders")
+    p.source("raw", "csv", path="orders.csv")
+    p.transform("paid", "filter", input="raw", where="status == 'paid'")
+    p.sink("out", "jsonl", input="paid", path="out.jsonl")
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Any, Callable, Iterable, Iterator, Mapping
+
+from ..core.errors import ConfigError, PipelineError, suggest
+from ..core.ids import stable_hash
+from .builder import StepFunction, StepHandle, resolve_function
+from .dag import DAG
+from .params import ParamSpec, parse_param_specs, resolve_params
+from .retry import RetryPolicy
+from .step import Step, StepKind
+from .timeouts import parse_timeout
+
+_SETTINGS_KEYS = ("fail_fast", "max_workers", "retry", "timeout", "run_timeout", "cache")
+_STEP_SETTINGS = ("retry", "timeout", "cache", "when", "condition", "tags", "description", "enabled")
+
+
+@dataclasses.dataclass(frozen=True)
+class PipelineSettings:
+    """Run settings shared by all steps unless a step overrides them."""
+
+    fail_fast: bool = True
+    max_workers: int | None = None
+    retry: RetryPolicy | None = None
+    timeout: float | None = None
+    run_timeout: float | None = None
+    cache: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.fail_fast, bool):
+            raise ConfigError("settings.fail_fast must be true or false", details={"option": "fail_fast"})
+        if self.max_workers is not None and (
+            isinstance(self.max_workers, bool) or not isinstance(self.max_workers, int) or self.max_workers < 1
+        ):
+            raise ConfigError("settings.max_workers must be a positive integer", details={"option": "max_workers"})
+        try:
+            object.__setattr__(self, "retry", RetryPolicy.from_config(self.retry))
+        except ConfigError as exc:
+            raise ConfigError(f"settings.retry: {exc.message}", details={"option": "retry"}) from None
+        object.__setattr__(self, "timeout", parse_timeout(self.timeout))
+        object.__setattr__(self, "run_timeout", parse_timeout(self.run_timeout))
+        if not isinstance(self.cache, bool):
+            raise ConfigError("settings.cache must be true or false", details={"option": "cache"})
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any] | None) -> "PipelineSettings":
+        if not data:
+            return cls()
+        if isinstance(data, PipelineSettings):
+            return data
+        if not isinstance(data, Mapping):
+            raise ConfigError("'settings' must be a table")
+        for key in data:
+            if key not in _SETTINGS_KEYS:
+                hint = suggest(key, _SETTINGS_KEYS)
+                message = f"unknown pipeline setting {key!r}"
+                if hint:
+                    message += f"; did you mean {hint!r}?"
+                raise ConfigError(message, details={"option": key})
+        return cls(**dict(data))
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {}
+        if not self.fail_fast:
+            data["fail_fast"] = False
+        if self.max_workers is not None:
+            data["max_workers"] = self.max_workers
+        if self.retry is not None:
+            data["retry"] = self.retry.to_dict()
+        if self.timeout is not None:
+            data["timeout"] = self.timeout
+        if self.run_timeout is not None:
+            data["run_timeout"] = self.run_timeout
+        if self.cache:
+            data["cache"] = True
+        return data
+
+    def replace(self, **changes: Any) -> "PipelineSettings":
+        return dataclasses.replace(self, **changes)
