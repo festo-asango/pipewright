@@ -29,3 +29,104 @@ def _isatty(stream: IO[str]) -> bool:
         return bool(isatty and isatty())
     except ValueError:  # closed stream
         return False
+
+
+class ProgressBar:
+    """A progress bar with percentage, counts, rate and estimated time remaining.
+
+    ``total=None`` shows a counter without percentage or ETA.  The rate is an
+    exponential moving average weighted by ``smoothing``, which keeps the ETA
+    stable when item durations vary::
+
+        loading  42% |████████▍           | 420/1000 [00:12<00:16, 35.1 rows/s]
+    """
+
+    def __init__(self, total: int | float | None = None, *, label: str = "", unit: str = "it", width: int | None = None,
+                 stream: IO[str] | None = None, interactive: bool | None = None, min_interval: float = 0.1,
+                 smoothing: float = 0.3, clock: Callable[[], float] = time.monotonic, color: bool | None = None) -> None:
+        if total is not None and total < 0:
+            raise ConfigError("progress total must be non-negative", details={"total": total})
+        if not 0 < smoothing <= 1:
+            raise ConfigError("smoothing must be in (0, 1]", details={"smoothing": smoothing})
+        self.total = total
+        self.label = label
+        self.unit = unit
+        self.stream = stream if stream is not None else sys.stderr
+        self.interactive = _isatty(self.stream) if interactive is None else interactive
+        self.width = width
+        self.min_interval = min_interval
+        self.smoothing = smoothing
+        self._clock = clock
+        self._color = supports_color(self.stream) if color is None else color
+        self.count: float = 0
+        self._start = clock()
+        self._last_render = float("-inf")
+        self._last_sample = (self._start, 0.0)
+        #: Smoothed items per second (``None`` until there is a measurement).
+        self.rate: float | None = None
+        self._last_decile = -1
+        self._closed = False
+        self._lock = threading.Lock()
+
+    @property
+    def elapsed(self) -> float:
+        """Seconds since the bar was created."""
+        return self._clock() - self._start
+
+    @property
+    def eta(self) -> float | None:
+        """Estimated seconds remaining, or ``None`` when unknown."""
+        if self.total is None or not self.rate:
+            return None
+        return max(0.0, (self.total - self.count) / self.rate)
+
+    def update(self, n: int | float = 1) -> None:
+        """Advance by ``n`` items and redraw if enough time has passed."""
+        self.set(self.count + n)
+
+    def set(self, value: int | float) -> None:
+        """Set the absolute progress value."""
+        with self._lock:
+            if self._closed:
+                return
+            self.count = value
+            now = self._clock()
+            sample_time, sample_count = self._last_sample
+            if now > sample_time:
+                instant = (value - sample_count) / (now - sample_time)
+                self.rate = instant if self.rate is None else self.smoothing * instant + (1 - self.smoothing) * self.rate
+                self._last_sample = (now, value)
+            self._maybe_render(now)
+
+    @staticmethod
+    def _count(value: float) -> str:
+        return f"{value:g}" if abs(value) < 10_000 else compact_number(value)
+
+    def _maybe_render(self, now: float, *, force: bool = False) -> None:
+        if self.interactive:
+            if force or now - self._last_render >= self.min_interval:
+                self._write("\r" + self.render())
+                self._last_render = now
+            return
+        decile = int(10 * self.count / self.total) if self.total else -1
+        if force or (self.total and decile > self._last_decile):
+            self._last_decile = decile
+            self._write(self.render() + "\n")
+
+    def _write(self, text: str) -> None:
+        self.stream.write(text)
+        self.stream.flush()
+
+    def render(self) -> str:
+        """The current progress line (without carriage return or newline)."""
+        rate = f"{compact_number(self.rate, precision=1)} {self.unit}/s" if self.rate else f"? {self.unit}/s"
+        elapsed = format_duration(self.elapsed)
+        prefix = f"{self.label}  " if self.label else ""
+        if self.total is None:
+            return f"{prefix}{self._count(self.count)} {self.unit} [{elapsed}, {rate}]"
+        fraction = min(1.0, self.count / self.total) if self.total else 1.0
+        counts = f"{self._count(self.count)}/{self._count(self.total)}"
+        stats = f" {counts} [{elapsed}<{format_duration(self.eta)}, {rate}]"
+        percent = f"{fraction * 100:3.0f}%"
+        available = (self.width or min(terminal_width(), 100)) - visible_width(prefix + percent + stats) - 3
+        return f"{prefix}{percent} |{self._bar(fraction, max(10, available))}|{stats}"
