@@ -189,3 +189,53 @@ def check_choice(value: Any, choices: Iterable[str], option: str) -> str:
             details={option: value, "allowed": allowed},
         )
     return normalised
+
+
+def check_int(value: Any, option: str, *, minimum: int | None = 0, allow_none: bool = False) -> int | None:
+    """Validate an integer option with an optional lower bound."""
+    if value is None and allow_none:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TransformError(f"option {option!r} must be an integer, got {value!r}", details={option: value})
+    if minimum is not None and value < minimum:
+        raise TransformError(f"option {option!r} must be >= {minimum}, got {value}", details={option: value})
+    return value
+
+
+def check_fraction(value: Any, option: str) -> float:
+    """Validate a number in ``[0, 1]``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TransformError(f"option {option!r} must be a number between 0 and 1", details={option: value})
+    if not 0 <= value <= 1:
+        raise TransformError(f"option {option!r} must be between 0 and 1, got {value}", details={option: value})
+    return float(value)
+
+
+def parse_dtype(value: Any, option: str) -> DataType:
+    """Resolve a type name, re-raising unknown names as :class:`TransformError`."""
+    try:
+        return DataType.parse(value)
+    except TypeCoercionError as exc:
+        raise TransformError(f"option {option!r} has unknown type {value!r}", details={option: value}) from exc
+
+
+# -- schema and row helpers -------------------------------------------------
+
+
+def infer_dtype(values: Iterable[Any], hint: DataType | None = None) -> DataType:
+    """Use ``hint`` unless it is ``ANY``/``None``; otherwise infer from values."""
+    if hint is not None and hint is not DataType.ANY:
+        return hint
+    dtype = infer_type(values)
+    return DataType.ANY if dtype is DataType.NULL else dtype
+
+
+def rows_for(schema: Schema, rows: Iterable[Mapping[str, Any]]) -> list[Row]:
+    """Re-key rows into schema order (missing keys become ``None``)."""
+    names = schema.names
+    return [{name: row.get(name) for name in names} for row in rows]
+
+
+def make_table(schema: Schema, rows: Iterable[Mapping[str, Any]]) -> Table:
+    """Build a table from rows whose keys may be in any order."""
+    return Table(schema, rows_for(schema, rows), validate=False)
