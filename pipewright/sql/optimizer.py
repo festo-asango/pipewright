@@ -187,3 +187,97 @@ def _split_movable(predicates: Iterable[Expr]) -> tuple[list[Expr], list[Expr]]:
     for predicate in predicates:
         (fixed if is_volatile(predicate) else movable).append(predicate)
     return movable, fixed
+
+
+def _substitute(predicate: Expr, exprs: tuple[Expr, ...]) -> Expr:
+    def step(node: Node) -> Node:
+        return exprs[node.index] if isinstance(node, InputRef) else node
+
+    return transform(predicate, step)
+
+
+def _push(node: PlanNode, predicates: list[Expr]) -> PlanNode:
+    if isinstance(node, Filter):
+        return _push(node.input, predicates + conjuncts(node.predicate))
+    if isinstance(node, Join):
+        return _push_join(node, predicates)
+    movable, fixed = _split_movable(predicates)
+    if isinstance(node, Project):
+        down, stay = [], list(fixed)
+        for predicate in movable:
+            rewritten = _substitute(predicate, node.exprs)
+            if is_volatile(rewritten):
+                stay.append(predicate)
+            else:
+                down.append(rewritten)
+        return _wrap(dataclasses.replace(node, input=_push(node.input, down)), stay)
+    if isinstance(node, (Sort, Distinct)):
+        return _wrap(node.with_inputs(_push(node.inputs()[0], movable)), fixed)
+    if isinstance(node, Aggregate):
+        keys = len(node.group_by)
+        down, stay = [], list(fixed)
+        for predicate in movable:
+            indices = input_indices(predicate)
+            if indices and all(i < keys for i in indices):
+                down.append(_substitute(predicate, node.group_by))
+            else:
+                stay.append(predicate)
+        return _wrap(dataclasses.replace(node, input=_push(node.input, down)), stay)
+    children = node.inputs()
+    if children:
+        node = node.with_inputs(*(_push(child, []) for child in children))
+    return _wrap(node, predicates)
+
+
+def _side(expr: Expr, left_width: int) -> str:
+    indices = input_indices(expr)
+    if all(i < left_width for i in indices):
+        return "left"
+    if all(i >= left_width for i in indices):
+        return "right"
+    return "both"
+
+
+def _push_join(node: Join, predicates: list[Expr]) -> PlanNode:
+    width = node.left.width
+    kind = node.kind
+    to_left: list[Expr] = []
+    to_right: list[Expr] = []
+    on: list[Expr] = []
+    above: list[Expr] = []
+    for predicate in predicates:
+        side = "fixed" if is_volatile(predicate) else _side(predicate, width)
+        if kind in ("inner", "cross"):
+            if side == "left":
+                to_left.append(predicate)
+            elif side == "right":
+                to_right.append(shift_inputs(predicate, -width))
+            elif side == "both":
+                on.append(predicate)
+            else:
+                above.append(predicate)
+        elif side == "left" and kind == "left":
+            to_left.append(predicate)
+        elif side == "right" and kind == "right":
+            to_right.append(shift_inputs(predicate, -width))
+        else:
+            above.append(predicate)
+    for part in conjuncts(node.condition):
+        side = "fixed" if is_volatile(part) else _side(part, width)
+        if kind == "inner" and side == "left":
+            to_left.append(part)
+        elif kind == "inner" and side == "right":
+            to_right.append(shift_inputs(part, -width))
+        elif kind == "left" and side == "right":
+            to_right.append(shift_inputs(part, -width))
+        elif kind == "right" and side == "left":
+            to_left.append(part)
+        else:
+            on.append(part)
+    condition = conjunction(on)
+    new_kind = "inner" if kind == "cross" and condition is not None else kind
+    joined = Join(_push(node.left, to_left), _push(node.right, to_right), new_kind, condition)
+    return _wrap(joined, above)
+
+
+# -- projection pruning ---------------------------------------------------------------
