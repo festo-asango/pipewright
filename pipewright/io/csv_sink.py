@@ -79,3 +79,65 @@ class CsvSink(FileSink):
             time_format=time_format,
             decimal_separator=decimal_separator,
         )
+
+    def _cell(self, value: Any) -> Any:
+        quoting = self.dialect.quoting
+        if value is None and quoting in _RAW_NULL_QUOTING:
+            # QUOTE_NOTNULL / QUOTE_STRINGS distinguish None from "" themselves.
+            return None
+        if (
+            quoting in _RAW_NUMBER_QUOTING
+            and isinstance(value, (int, float, decimal.Decimal))
+            and not isinstance(value, bool)
+            and self.text_format.float_format is None
+            and self.text_format.decimal_separator == "."
+        ):
+            return value
+        return self.text_format.format(value)
+
+    def write_stream(self, stream: TextIO, table: Table, *, appending: bool) -> None:
+        writer = csv.writer(stream, **self.dialect.writer_kwargs())
+        columns = table.columns
+        if self.header and not appending:
+            writer.writerow(columns)
+        cell = self._cell
+        try:
+            for row in table.rows:
+                writer.writerow([cell(row[name]) for name in columns])
+        except csv.Error as exc:
+            raise ConnectorError(
+                f"cannot write CSV row: {exc}; set escapechar or a different quoting style",
+                details={"path": str(self.path)},
+            ) from exc
+
+    def existing_header(self, target: Path) -> list[str] | None:
+        """Header row of an existing file (``None`` if the file is empty)."""
+        codec = resolve_compression(target, self.compression)
+        with open_binary_reader(target, codec) as binary:
+            text = open_text_reader(binary, self.encoding, errors="replace", newline="")
+            try:
+                first = text.readline()
+            finally:
+                text.detach()
+        if not first.strip():
+            return None
+        reader_kwargs = self.dialect.reader_kwargs()
+        return next(csv.reader(io.StringIO(first), **reader_kwargs), None)
+
+    def check_append(self, target: Path, table: Table) -> Table:
+        """Ensure the table matches the header of the file being appended to.
+
+        Columns are reordered to the file's order when they are the same set;
+        any other difference raises :class:`ConnectorError`.
+        """
+        if not self.header:
+            return table
+        existing = self.existing_header(target)
+        if existing is None or existing == table.columns:
+            return table
+        if sorted(existing) == sorted(table.columns):
+            return table.select(existing)
+        raise ConnectorError(
+            f"cannot append to {target}: its columns {existing} differ from {table.columns}",
+            details={"path": str(target), "file_columns": existing, "table_columns": table.columns},
+        )
