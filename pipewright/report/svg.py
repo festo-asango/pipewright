@@ -182,3 +182,60 @@ def root(width: int, height: int, title: str, description: str, id_prefix: str) 
     svg.add(Element("style", stylesheet()))
     svg.add(Element("rect", class_="pw-bg", x=0, y=0, width=width, height=height))
     return svg
+
+
+def value_axis(
+    scale: LinearScale, ticks: Ticks, frame: Frame, *, orient: str = "left", grid: bool = True, labels: Sequence[str] | None = None
+) -> Element:
+    """Numeric axis with tick labels and recessive grid lines.
+
+    ``orient`` is ``left`` (vertical axis) or ``bottom`` (horizontal axis).
+    """
+    group = Element("g", class_="pw-value-axis")
+    texts = list(labels) if labels is not None else ticks.labels(compact=True)
+    for value, label in zip(ticks.values, texts):
+        position = scale(value)
+        if orient == "left":
+            if grid:
+                group.add(Element("line", class_="pw-grid", x1=frame.left, x2=frame.right, y1=position, y2=position))
+            group.add(Element("text", label, x=frame.left - 8, y=position, text_anchor="end", dominant_baseline="middle"))
+        else:
+            if grid:
+                group.add(Element("line", class_="pw-grid", x1=position, x2=position, y1=frame.top, y2=frame.bottom))
+            group.add(Element("text", label, x=position, y=frame.bottom + 16, text_anchor="middle"))
+    return group
+
+
+def category_axis(band: BandScale, frame: Frame, *, orient: str = "bottom") -> tuple[Element, float]:
+    """Category labels for a band scale; returns the group and the extra space used.
+
+    Bottom labels that would collide are truncated and rotated by -40
+    degrees; left labels are truncated to the margin width.
+    """
+    group = Element("g", class_="pw-category-axis")
+    labels = [str(c) for c in band.categories]
+    if orient == "left":
+        for label in labels:
+            y = band.center(label)
+            group.add(Element("text", truncate(label, 24), x=frame.left - 8, y=y, text_anchor="end", dominant_baseline="middle"))
+        return group, 0.0
+    widest = max((estimate_width(label) for label in labels), default=0.0)
+    rotate = widest > band.step * 0.95
+    extra = 0.0
+    for label in labels:
+        x = band.center(label)
+        if rotate:
+            short = truncate(label, 18)
+            extra = max(extra, estimate_width(short) * 0.64)
+            y = frame.bottom + 12
+            group.add(Element("text", short, x=x, y=y, text_anchor="end", transform=f"rotate(-40 {fmt(x)} {fmt(y)})"))
+        else:
+            group.add(Element("text", label, x=x, y=frame.bottom + 16, text_anchor="middle"))
+    return group, extra
+
+
+def axis_line(frame: Frame, position: float, *, vertical: bool = False) -> Element:
+    """Baseline (horizontal, at ``y=position``) or vertical axis line (at ``x=position``)."""
+    if vertical:
+        return Element("line", class_="pw-axis", x1=position, x2=position, y1=frame.top, y2=frame.bottom)
+    return Element("line", class_="pw-axis", x1=frame.left, x2=frame.right, y1=position, y2=position)
