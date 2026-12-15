@@ -232,3 +232,67 @@ class Contract:
             for extra in spec.get("checks", []):
                 rules.append(build_rule({**base, **extra}))
         return rules
+
+    def suite(self, *, include_schema: bool = True, clock: Any = None) -> Suite:
+        """All checks of the contract as one suite: schema, fields, rules, then SLA."""
+        suite = Suite(name=f"contract:{self.dataset}", description=self.description)
+        if include_schema:
+            suite.add(build_rule({
+                "type": "schema", "schema": self.schema, "strict": self.strict_schema,
+                "id": "contract:schema", "tags": ["contract"],
+            }))
+        suite.extend(self.field_rules())
+        suite.extend(self.rules)
+        suite.extend(self.sla.rules(clock=clock))
+        return suite
+
+    def validate(self, table: Table, *, fail_on: str = "never", clock: Any = None, ctx: Any = None) -> ValidationReport:
+        """Check ``table`` against the contract; raises only if ``fail_on`` says so."""
+        validator = Validator(self.suite(clock=clock), fail_on=fail_on, dataset=self.dataset)
+        report = validator.run(table, ctx)
+        report.metadata.update({"contract_version": self.version, "owner": self.owner})
+        report.raise_for(fail_on)
+        return report
+
+    def conform(self, table: Table, *, strict: bool = False) -> Table:
+        """Cast ``table`` to the contract schema (dropping extra columns)."""
+        missing = [name for name in self.schema.names if name not in table.schema]
+        if missing:
+            raise SchemaError(
+                f"table lacks contract column(s) {', '.join(missing)} of {self.dataset!r}",
+                details={"missing": missing},
+            )
+        try:
+            return table.select(self.schema.names).with_schema(self.schema, strict=strict)
+        except PipewrightError as exc:
+            raise SchemaError(f"table does not conform to contract {self.dataset!r}: {exc.message}") from exc
+
+    # -- serialisation --------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        """Document form accepted by :meth:`from_dict` (and writable as JSON)."""
+        fields = []
+        for field in self.schema:
+            entry = field.to_dict()
+            entry.update(self.constraints.get(field.name, {}))
+            fields.append(entry)
+        data: dict[str, Any] = {"dataset": self.dataset, "version": self.version}
+        if self.owner:
+            data["owner"] = self.owner
+        if self.description:
+            data["description"] = self.description
+        data["schema"] = {"strict": self.strict_schema}
+        data["fields"] = fields
+        if self.rules:
+            data["rules"] = [rule.to_config() for rule in self.rules]
+        if not self.sla.is_empty():
+            data["sla"] = self.sla.to_dict()
+        if self.tags:
+            data["tags"] = list(self.tags)
+        if self.metadata:
+            data["metadata"] = dict(self.metadata)
+        return data
+
+    def to_toml(self) -> str:
+        """Render the contract as a TOML document readable by :meth:`loads`."""
+        return dumps_toml(self.to_dict())
