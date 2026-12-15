@@ -128,3 +128,66 @@ class Aggregate(TableTransform):
             having = self.having.bind(schema)
             rows = [row for index, row in enumerate(rows) if having.test(row, index)]
         return Table(schema, rows, validate=False)
+
+    def _accumulate(self, table: Table, specs: Sequence[AggregateSpec]) -> dict[tuple, _Group]:
+        groups: dict[tuple, _Group] = {}
+        by = self.by
+        if not by:
+            groups[()] = _Group((), specs)
+        drop_nulls = self.null_keys == "drop"
+        for index, row in enumerate(table.rows):
+            values = tuple(row[k] for k in by)
+            if drop_nulls and any(is_null(v) for v in values):
+                continue
+            key = tuple(hashable(v) for v in values)
+            group = groups.get(key)
+            if group is None:
+                group = groups[key] = _Group(values, specs)
+            for spec, accumulator in zip(specs, group.accumulators):
+                if spec.accepts(row, index):
+                    accumulator.add(spec.value(row, index))
+        return groups
+
+    def _row(self, group: _Group, rolled_up: int) -> Row:
+        row: Row = {}
+        kept = len(self.by) - rolled_up
+        for position, key in enumerate(self.by):
+            if position < kept:
+                row[key] = group.values[position]
+            else:
+                row[key] = self.rollup_label
+        for spec, accumulator in zip(self.specs, group.accumulators):
+            row[spec.output] = accumulator.result()
+        if self.grouping_column:
+            row[self.grouping_column] = rolled_up
+        return row
+
+    def _rollup_rows(self, detail: dict[tuple, _Group], specs: Sequence[AggregateSpec]) -> list[Row]:
+        """Detail rows, each prefix's subtotal after its children, grand total last."""
+        depth = len(self.by)
+        levels: list[dict[tuple, _Group]] = [dict() for _ in range(depth)] + [detail]
+        children: list[dict[tuple, list[tuple]]] = [dict() for _ in range(depth)]
+        for level in range(depth - 1, -1, -1):
+            for key, group in levels[level + 1].items():
+                parent_key = key[:level]
+                parent = levels[level].get(parent_key)
+                if parent is None:
+                    parent = levels[level][parent_key] = _Group(group.values[:level], specs)
+                    children[level][parent_key] = []
+                parent.merge(group)
+                children[level][parent_key].append(key)
+        if not levels[0]:
+            levels[0][()] = _Group((), specs)
+            children[0][()] = []
+        rows: list[Row] = []
+
+        def emit(level: int, key: tuple) -> None:
+            if level == depth:
+                rows.append(self._row(levels[depth][key], 0))
+                return
+            for child in children[level].get(key, []):
+                emit(level + 1, child)
+            rows.append(self._row(levels[level][key], depth - level))
+
+        emit(0, ())
+        return rows
