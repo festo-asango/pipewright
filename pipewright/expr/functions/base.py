@@ -187,3 +187,47 @@ class ScalarFunction:
 
     def __repr__(self) -> str:
         return f"<function {self.signature()}>"
+
+
+def _constant(value: Any) -> Callable[[], Any]:
+    return lambda: value
+
+
+def scalar(
+    name: str,
+    *params: str,
+    returns: ReturnRule,
+    category: str,
+    aliases: tuple[str, ...] = (),
+    deterministic: bool = True,
+    propagate_nulls: bool = True,
+    lazy: bool = False,
+    validator: Callable[[list[Any]], str | None] | None = None,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Decorator registering ``impl`` as a scalar function in ``FUNCTIONS``.
+
+    ``params`` are specs parsed by :meth:`Param.parse`.  The decorated Python
+    function is returned unchanged so modules can reuse it directly.
+    """
+
+    def decorator(impl: Callable[..., Any]) -> Callable[..., Any]:
+        doc = inspect.getdoc(impl) or ""
+        function = ScalarFunction(
+            name=name,
+            impl=impl,
+            params=tuple(Param.parse(spec) for spec in params),
+            returns=returns,
+            category=category,
+            deterministic=deterministic,
+            propagate_nulls=propagate_nulls,
+            lazy=lazy,
+            description=doc.split("\n", 1)[0],
+            validator=validator,
+        )
+        FUNCTIONS.add(name, function, aliases=aliases)
+        return impl
+
+    return decorator
+
+
+_ADAPTED: dict[int, tuple[Any, ScalarFunction]] = {}
