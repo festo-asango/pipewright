@@ -200,3 +200,9 @@ class ChartSpec:
             raise ConfigError(f"unknown chart option(s): {', '.join(unknown)}", details={"allowed": sorted(known)})
         options["series"] = [Series.from_dict(s) for s in options["series"]]
         return cls(**options)
+
+
+def _series_from(values: Sequence[Any] | Mapping[str, Sequence[Any]], default_name: str) -> list[Series]:
+    if isinstance(values, Mapping):
+        return [Series(str(name), list(vals)) for name, vals in values.items()]
+    return [Series(default_name, list(values))]
