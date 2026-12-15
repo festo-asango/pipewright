@@ -218,3 +218,103 @@ def safe_tag(name: str) -> str:
     if not (tag[0].isalpha() or tag[0] == "_") or tag.lower().startswith("xml"):
         tag = "_" + tag
     return tag
+
+
+@SINKS.register()
+class XmlSink(FileSink):
+    """Write records as XML elements.
+
+    ``root_tag`` wraps ``record_tag`` elements.  Columns listed in
+    ``attributes`` become attributes of the record element; the rest become
+    child elements, with dotted names nested when ``unflatten`` is set and
+    lists written as repeated elements.  ``nulls`` is ``omit`` (leave the
+    element out), ``empty`` (empty element) or ``nil`` (``xsi:nil="true"``).
+    ``pretty`` indents the output.  Appending re-reads the existing records
+    and rewrites the document.
+    """
+
+    name = "xml"
+    streaming_append = False
+    newline = None
+
+    def __init__(
+        self,
+        path: Any,
+        *,
+        root_tag: str = "records",
+        record_tag: str = "record",
+        attributes: list[str] | None = None,
+        unflatten: bool = True,
+        sep: str = ".",
+        nulls: str = "omit",
+        pretty: bool = True,
+        indent: str = "  ",
+        xml_declaration: bool = True,
+        true: str = "true",
+        false: str = "false",
+        **options: Any,
+    ) -> None:
+        super().__init__(path, **options)
+        self.root_tag = safe_tag(root_tag)
+        self.record_tag = safe_tag(record_tag)
+        self.attribute_columns = list(attributes or [])
+        self.unflatten = bool(unflatten)
+        self.sep = sep
+        self.nulls = check_choice("nulls", nulls, ("omit", "empty", "nil"))
+        self.pretty = bool(pretty)
+        self.indent = indent
+        self.xml_declaration = bool(xml_declaration)
+        self.text_format = TextFormat(true=true, false=false)
+
+    def _append_value(self, parent: ET.Element, name: str, value: Any) -> None:
+        tag = safe_tag(name)
+        if value is None:
+            if self.nulls == "omit":
+                return
+            child = ET.SubElement(parent, tag)
+            if self.nulls == "nil":
+                child.set("xsi:nil", "true")
+            return
+        if isinstance(value, list):
+            for item in value:
+                self._append_value(parent, name, item)
+            return
+        child = ET.SubElement(parent, tag)
+        if isinstance(value, Mapping):
+            for key, item in value.items():
+                self._append_value(child, str(key), item)
+        else:
+            child.text = self.text_format.format(value)
+
+    def build(self, table: Table) -> ET.Element:
+        """Element tree for ``table``."""
+        missing = [c for c in self.attribute_columns if c not in table.schema]
+        if missing:
+            raise ConnectorError(f"attribute columns not in table: {', '.join(missing)}")
+        root = ET.Element(self.root_tag)
+        if self.nulls == "nil":
+            root.set("xmlns:xsi", _XSI_NS)
+        for row in table.rows:
+            record = ET.SubElement(root, self.record_tag)
+            for column in self.attribute_columns:
+                if row[column] is not None:
+                    record.set(safe_tag(column), self.text_format.format(row[column]))
+            body = {k: v for k, v in row.items() if k not in self.attribute_columns}
+            if self.unflatten:
+                body = unflatten_record(body, sep=self.sep)
+            for key, value in body.items():
+                self._append_value(record, key, value)
+        return root
+
+    def write_stream(self, stream: TextIO, table: Table, *, appending: bool) -> None:
+        root = self.build(table)
+        if self.pretty:
+            ET.indent(root, space=self.indent)
+        if self.xml_declaration:
+            stream.write(f'<?xml version="1.0" encoding="{self.encoding.upper()}"?>\n')
+        stream.write(ET.tostring(root, encoding="unicode"))
+        stream.write("\n")
+
+    def read_existing(self, target: Path) -> Table:
+        source = XmlSource(target, record_path=self.record_tag, flatten=self.unflatten, sep=self.sep, encoding=self.encoding, compression=self.compression)
+        return source.read()
