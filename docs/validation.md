@@ -142,3 +142,36 @@ contract, marks breaking changes (a column removed, a constraint
 tightened) and suggests a semantic-version bump. `is_compatible(old, new)`
 is true when nothing breaking changed. `ContractDiff.to_text()` prints the
 changes, one per line, with breaking ones marked `!`.
+
+## Profiling and suggestions
+
+`profile_table` computes per-column statistics: counts, nulls, distinct
+values, min and max, mean and standard deviation, quantiles, string
+lengths, top values and detected patterns.
+
+```python
+from pipewright.validate import profile_table, suggest_for_table, draft_contract
+
+profile = profile_table(orders)
+amount = profile.column("amount")
+amount.null_ratio, amount.distinct_ratio, amount.quantile(0.5)
+
+suite = suggest_for_table(orders)                 # rules that hold today
+contract = draft_contract(profile, "orders")      # a first contract to edit
+print(contract.to_toml())
+```
+
+Suggestions are a starting point: they describe the data you have, not
+the data you should have, so review them before relying on them.
+
+## Drift and anomalies
+
+* `compare_tables(reference, current)` returns a `DriftReport` with schema
+  changes (added, removed and retyped columns) and, per column, shifts in
+  distinct counts and means plus a population stability index (PSI) over
+  categories or numeric bins. Numeric columns also get a two-sample
+  Kolmogorov–Smirnov test. `DriftThresholds` sets the levels that count as
+  drift.
+* The `anomaly` rule compares a metric, such as the row count or a
+  column's mean, with its history (`MetricHistory`) using z-scores or the
+  interquartile range, so a sudden drop in volume fails the run.
