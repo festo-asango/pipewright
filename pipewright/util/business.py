@@ -198,3 +198,80 @@ def us_federal_holidays() -> HolidayCalendar:
         ],
         name="us_federal",
     )
+
+
+class BusinessCalendar:
+    """Weekends plus holidays define which days are business days.
+
+    ``weekend`` lists weekday numbers (0 = Monday); the default is Saturday
+    and Sunday.  ``holidays`` may be a :class:`HolidayCalendar` or an
+    iterable of dates.
+    """
+
+    def __init__(self, *, weekend: Iterable[int] = (5, 6), holidays: HolidayCalendar | Iterable[dt.date | str] | None = None) -> None:
+        self.weekend = frozenset(weekend)
+        if len(self.weekend) >= 7 or any(not 0 <= d <= 6 for d in self.weekend):
+            raise ConfigError("weekend must name between 0 and 6 distinct weekdays (0-6)", details={"weekend": sorted(self.weekend)})
+        self.holidays = holidays if isinstance(holidays, HolidayCalendar) else HolidayCalendar(dates=holidays or ())
+
+    def is_business_day(self, day: dt.date) -> bool:
+        """True when ``day`` is neither a weekend day nor a holiday."""
+        day = as_date(day)
+        return day.weekday() not in self.weekend and not self.holidays.is_holiday(day)
+
+    def next_business_day(self, day: dt.date, *, inclusive: bool = False) -> dt.date:
+        """First business day after ``day`` (or on it, with ``inclusive``)."""
+        current = as_date(day) if inclusive else as_date(day) + _ONE_DAY
+        while not self.is_business_day(current):
+            current += _ONE_DAY
+        return current
+
+    def previous_business_day(self, day: dt.date, *, inclusive: bool = False) -> dt.date:
+        """Last business day before ``day`` (or on it, with ``inclusive``)."""
+        current = as_date(day) if inclusive else as_date(day) - _ONE_DAY
+        while not self.is_business_day(current):
+            current -= _ONE_DAY
+        return current
+
+    def add_business_days(self, day: dt.date, n: int) -> dt.date:
+        """Move ``n`` business days forward (or back for negative ``n``).
+
+        Starting on a non-business day, the first step lands on the nearest
+        business day in the direction of travel; ``n = 0`` rolls a
+        non-business day forward.
+        """
+        current = as_date(day)
+        if n == 0:
+            return self.next_business_day(current, inclusive=True)
+        step = _ONE_DAY if n > 0 else -_ONE_DAY
+        remaining = abs(n)
+        while remaining:
+            current += step
+            if self.is_business_day(current):
+                remaining -= 1
+        return current
+
+    def business_days_between(self, start: dt.date, end: dt.date) -> int:
+        """Business days in the half-open interval ``[start, end)``; negative if ``end < start``."""
+        start, end = as_date(start), as_date(end)
+        if end < start:
+            return -self.business_days_between(end, start)
+        total_days = (end - start).days
+        full_weeks, remainder = divmod(total_days, 7)
+        count = full_weeks * (7 - len(self.weekend))
+        for offset in range(remainder):
+            if (start + dt.timedelta(days=full_weeks * 7 + offset)).weekday() not in self.weekend:
+                count += 1
+        if total_days:
+            for holiday, _ in self.holidays.between(start, end - _ONE_DAY):
+                if holiday.weekday() not in self.weekend:
+                    count -= 1
+        return count
+
+    def business_days(self, start: dt.date, end: dt.date) -> Iterator[dt.date]:
+        """Iterate over the business days in the inclusive range ``[start, end]``."""
+        current, end = as_date(start), as_date(end)
+        while current <= end:
+            if self.is_business_day(current):
+                yield current
+            current += _ONE_DAY
