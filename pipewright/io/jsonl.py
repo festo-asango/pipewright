@@ -102,3 +102,89 @@ class _Parser:
                     self.reject(number, text, exc.message)
                     continue
             yield value
+
+
+@SOURCES.register(aliases=("ndjson", "jsonlines", "json_lines", "ldjson"))
+class JsonLinesSource(FileSource):
+    """Read newline-delimited JSON.
+
+    ``on_error`` is ``raise``, ``skip`` or ``collect`` and also covers values
+    that do not fit an explicit schema.  ``value_column`` wraps non-object
+    lines (``42``, ``"text"``) as ``{value_column: ...}`` instead of treating
+    them as bad.  ``flatten`` expands nested objects into dotted columns.
+    Without a schema, batches carry a schema that grows as new keys appear.
+    """
+
+    name = "jsonl"
+
+    def __init__(
+        self,
+        path: Any,
+        *,
+        on_error: str = "raise",
+        max_errors: int | None = None,
+        value_column: str | None = None,
+        flatten: bool = False,
+        sep: str = ".",
+        max_depth: int | None = None,
+        use_decimal: bool = False,
+        **options: Any,
+    ) -> None:
+        super().__init__(path, **options)
+        self.on_error = check_choice("on_error", on_error, ("raise", "skip", "collect"))
+        self.max_errors = check_non_negative("max_errors", max_errors)
+        self.value_column = value_column
+        self.flatten = bool(flatten)
+        self.sep = sep
+        self.max_depth = max_depth
+        self.use_decimal = bool(use_decimal)
+        #: Bad lines gathered by the most recent read with ``on_error="collect"``.
+        self.errors: list[BadLine] = []
+
+    def parse_lines(self, lines: Iterable[str], label: str = "<lines>", ctx: Any = None, schema: Schema | None = None) -> Table:
+        """Parse an iterable of JSON Lines text into a table."""
+        schema = schema if schema is not None else self.schema_for(None)
+        rows = list(_Parser(self, label, ctx).rows(lines, schema))
+        if schema is not None:
+            return Table(schema, rows, validate=False)
+        return Table.from_rows(rows)
+
+    def read(self, ctx: Any = None) -> Table:
+        self.errors = []
+        return super().read(ctx)
+
+    def iter_batches(self, batch_size: int = 10_000, ctx: Any = None) -> Iterator[Table]:
+        self.errors = []
+        yield from super().iter_batches(batch_size, ctx)
+
+    def read_file(self, path: Path, ctx: Any = None) -> Table:
+        with self.open_text(path, newline=None) as stream:
+            lines: Iterable[str] = stream
+            if self.limit is not None:
+                lines = _limited_lines(stream, self.limit)
+            table = self.parse_lines(lines, str(path), ctx, self.schema_for(path, ctx))
+        return table.head(self.limit) if self.limit is not None else table
+
+    def iter_file_batches(self, path: Path, batch_size: int, ctx: Any = None) -> Iterator[Table]:
+        explicit = self.schema_for(path, ctx)
+        schema = explicit
+        emitted = False
+        with self.open_text(path, newline=None) as stream:
+            rows = _Parser(self, str(path), ctx).rows(stream, explicit)
+            while True:
+                chunk = list(itertools.islice(rows, batch_size))
+                if not chunk:
+                    break
+                emitted = True
+                if explicit is not None:
+                    yield Table(explicit, chunk, validate=False)
+                    continue
+                batch_schema = Schema.infer(chunk, sample=None)
+                schema = batch_schema if schema is None else schema.merge(batch_schema)
+                if schema == batch_schema:
+                    yield Table(schema, chunk)
+                else:
+                    # Earlier batches widened some types; keep values consistent with them.
+                    yield Table(schema, [schema.coerce_row(row) for row in chunk], validate=False)
+        if not emitted:
+            yield Table.empty(schema)
