@@ -42,3 +42,39 @@ CLI_HOOK = "register_cli"
 
 _lock = threading.Lock()
 _activated: dict[str, "Plugin"] = {}
+
+
+@dataclasses.dataclass(frozen=True)
+class Plugin:
+    """A plugin that was loaded into this process."""
+
+    name: str
+    origin: str
+    module: str
+    commands: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "origin": self.origin, "module": self.module, "commands": list(self.commands)}
+
+
+def _is_path(spec: str) -> bool:
+    return spec.endswith(".py") or "/" in spec or "\\" in spec or spec.startswith(".")
+
+
+def _import_file(path: Path) -> types.ModuleType:
+    """Import a single Python file under a module name derived from its stem."""
+    module_name = f"pipewright_plugin_{path.stem.replace('-', '_')}"
+    existing = sys.modules.get(module_name)
+    if existing is not None and getattr(existing, "__file__", None) == str(path):
+        return existing
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise PluginError(f"cannot import plugin file {path}", details={"plugin": str(path)})
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
+    return module
