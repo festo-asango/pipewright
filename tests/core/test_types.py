@@ -125,3 +125,37 @@ class TestCoerce:
 
     def test_infinities(self):
         assert coerce("-inf", DataType.FLOAT) == -math.inf
+
+
+class TestDurations:
+    @pytest.mark.parametrize(
+        "text, seconds",
+        [
+            ("90", 90),
+            ("1h 30m", 5400),
+            ("2d", 172800),
+            ("PT1H", 3600),
+            ("P1DT2H", 93600),
+            ("-PT30S", -30),
+            ("1:02:03", 3723),
+            ("1.5s", 1.5),
+        ],
+    )
+    def test_parse(self, text, seconds):
+        assert parse_duration(text).total_seconds() == pytest.approx(seconds)
+
+    def test_parse_rejects_garbage(self):
+        with pytest.raises(TypeCoercionError):
+            parse_duration("soon")
+
+    @pytest.mark.parametrize(
+        "delta, text",
+        [
+            (dt.timedelta(milliseconds=250), "250ms"),
+            (dt.timedelta(seconds=5), "5s"),
+            (dt.timedelta(days=1, hours=2, minutes=3, seconds=4), "1d 2h 3m 4s"),
+            (dt.timedelta(minutes=-2), "-2m"),
+        ],
+    )
+    def test_format(self, delta, text):
+        assert format_duration(delta) == text
