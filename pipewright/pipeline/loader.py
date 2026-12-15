@@ -294,3 +294,78 @@ def pipeline_from_dict(data: Mapping[str, Any], *, origin: str = "<dict>", norma
     if origin and not origin.startswith("<"):
         pipeline.source_path = origin
     return pipeline
+
+
+def load_pipeline(
+    path: str | os.PathLike[str],
+    *,
+    env: Mapping[str, str] | None = None,
+    validate: bool = True,
+    check_components: bool = True,
+) -> Pipeline:
+    """Load and (by default) validate a pipeline file.
+
+    Validation errors raise :class:`ConfigError` (or :class:`CycleError`)
+    naming the step and option; ``check_components=False`` skips checks
+    against registered component classes.
+    """
+    config = read_config(path, env=env)
+    origin = str(Path(path).resolve())
+    pipeline = pipeline_from_dict(config, origin=origin, normalized=True)
+    if validate:
+        _validate(pipeline, check_components, origin)
+    return pipeline
+
+
+def loads_pipeline(
+    text: str,
+    fmt: str = "toml",
+    *,
+    base_dir: str | os.PathLike[str] | None = None,
+    env: Mapping[str, str] | None = None,
+    validate: bool = True,
+    check_components: bool = True,
+) -> Pipeline:
+    """Parse pipeline text; ``base_dir`` anchors relative ``extends`` paths."""
+    raw = interpolate(loads(text, fmt=fmt), env)
+    directory = Path(base_dir) if base_dir is not None else Path.cwd()
+    config = _apply_extends(raw, origin="<string>", base_dir=directory, env=env, chain=())
+    pipeline = pipeline_from_dict(config, origin="<string>", normalized=True)
+    if validate:
+        _validate(pipeline, check_components, "<string>")
+    return pipeline
+
+
+def _validate(pipeline: Pipeline, check_components: bool, origin: str) -> None:
+    report = validate_pipeline(pipeline, check_components=check_components)
+    try:
+        report.raise_for_errors()
+    except PipewrightError as exc:
+        if not origin.startswith("<"):
+            exc.details.setdefault("origin", origin)
+        raise
+
+
+def dump_pipeline(pipeline: Pipeline, *, inline_options: bool = True) -> dict[str, Any]:
+    """Configuration dictionary that :func:`pipeline_from_dict` reads back.
+
+    With ``inline_options`` component options sit directly in each step
+    table, except names that clash with step settings.
+    """
+    data = pipeline.to_dict()
+    steps = []
+    for entry in data["steps"]:
+        entry = dict(entry)
+        if "inputs" in entry and isinstance(entry["inputs"], str):
+            entry["input"] = entry.pop("inputs")
+        if inline_options and "options" in entry:
+            options = entry.pop("options")
+            kept = {k: v for k, v in options.items() if k in STEP_KEYS or k in KIND_KEYS}
+            for key, value in options.items():
+                if key not in kept:
+                    entry[key] = value
+            if kept:
+                entry["options"] = kept
+        steps.append(entry)
+    data["steps"] = steps
+    return data
