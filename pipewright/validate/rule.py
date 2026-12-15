@@ -223,3 +223,34 @@ class Rule(Configurable, abc.ABC):
                 raise ConfigError(f"{self.type_name}: invalid 'where' expression: {exc}", details={"where": where}) from exc
 
     # -- configuration ------------------------------------------------------
+
+    @classmethod
+    def option_names(cls) -> tuple[list[str], list[str]]:
+        """Own constructor options plus the options shared by all rules."""
+        required, optional = super().option_names()
+        for option in COMMON_OPTIONS:
+            if option not in required and option not in optional:
+                optional.append(option)
+        return required, optional
+
+    @classmethod
+    def accepts_extra_options(cls) -> bool:
+        return False
+
+    @property
+    def type_name(self) -> str:
+        return self.name or type(self).__name__
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        """Columns this rule reads (without those referenced by ``where``)."""
+        return ()
+
+    @property
+    def rule_id(self) -> str:
+        """Explicit ``id`` or a default derived from the type and columns."""
+        if self.id:
+            return self.id
+        if self.columns:
+            return f"{self.type_name}:{','.join(self.columns)}"
+        return self.type_name
