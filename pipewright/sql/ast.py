@@ -268,3 +268,77 @@ class FunctionCall(Expr):
         if self.window is not None:
             text += f" OVER ({self.window.to_sql()})"
         return text
+
+
+@dataclasses.dataclass(frozen=True)
+class WhenClause(Node):
+    """One ``WHEN condition THEN result`` arm of a ``CASE`` expression."""
+
+    condition: Expr
+    result: Expr
+
+    def to_sql(self) -> str:
+        return f"WHEN {self.condition.to_sql()} THEN {self.result.to_sql()}"
+
+
+@dataclasses.dataclass(frozen=True)
+class Case(Expr):
+    """Simple (``operand`` set) or searched ``CASE`` expression."""
+
+    operand: Expr | None
+    whens: tuple[WhenClause, ...]
+    default: Expr | None = None
+
+    def to_sql(self) -> str:
+        parts = ["CASE"]
+        if self.operand is not None:
+            parts.append(self.operand.to_sql())
+        parts.extend(w.to_sql() for w in self.whens)
+        if self.default is not None:
+            parts.append(f"ELSE {self.default.to_sql()}")
+        parts.append("END")
+        return " ".join(parts)
+
+
+@dataclasses.dataclass(frozen=True)
+class Cast(Expr):
+    """``CAST(operand AS type)``; ``type_name`` keeps the spelling for display."""
+
+    operand: Expr
+    dtype: DataType
+    type_name: str = ""
+
+    def to_sql(self) -> str:
+        return f"CAST({self.operand.to_sql()} AS {self.type_name or self.dtype.value.upper()})"
+
+
+@dataclasses.dataclass(frozen=True)
+class InList(Expr):
+    """``operand [NOT] IN (item, ...)``."""
+
+    operand: Expr
+    items: tuple[Expr, ...]
+    negated: bool = False
+
+    precedence: ClassVar[int] = _PREDICATE_PRECEDENCE
+
+    def to_sql(self) -> str:
+        keyword = "NOT IN" if self.negated else "IN"
+        items = ", ".join(i.to_sql() for i in self.items)
+        return f"{_wrap(self.operand, 5)} {keyword} ({items})"
+
+
+@dataclasses.dataclass(frozen=True)
+class Between(Expr):
+    """``operand [NOT] BETWEEN low AND high`` (inclusive)."""
+
+    operand: Expr
+    low: Expr
+    high: Expr
+    negated: bool = False
+
+    precedence: ClassVar[int] = _PREDICATE_PRECEDENCE
+
+    def to_sql(self) -> str:
+        keyword = "NOT BETWEEN" if self.negated else "BETWEEN"
+        return f"{_wrap(self.operand, 5)} {keyword} {_wrap(self.low, 5)} AND {_wrap(self.high, 5)}"
