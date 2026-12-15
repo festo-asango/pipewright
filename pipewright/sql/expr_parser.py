@@ -82,3 +82,55 @@ class ExpressionParser(abc.ABC):
     def error(self, message: str, token: Token | None = None) -> NoReturn:
         token = token or self.current
         raise QueryError(message, source=self.sql, position=token.pos)
+
+    def unexpected(self, expected: str) -> NoReturn:
+        self.error(f"expected {expected}, got {self.current.describe()}")
+
+    def at_keyword(self, *words: str) -> bool:
+        return self.current.is_keyword(*words)
+
+    def at_word(self, *words: str) -> bool:
+        return self.current.is_word(*words)
+
+    def at_op(self, *ops: str) -> bool:
+        return self.current.is_op(*ops)
+
+    def accept_keyword(self, *words: str) -> Token | None:
+        return self.advance() if self.at_keyword(*words) else None
+
+    def accept_word(self, *words: str) -> Token | None:
+        return self.advance() if self.at_word(*words) else None
+
+    def accept_op(self, *ops: str) -> Token | None:
+        return self.advance() if self.at_op(*ops) else None
+
+    def expect_keyword(self, word: str) -> Token:
+        if not self.at_keyword(word):
+            self.unexpected(word)
+        return self.advance()
+
+    def expect_word(self, word: str) -> Token:
+        if not self.at_word(word):
+            self.unexpected(word)
+        return self.advance()
+
+    def expect_op(self, op: str) -> Token:
+        if not self.at_op(op):
+            self.unexpected(repr(op))
+        return self.advance()
+
+    def expect_identifier(self, what: str = "an identifier") -> str:
+        token = self.current
+        if token.type is TokenType.IDENT:
+            self.advance()
+            return token.value
+        if token.type is TokenType.KEYWORD:
+            self.error(f"expected {what}, got reserved word {token.value}; quote it to use it as a name")
+        self.unexpected(what)
+
+    def expect_integer(self, what: str) -> int:
+        token = self.current
+        if token.type is TokenType.NUMBER and isinstance(token.value, int):
+            self.advance()
+            return token.value
+        self.unexpected(what)
