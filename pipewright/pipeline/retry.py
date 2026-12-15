@@ -68,3 +68,70 @@ def parse_seconds(value: Any, *, what: str) -> float:
     if seconds < 0:
         raise ConfigError(f"{what} must not be negative", details={"setting": what, "value": seconds})
     return seconds
+
+
+@dataclasses.dataclass(frozen=True)
+class RetryPolicy:
+    """How often and how patiently a step is retried."""
+
+    max_attempts: int = 1
+    backoff: str = "fixed"
+    delay: float = 0.0
+    max_delay: float | None = None
+    multiplier: float = 2.0
+    jitter: float = 0.0
+    retry_on: tuple[str, ...] = ()
+    give_up_on: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if isinstance(self.max_attempts, bool) or not isinstance(self.max_attempts, int) or self.max_attempts < 1:
+            raise ConfigError(
+                f"max_attempts must be a positive integer, got {self.max_attempts!r}",
+                details={"setting": "max_attempts"},
+            )
+        if self.backoff not in BACKOFF_STRATEGIES:
+            hint = suggest(str(self.backoff), BACKOFF_STRATEGIES)
+            message = f"unknown backoff strategy {self.backoff!r}; expected one of {', '.join(BACKOFF_STRATEGIES)}"
+            if hint:
+                message += f" (did you mean {hint!r}?)"
+            raise ConfigError(message, details={"setting": "backoff"})
+        object.__setattr__(self, "delay", parse_seconds(self.delay, what="delay"))
+        if self.max_delay is not None:
+            object.__setattr__(self, "max_delay", parse_seconds(self.max_delay, what="max_delay"))
+        if not isinstance(self.multiplier, (int, float)) or self.multiplier < 1:
+            raise ConfigError("multiplier must be a number >= 1", details={"setting": "multiplier"})
+        if not isinstance(self.jitter, (int, float)) or not 0 <= self.jitter <= 1:
+            raise ConfigError("jitter must be a fraction between 0 and 1", details={"setting": "jitter"})
+        object.__setattr__(self, "retry_on", _names(self.retry_on, "retry_on"))
+        object.__setattr__(self, "give_up_on", _names(self.give_up_on, "give_up_on"))
+
+    @property
+    def retries(self) -> int:
+        """Number of retries after the first attempt."""
+        return self.max_attempts - 1
+
+    @property
+    def enabled(self) -> bool:
+        return self.max_attempts > 1
+
+    def base_delay(self, attempt: int) -> float:
+        """Delay after failed attempt number ``attempt`` (1-based), before jitter."""
+        if self.backoff == "fixed":
+            value = self.delay
+        elif self.backoff == "linear":
+            value = self.delay * attempt
+        else:
+            value = self.delay * self.multiplier ** (attempt - 1)
+        if self.max_delay is not None:
+            value = min(value, self.max_delay)
+        return value
+
+    def compute_delay(self, attempt: int, rng: random.Random | None = None) -> float:
+        """Delay to wait after attempt ``attempt`` failed, including jitter."""
+        value = self.base_delay(attempt)
+        if self.jitter and value:
+            spread = value * self.jitter
+            value += (rng or random).uniform(-spread, spread)
+            if self.max_delay is not None:
+                value = min(value, self.max_delay)
+        return max(value, 0.0)
