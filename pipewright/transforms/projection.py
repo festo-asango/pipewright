@@ -183,3 +183,48 @@ class Rename(TableTransform):
 
     def output_schema(self, input_schema: Schema) -> Schema:
         return input_schema.rename(self.plan(input_schema))
+
+
+@TRANSFORMS.register("reorder", aliases=("move_columns",))
+class Reorder(TableTransform):
+    """Move the selected columns to the front, the back, or next to another column.
+
+    Options:
+        columns: selection spec of the columns to move (kept in spec order).
+        position: ``"first"`` (default), ``"last"``, ``"before"`` or ``"after"``.
+        anchor: the reference column for ``before`` / ``after``.
+    """
+
+    name = "reorder"
+
+    def __init__(self, columns: SelectorSpec, position: str = "first", anchor: str | None = None) -> None:
+        self.columns = columns
+        self._selector = ColumnSelector.parse(columns)
+        self.position = check_choice(position, ("first", "last", "before", "after"), "position")
+        if self.position in ("before", "after") and not anchor:
+            raise TransformError(f"reorder with position {self.position!r} needs an 'anchor' column")
+        self.anchor = anchor
+
+    def _order(self, schema: Schema) -> list[str]:
+        moved = self._selector.resolve(schema, allow_empty=False)
+        rest = [n for n in schema.names if n not in moved]
+        if self.position == "first":
+            return moved + rest
+        if self.position == "last":
+            return rest + moved
+        assert self.anchor is not None
+        if self.anchor not in schema:
+            raise ColumnNotFoundError(self.anchor, schema.names)
+        if self.anchor in moved:
+            raise TransformError(f"reorder anchor {self.anchor!r} cannot be one of the moved columns")
+        index = rest.index(self.anchor) + (1 if self.position == "after" else 0)
+        return rest[:index] + moved + rest[index:]
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        order = self._order(table.schema)
+        if order == table.columns:
+            return table
+        return _project(table, table.schema.select(order), order)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        return input_schema.select(self._order(input_schema))
