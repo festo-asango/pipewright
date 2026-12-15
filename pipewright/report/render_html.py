@@ -194,3 +194,60 @@ class HtmlRenderer(Renderer):
         self.lang = lang
         self.extra_css = extra_css
         self._chart_count = 0
+
+    def render(self, report: Report) -> str:
+        self._chart_count = 0
+        body = super().render(report)
+        main = f'<main class="pw-report">\n{body}</main>\n'
+        if self.fragment:
+            return main
+        has_tables = bool(report.find(TableBlock))
+        script = f"<script>{SORT_SCRIPT}</script>\n" if self.sortable and has_tables else ""
+        css = PAGE_CSS + (self.extra_css or "")
+        return (
+            f'<!DOCTYPE html>\n<html lang="{esc(self.lang)}">\n<head>\n<meta charset="utf-8">\n'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            f"<title>{esc(report.title)}</title>\n<style>{css}</style>\n</head>\n<body>\n{main}{script}</body>\n</html>\n"
+        )
+
+    def join(self, parts: list[str], *, top_level: bool) -> str:
+        return "\n".join(parts) + ("\n" if top_level else "")
+
+    def render_title(self, report: Report) -> str:
+        parts = [f"<h1>{inline_to_html(report.title)}</h1>"]
+        if report.subtitle:
+            parts.append(f'<p class="pw-subtitle">{inline_to_html(report.subtitle)}</p>')
+        if report.metadata:
+            items = "".join(f"<dt>{esc(k)}</dt><dd>{esc(format_value(v))}</dd>" for k, v in report.metadata.items())
+            parts.append(f'<dl class="pw-meta">{items}</dl>')
+        entries = report.outline()
+        if self.toc or (self.toc is None and len(entries) >= 3):
+            parts.append(self.table_of_contents(entries))
+        return "\n".join(parts)
+
+    def table_of_contents(self, entries: list[OutlineEntry]) -> str:
+        """Nested ``<ul>`` of links to every section and heading."""
+        if not entries:
+            return ""
+        base = min(e.level for e in entries)
+        out = ['<nav class="pw-toc" aria-label="Contents"><strong>Contents</strong>']
+        depth = 0
+        for entry in entries:
+            level = entry.level - base + 1
+            while depth < level:
+                out.append("<ul>")
+                depth += 1
+            while depth > level:
+                out.append("</ul>")
+                depth -= 1
+            out.append(f'<li><a href="#{esc(entry.anchor)}">{inline_to_html(entry.title)}</a></li>')
+        out.append("</ul>" * depth + "</nav>")
+        return "".join(out)
+
+    def _heading(self, text: str, level: int, anchor: str) -> str:
+        link = f'<a class="pw-anchor" href="#{esc(anchor)}" aria-hidden="true">#</a>' if anchor else ""
+        ident = f' id="{esc(anchor)}"' if anchor else ""
+        return f"<h{level}{ident}>{inline_to_html(text)}{link}</h{level}>"
+
+    def section_heading(self, section: Section, depth: int) -> str:
+        return self._heading(section.title, section_level(depth), self.anchor(section))
