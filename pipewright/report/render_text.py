@@ -163,3 +163,48 @@ def render_grid(
     if bottom:
         out.append(bottom)
     return "\n".join(out)
+
+
+@RENDERERS.register("text", aliases=("txt", "plain"))
+class TextRenderer(Renderer):
+    """Monospace plain-text output.
+
+    Options: ``width`` (page width in cells), ``unicode`` (box drawing and
+    block characters, else pure ASCII), ``table_style`` (one of
+    :data:`BOX_STYLES`), ``max_cell_width``, ``wrap_cells``, ``row_lines``,
+    ``number_sections`` (``1.2 Title``), ``chart_height`` and
+    ``show_metadata``.
+    """
+
+    name = "text"
+    extensions = (".txt", ".text", ".log")
+    media_type = "text/plain"
+
+    def __init__(
+        self,
+        width: int = 100,
+        unicode: bool = True,
+        table_style: str | None = None,
+        max_cell_width: int = 40,
+        wrap_cells: bool = False,
+        row_lines: bool = False,
+        number_sections: bool = False,
+        chart_height: int = 12,
+        show_metadata: bool = True,
+    ) -> None:
+        super().__init__()
+        if width < 20:
+            raise ConfigError("text width must be at least 20", details={"width": width})
+        style = table_style or ("unicode" if unicode else "ascii")
+        if style not in BOX_STYLES:
+            raise ConfigError(f"unknown table style {style!r}", details={"available": sorted(BOX_STYLES)})
+        self.width = width
+        self.unicode = unicode
+        self.table_style = style
+        self.max_cell_width = max_cell_width
+        self.wrap_cells = wrap_cells
+        self.row_lines = row_lines
+        self.number_sections = number_sections
+        self.chart_height = chart_height
+        self.show_metadata = show_metadata
+        self._counters: list[int] = []
