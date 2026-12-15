@@ -1,0 +1,99 @@
+"""Exclusion calendars, business days and calendar-aware schedules.
+
+A :class:`Calendar` answers one question: is a given local date excluded?
+Calendars compose (``weekends | holidays | freeze``) and can be attached to
+any schedule with :class:`CalendarSchedule` so fire times on excluded dates
+are skipped.  :class:`BusinessDayCalendar` adds business-day arithmetic.
+"""
+
+from __future__ import annotations
+
+import abc
+import datetime as _dt
+from typing import Any, Iterable, Mapping
+
+from ..core.errors import SchedulerError
+from .schedules import Schedule, register_schedule_type, schedule_from_dict
+
+_ONE_DAY = _dt.timedelta(days=1)
+_SEARCH_DAYS = 3660
+_WEEKDAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def _weekday_number(value: int | str) -> int:
+    """Python weekday number (Monday = 0) from a number or a name."""
+    if isinstance(value, int):
+        if not 0 <= value <= 6:
+            raise SchedulerError(f"weekday {value} out of range 0 (Monday) - 6 (Sunday)")
+        return value
+    key = value.strip().lower()[:3]
+    if key not in _WEEKDAY_NAMES:
+        raise SchedulerError(f"unknown weekday {value!r}")
+    return _WEEKDAY_NAMES.index(key)
+
+
+def _as_date(value: _dt.date | str) -> _dt.date:
+    if isinstance(value, _dt.datetime):
+        return value.date()
+    if isinstance(value, _dt.date):
+        return value
+    try:
+        return _dt.date.fromisoformat(value)
+    except ValueError:
+        raise SchedulerError(f"invalid date {value!r}; expected YYYY-MM-DD") from None
+
+
+class Calendar(abc.ABC):
+    """Decides which local dates are excluded from scheduling."""
+
+    kind = ""
+
+    def __init__(self, name: str = "") -> None:
+        self.name = name or self.kind
+
+    @abc.abstractmethod
+    def is_excluded(self, day: _dt.date) -> bool:
+        """True if nothing should run on ``day``."""
+
+    @abc.abstractmethod
+    def to_dict(self) -> dict[str, Any]:
+        """Serialisable form understood by :func:`calendar_from_dict`."""
+
+    def is_included(self, day: _dt.date) -> bool:
+        return not self.is_excluded(day)
+
+    def next_included(self, day: _dt.date, *, inclusive: bool = True) -> _dt.date:
+        """First included date on or after ``day`` (after, if not inclusive)."""
+        current = day if inclusive else day + _ONE_DAY
+        for _ in range(_SEARCH_DAYS):
+            if not self.is_excluded(current):
+                return current
+            current += _ONE_DAY
+        raise SchedulerError(f"calendar {self.name!r} excludes every day for ten years after {day.isoformat()}")
+
+    def previous_included(self, day: _dt.date, *, inclusive: bool = True) -> _dt.date:
+        """Last included date on or before ``day`` (before, if not inclusive)."""
+        current = day if inclusive else day - _ONE_DAY
+        for _ in range(_SEARCH_DAYS):
+            if not self.is_excluded(current):
+                return current
+            current -= _ONE_DAY
+        raise SchedulerError(f"calendar {self.name!r} excludes every day for ten years before {day.isoformat()}")
+
+    def days(self, start: _dt.date, end: _dt.date, *, excluded: bool = False) -> list[_dt.date]:
+        """Included (or excluded) dates in ``[start, end]``."""
+        result = []
+        current = start
+        while current <= end:
+            if self.is_excluded(current) == excluded:
+                result.append(current)
+            current += _ONE_DAY
+        return result
+
+    def __or__(self, other: "Calendar") -> "CombinedCalendar":
+        mine = self.calendars if isinstance(self, CombinedCalendar) else [self]
+        theirs = other.calendars if isinstance(other, CombinedCalendar) else [other]
+        return CombinedCalendar([*mine, *theirs])
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} {self.name!r}>"
