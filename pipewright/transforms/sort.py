@@ -70,3 +70,80 @@ class SortSpec:
         if self.case_sensitive:
             return getter
         return lambda row: _fold(getter(row))
+
+
+def _fold(value: Any) -> Any:
+    return value.casefold() if isinstance(value, str) else value
+
+
+def parse_sort_key(spec: Any, *, descending: bool = False, nulls: str = "auto", case_sensitive: bool = True) -> SortSpec:
+    """Parse one sort key in any supported form."""
+    if isinstance(spec, SortSpec):
+        return spec
+    if isinstance(spec, str):
+        match = _KEY_RE.match(spec)
+        if not match:
+            raise TransformError(f"invalid sort key {spec!r}", details={"key": spec})
+        name = match.group("name")
+        if name.startswith("`") and name.endswith("`"):
+            name = name[1:-1]
+        direction = match.group("dir")
+        is_desc = direction.lower().startswith("desc") if direction else descending
+        null_pos = (match.group("nulls") or nulls).lower()
+        return SortSpec(name, is_desc, check_choice(null_pos, ("auto", "first", "last"), "nulls"), None, case_sensitive)
+    if isinstance(spec, Mapping):
+        unknown = sorted(set(spec) - {"column", "expr", "descending", "nulls", "case_sensitive"})
+        if unknown:
+            raise TransformError(f"unknown sort key option(s): {', '.join(unknown)}")
+        if ("column" in spec) == ("expr" in spec):
+            raise TransformError("a sort key mapping needs exactly one of 'column' or 'expr'", details={"key": dict(spec)})
+        expr = resolve(spec["expr"], option="sort expression") if "expr" in spec else None
+        return SortSpec(
+            spec.get("column"),
+            bool(spec.get("descending", descending)),
+            check_choice(spec.get("nulls", nulls), ("auto", "first", "last"), "nulls"),
+            expr,
+            bool(spec.get("case_sensitive", case_sensitive)),
+        )
+    if callable(spec):
+        return SortSpec(None, descending, nulls, resolve(spec, option="sort key"), case_sensitive)
+    raise TransformError(f"invalid sort key {spec!r}", details={"key": repr(spec)})
+
+
+def parse_sort_keys(
+    by: Any,
+    descending: bool | Sequence[bool] = False,
+    nulls: str = "auto",
+    case_sensitive: bool = True,
+) -> list[SortSpec]:
+    """Parse ``by`` (one key or a list) with per-key or shared direction flags."""
+    if by is None:
+        return []
+    items = [by] if isinstance(by, (str, Mapping, SortSpec)) or callable(by) else list(by)
+    if isinstance(descending, bool):
+        flags = [descending] * len(items)
+    else:
+        flags = list(descending)
+        if len(flags) != len(items):
+            raise TransformError(
+                f"'descending' has {len(flags)} flags for {len(items)} sort keys",
+                details={"keys": len(items), "flags": len(flags)},
+            )
+    return [parse_sort_key(item, descending=flag, nulls=nulls, case_sensitive=case_sensitive) for item, flag in zip(items, flags)]
+
+
+def sort_key_function(specs: Sequence[SortSpec]) -> Callable[[Row], tuple]:
+    """Key function for :func:`sorted` implementing direction and null placement."""
+    parts = [(spec.value_getter(), spec.descending, spec.nulls_first) for spec in specs]
+
+    def key(row: Row) -> tuple:
+        out = []
+        for getter, desc, nulls_first in parts:
+            value = getter(row)
+            if is_null(value):
+                out.append((0 if nulls_first else 2, SortKey(None)))
+            else:
+                out.append((1, SortKey(value, desc)))
+        return tuple(out)
+
+    return key
