@@ -58,3 +58,64 @@ def test_option_validation():
         ValidateTransform(rules=RULES, valid_column="x", errors_column="x")
     with pytest.raises(ConfigError, match="unknown option"):
         ValidateTransform.from_options({"rules": RULES, "modus": "fail"})
+
+
+def test_fail_mode_raises_and_passes_through(users):
+    transform = ValidateTransform(rules=RULES)
+    with pytest.raises(ValidationFailed) as info:
+        transform.apply(users)
+    assert {r.rule_id for r in info.value.failures} == {"not_null:email", "unique:id"}
+    assert transform.last_report is not None and not transform.last_report.passed
+
+    clean = users.filter(lambda row: row["id"] != 2)
+    assert ValidateTransform(rules=RULES)(clean) is clean
+
+
+def test_fail_mode_respects_policy(users):
+    lenient = ValidateTransform(rules=RULES, fail_on="never")
+    assert lenient.apply(users) is users
+    warnings_only = ValidateTransform(rules=RULES[2:], fail_on="warning")
+    with pytest.raises(ValidationFailed):
+        warnings_only.apply(users)
+
+
+def test_annotate_mode(users):
+    transform = ValidateTransform(rules=RULES, mode="annotate")
+    out = transform.apply(users)
+    assert out.columns == ["id", "email", "age", "_valid", "_errors"]
+    assert out.column("_valid") == [True, False, False, True]
+    assert out.column("_errors") == [[], ["not_null:email"], ["unique:id"], ["range:age"]]
+    assert out.schema.dtype_of("_valid") is DataType.BOOL
+    assert transform.output_schema(users.schema) == Schema(
+        [*users.schema, *out.schema.select(["_valid", "_errors"])]
+    )
+
+
+def test_annotate_threshold_and_column_names(users):
+    transform = ValidateTransform(rules=RULES, mode="annotate", filter_on="warning",
+                                  valid_column="ok", errors_column="why")
+    out = transform.apply(users)
+    assert out.column("ok") == [True, False, False, False]
+    assert out.column("why")[3] == ["range:age"]
+
+
+def test_filter_mode_quarantines_rejected_rows(users):
+    ctx = RunContext()
+    transform = ValidateTransform(rules=RULES, mode="filter")
+    out = transform.apply(users, ctx)
+    assert out.column("id") == [1, 4]
+    assert transform.rejected is not None
+    assert transform.rejected.column("id") == [2, 2]
+    assert transform.rejected.column("_errors") == [["not_null:email"], ["unique:id"]]
+    state = ctx.state["validation"]
+    assert state["rejected"] is transform.rejected
+    assert state["report"] is transform.last_report
+    assert ctx.metrics.counters["validation.rows_rejected"] == 2
+
+
+def test_filter_mode_raises_for_table_level_failures(users):
+    rules = [*RULES, MinRows(10)]
+    with pytest.raises(ValidationFailed, match="table-level"):
+        ValidateTransform(rules=rules, mode="filter").apply(users)
+    out = ValidateTransform(rules=rules, mode="filter", fail_on="never").apply(users)
+    assert out.num_rows == 2
