@@ -88,3 +88,61 @@ class ValidateTransform(Transform):
             self._suite_cache = as_suite(rules, name="validate")
 
     # -- configuration --------------------------------------------------------
+
+    def _load_contract(self, ctx: Any) -> Contract | None:
+        if self.contract is None:
+            return None
+        if self._contract_cache is None:
+            source = self.contract
+            if isinstance(source, (str, os.PathLike)) and ctx is not None and hasattr(ctx, "resolve_path"):
+                source = ctx.resolve_path(source)
+            self._contract_cache = load_contract(source)
+        return self._contract_cache
+
+    def suite(self, ctx: Any = None) -> Suite:
+        """The combined suite: contract checks first, then the explicit rules."""
+        contract = self._load_contract(ctx)
+        explicit = self._suite_cache
+        if contract is None:
+            assert explicit is not None
+            return explicit
+        combined = contract.suite(clock=self.clock)
+        if explicit is not None:
+            combined = combined.merge(explicit, name=f"{combined.name}+{explicit.name}")
+        return combined
+
+    def output_schema(self, input_schema: Schema) -> Schema | None:
+        if self.mode != "annotate":
+            return input_schema
+        schema = input_schema.replace(Field(self.valid_column, DataType.BOOL, nullable=False))
+        return schema.replace(Field(self.errors_column, DataType.LIST, nullable=False))
+
+    def describe(self) -> dict[str, Any]:
+        info: dict[str, Any] = {"type": self.name, "mode": self.mode, "fail_on": self.fail_on}
+        if self._suite_cache is not None:
+            info["rules"] = len(self._suite_cache)
+        if isinstance(self.contract, (str, os.PathLike)):
+            info["contract"] = os.fspath(self.contract)
+        elif self.contract is not None:
+            info["contract"] = self._load_contract(None).dataset  # type: ignore[union-attr]
+        return info
+
+    # -- execution ------------------------------------------------------------
+
+    def apply(self, table: Table, ctx: Any = None) -> Table:
+        contract = self._load_contract(ctx)
+        dataset = self.dataset or (contract.dataset if contract is not None else None)
+        validator = Validator(self.suite(ctx), fail_on="never", dataset=dataset)
+        report = validator.run(table, ctx)
+        if contract is not None:
+            report.metadata["contract_version"] = contract.version
+        self.last_report = report
+        self.rejected = None
+        if self.mode == "fail":
+            self._store(ctx, report, None)
+            report.raise_for(self.fail_on)
+            return table
+        if self.mode == "annotate":
+            self._store(ctx, report, None)
+            return self._annotate(table, report)
+        return self._filter(table, report, ctx)
