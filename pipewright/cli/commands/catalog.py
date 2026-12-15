@@ -146,3 +146,68 @@ def show_dataset(args: argparse.Namespace, app: "CliApp") -> int:
             title="lineage",
         )
     return ExitCode.OK
+
+
+def register_dataset(args: argparse.Namespace, app: "CliApp") -> int:
+    catalog = app.catalog
+    if catalog.datasets.exists(args.name) and not args.update:
+        raise UsageError(f"dataset {args.name!r} is already registered; pass --update to change it", details={"dataset": args.name})
+    location = args.location or ""
+    fmt = args.dataset_format or ""
+    table = None
+    if args.infer_schema or args.snapshot:
+        if not location:
+            raise UsageError("--infer-schema and --snapshot need --location")
+        table = input_from_args(args, location)
+    if location and not fmt:
+        from ...io import detect_format
+        from ...io.paths import is_url
+
+        fmt = detect_format(location)
+        if not is_url(location):
+            location = str(Path(location).expanduser().resolve())
+    record = catalog.datasets.register(
+        args.name,
+        location=location,
+        format=fmt,
+        schema=table.schema if table is not None and args.infer_schema else None,
+        tags=args.tags,
+        owner=args.owner,
+        description=args.description,
+        exist_ok=args.update,
+    )
+    version = catalog.datasets.snapshot(args.name, table) if args.snapshot and table is not None else None
+    data = {"dataset": record.to_dict(), "version": version.to_dict() if version is not None else None}
+    suffix = f" (version {version.version}, {version.row_count} rows)" if version is not None else ""
+    app.output.emit(data, f"registered {record.name}{suffix}")
+    return ExitCode.OK
+
+
+def remove_dataset(args: argparse.Namespace, app: "CliApp") -> int:
+    app.catalog.datasets.delete(args.name)
+    app.output.emit({"removed": args.name}, f"removed {args.name}")
+    return ExitCode.OK
+
+
+# Runs
+
+
+def list_runs(args: argparse.Namespace, app: "CliApp") -> int:
+    records = app.catalog.runs.list_runs(pipeline=args.pipeline, status=args.status, since=args.since, limit=args.limit)
+    if app.output.json_mode:
+        app.output.json([r.to_dict() for r in records])
+        return ExitCode.OK
+    rows = [
+        {
+            "run_id": r.run_id,
+            "pipeline": r.pipeline,
+            "status": app.output.status(r.status.value),
+            "started": _when(r.started_at),
+            "duration": None if r.duration is None else round(r.duration, 3),
+            "error": r.error,
+        }
+        for r in records
+    ]
+    schema = Schema.of(run_id="string", pipeline="string", status="string", started="string", duration="float", error="string")
+    app.output.table(Table(schema, rows), "text", null="")
+    return ExitCode.OK
