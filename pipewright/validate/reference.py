@@ -103,3 +103,52 @@ class ReferenceRule(RowRule):
                     keys.add(key)
         self._keys = keys
         return keys
+
+    def _load_table(self) -> Table:
+        source = self.table
+        if callable(source) and not isinstance(source, Table):
+            source = source()
+        if isinstance(source, Table):
+            return source
+        if isinstance(source, Sequence) and not isinstance(source, (str, bytes)):
+            return Table.from_rows(source)
+        raise ConfigError(
+            f"reference: 'table' must be a Table, a list of rows or a callable returning a Table, got {type(source).__name__}",
+        )
+
+    def refresh(self) -> None:
+        """Forget cached reference keys so the next check reloads them."""
+        self._keys = None
+
+    def row_passes(self, row: Row) -> bool:
+        key = row_key(row, self._columns, fold_case=not self.case_sensitive)
+        if key_has_null(key):
+            return self.ignore_nulls
+        return key in self.reference_keys()
+
+    def describe_failure(self, failing: int, checked: int) -> str:
+        return f"{failing} of {checked} rows reference {', '.join(self._columns)} values missing from the reference"
+
+    def describe_success(self, checked: int) -> str:
+        return f"all {', '.join(self._columns)} values exist in the reference"
+
+    def evaluate(self, table: Table, indices: Sequence[int]) -> CheckResult:
+        keys = self.reference_keys()
+        result = super().evaluate(table, indices)
+        result.details["reference_keys"] = len(keys)
+        if self.coverage is None or not keys:
+            return result
+        rows = table.rows
+        seen = {row_key(rows[i], self._columns, fold_case=not self.case_sensitive) for i in indices}
+        covered = len(keys & seen) / len(keys)
+        result.details["coverage"] = round(covered, 6)
+        if covered < self.coverage:
+            unused = sorted((k for k in keys if k not in seen), key=repr)[: self.sample_size]
+            note = (
+                f"only {covered:.2%} of reference keys appear (expected >= {self.coverage:.2%}); "
+                f"absent e.g. {', '.join(format_value(k[0] if len(k) == 1 else k) for k in unused[:3])}"
+            )
+            result.passed = False
+            result.message = note if result.message.startswith("all ") else f"{result.message}; {note}"
+            result.details["absent_keys"] = [list(k) for k in unused]
+        return result
