@@ -127,3 +127,91 @@ class Api:
             for name in ALL_REGISTRIES[k].names()
         ]
         return Response.json({"components": entries, "count": len(entries)})
+
+    def _pipeline_path(self, name: str) -> Path:
+        if _NAME_RE.match(name):
+            for suffix in ("", *PIPELINE_SUFFIXES):
+                path = self.pipelines_dir / f"{name}{suffix}"
+                if path.is_file() and path.suffix.lower() in PIPELINE_SUFFIXES:
+                    return path
+        raise NotFoundError("pipeline", name, [p.stem for p in self._pipeline_files()])
+
+    def _pipeline_files(self) -> list[Path]:
+        if not self.pipelines_dir.is_dir():
+            return []
+        return sorted(p for p in self.pipelines_dir.iterdir() if p.is_file() and p.suffix.lower() in PIPELINE_SUFFIXES)
+
+    def list_pipelines(self, request: Request) -> Response:
+        from ..pipeline import load_pipeline
+
+        items = []
+        for path in self._pipeline_files():
+            entry: dict[str, Any] = {"name": path.stem, "file": path.name}
+            try:
+                pipeline = load_pipeline(path, validate=False)
+            except (PipewrightError, OSError) as exc:
+                entry["error"] = str(exc)
+            else:
+                entry.update(title=pipeline.name, description=pipeline.description, steps=len(pipeline.steps), params=sorted(pipeline.params))
+            items.append(entry)
+        return Response.json({"pipelines": items, "directory": str(self.pipelines_dir)})
+
+    def show_pipeline(self, request: Request) -> Response:
+        from ..pipeline import load_pipeline, parse_param_assignments, plan_run, to_mermaid
+
+        path = self._pipeline_path(request.params["name"])
+        pipeline = load_pipeline(path)
+        params = parse_param_assignments(request.args("param"))
+        plan = plan_run(pipeline, params)
+        return Response.json(
+            {
+                "name": request.params["name"],
+                "file": path.name,
+                "definition": pipeline.to_dict(),
+                "plan": plan.to_dict(),
+                "mermaid": to_mermaid(pipeline),
+            }
+        )
+
+    def start_run(self, request: Request) -> Response:
+        body = request.json(required=False)
+        params = body.get("params") or {}
+        select = body.get("select") or []
+        if not isinstance(params, dict) or not isinstance(select, list):
+            raise HTTPError(400, "'params' must be an object and 'select' a list", code="bad_request")
+        path = self._pipeline_path(request.params["name"])
+        run = self.runs.start(path, params, executor=str(body.get("executor", "sequential")), select=[str(s) for s in select], use_cache=bool(body.get("cache", True)))
+        links = {"run": f"/api/runs/{run.run_id}", "events": "/api/events?pattern=*"}
+        return Response.json({"run_id": run.run_id, "pipeline": run.pipeline, "status": run.status, "links": links}, 202, {"Location": links["run"]})
+
+    def list_runs(self, request: Request) -> Response:
+        records = self.catalog.runs.list_runs(
+            pipeline=request.arg("pipeline"),
+            status=request.args("status") or None,
+            limit=request.arg("limit", 50, int),
+        )
+        active = [run.to_dict() for run in self.runs.list(active_only=True)]
+        return Response.json({"runs": [r.to_dict() for r in records], "active": active})
+
+    def show_run(self, request: Request) -> Response:
+        run_id = request.params["run_id"]
+        record = self.catalog.runs.find_run(run_id)
+        active = self.runs.get(run_id)
+        if record is None:
+            if active is None:
+                raise NotFoundError("run", run_id)
+            return Response.json({**active.to_dict(), "steps": [], "datasets": {}})
+        data = record.to_dict()
+        data["steps"] = [s.to_dict() for s in self.catalog.runs.steps(run_id)]
+        data["datasets"] = self.catalog.lineage.datasets_of_run(run_id)
+        if active is not None:
+            data["live_status"] = active.status
+        return Response.json(data)
+
+    def list_datasets(self, request: Request) -> Response:
+        search = request.arg("q")
+        if search:
+            records = [hit.dataset for hit in self.catalog.search(search)]
+        else:
+            records = self.catalog.datasets.list(tag=request.arg("tag"), owner=request.arg("owner"))
+        return Response.json({"datasets": [r.to_dict() for r in records]})
