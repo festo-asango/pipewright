@@ -1,0 +1,119 @@
+"""Self-contained HTML renderer.
+
+The output is a single page with inline CSS (light and dark themes chosen
+by ``prefers-color-scheme``), inline SVG charts, an optional table of
+contents and a small inline script that makes tables sortable by clicking
+(or pressing Enter on) a column header.  Every piece of text is escaped;
+links with unsafe schemes are rendered as plain text.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import decimal
+import html
+from typing import Any
+
+from ..core.errors import ConfigError
+from ..core.registry import RENDERERS
+from ..core.types import DataType, is_null
+from .base import Renderer
+from .chartspec import ChartSpec
+from .colfmt import format_value, header_labels
+from .document import (
+    BulletList,
+    Callout,
+    Chart,
+    CodeBlock,
+    Divider,
+    Heading,
+    KeyValue,
+    OutlineEntry,
+    Paragraph,
+    Report,
+    Section,
+    TableBlock,
+    section_level,
+)
+from .inline import parse_inline, render_spans, safe_href
+from .numfmt import format_integer
+from .svg_charts import render_svg
+from .textutil import Alignment
+
+_ICONS = {"info": "ℹ", "warning": "⚠", "error": "✖", "success": "✔"}
+
+PAGE_CSS = """
+:root{color-scheme:light dark;--bg:#f9f9f9;--surface:#ffffff;--ink:#191919;--muted:#666666;--line:#e7e7e7;
+--accent:#1b64be;--code:#f1f1f1;--row:#fafafa;--info:#257de0;--warning:#fbb315;--error:#dc3c3d;--success:#0aac23}
+@media (prefers-color-scheme: dark){:root{--bg:#0b0b0b;--surface:#191919;--ink:#efefef;--muted:#9c9c9c;
+--line:#303030;--accent:#6aabf1;--code:#222222;--row:#1e1e1e;--info:#338ced}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1080px;margin:0 auto;padding:32px 24px 64px}
+h1,h2,h3,h4,h5,h6{line-height:1.25;margin:1.6em 0 .6em}
+h1{font-size:2em;margin-top:0}
+.pw-subtitle{color:var(--muted);font-size:1.1em;margin-top:-.4em}
+a{color:var(--accent)}
+.pw-anchor{opacity:0;margin-left:.4em;text-decoration:none;font-weight:400}
+h2:hover .pw-anchor,h3:hover .pw-anchor,h4:hover .pw-anchor{opacity:.6}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em}
+code{background:var(--code);padding:.1em .35em;border-radius:4px}
+pre{background:var(--code);padding:12px 16px;border-radius:6px;overflow:auto}
+pre code{background:none;padding:0}
+.pw-meta{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;margin:16px 0;color:var(--muted)}
+.pw-meta dt{font-weight:600}
+.pw-meta dd{margin:0;color:var(--ink)}
+.pw-toc{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px 20px;margin:24px 0}
+.pw-toc ul{margin:.2em 0;padding-left:1.2em}
+.pw-toc strong{display:block;margin-bottom:.3em}
+.pw-table-wrap{overflow:auto;margin:12px 0;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{padding:6px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{position:sticky;top:0;background:var(--surface);font-weight:600;white-space:nowrap}
+tbody tr:nth-child(even){background:var(--row)}
+tbody tr:last-child td{border-bottom:0}
+.pw-right{text-align:right}.pw-center{text-align:center}
+.pw-null{color:var(--muted)}
+.pw-sortable th{cursor:pointer;user-select:none}
+.pw-sortable th[aria-sort=ascending]::after{content:" \\25B2";font-size:.7em}
+.pw-sortable th[aria-sort=descending]::after{content:" \\25BC";font-size:.7em}
+.pw-caption,.pw-note{color:var(--muted);font-size:.9em;margin:4px 0 16px}
+.pw-callout{border-left:4px solid var(--info);background:var(--surface);padding:10px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.pw-callout p{margin:.2em 0}
+.pw-callout-title,.pw-block-title{font-weight:600;margin:16px 0 6px}
+.pw-warning{border-left-color:var(--warning)}.pw-error{border-left-color:var(--error)}.pw-success{border-left-color:var(--success)}
+figure{margin:16px 0;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto}
+figure svg{max-width:100%;height:auto}
+figcaption{color:var(--muted);font-size:.9em;margin-top:6px}
+details{margin-top:8px}
+hr{border:0;border-top:1px solid var(--line);margin:32px 0}
+"""
+
+SORT_SCRIPT = """
+(function(){
+  function key(cell){var v=cell.getAttribute("data-sort");return v===null?cell.textContent.trim():v;}
+  document.querySelectorAll("table.pw-sortable").forEach(function(table){
+    var headers=table.tHead?table.tHead.rows[0].cells:[];
+    Array.prototype.forEach.call(headers,function(th,index){
+      th.tabIndex=0;
+      function sort(){
+        var body=table.tBodies[0];if(!body)return;
+        var rows=Array.prototype.slice.call(body.rows);
+        var ascending=th.getAttribute("aria-sort")!=="ascending";
+        var numeric=th.getAttribute("data-type")==="number";
+        rows.sort(function(a,b){
+          var x=key(a.cells[index]),y=key(b.cells[index]);
+          if(x===""||y===""){return x===y?0:(x===""?1:-1);}
+          var r=numeric?parseFloat(x)-parseFloat(y):x.localeCompare(y,undefined,{numeric:true});
+          return ascending?r:-r;
+        });
+        Array.prototype.forEach.call(headers,function(h){h.removeAttribute("aria-sort");});
+        th.setAttribute("aria-sort",ascending?"ascending":"descending");
+        rows.forEach(function(r){body.appendChild(r);});
+      }
+      th.addEventListener("click",sort);
+      th.addEventListener("keydown",function(e){if(e.key==="Enter"||e.key===" "){e.preventDefault();sort();}});
+    });
+  });
+})();
+"""
