@@ -164,3 +164,29 @@ class TableParser(HTMLParser):
             self._close_cell(table)
             self.tables.append(_finish(table))
         self.tables.sort(key=lambda t: t.index)
+
+
+def _finish(table: _Building) -> HtmlTable:
+    """Expand spans into a rectangular grid of strings."""
+    grid: dict[tuple[int, int], str] = {}
+    header_rows = 0
+    counted_header = True
+    for row_index, (cells, in_thead) in enumerate(zip(table.rows, table.header_flags)):
+        column = 0
+        for cell in cells:
+            while (row_index, column) in grid:
+                column += 1
+            text = _clean(cell.text)
+            for dr in range(cell.rowspan):
+                for dc in range(cell.colspan):
+                    grid[(row_index + dr, column + dc)] = text
+            column += cell.colspan
+        all_header = bool(cells) and all(cell.header for cell in cells)
+        if counted_header and (in_thead or all_header):
+            header_rows += 1
+        else:
+            counted_header = False
+    height = max((r for r, _ in grid), default=-1) + 1
+    width = max((c for _, c in grid), default=-1) + 1
+    rows = [[grid.get((r, c), "") for c in range(width)] for r in range(height)]
+    return HtmlTable(rows, header_rows, _clean(table.caption) if table.caption else "", table.attrs, table.index)
