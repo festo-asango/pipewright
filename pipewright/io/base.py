@@ -300,3 +300,62 @@ class FileSource(InheritedOptions, Source):
         schema = table.schema.append(Field(column, DataType.STRING, nullable=False))
         rows = [{**row, column: label} for row in table.rows]
         return Table(schema, rows, validate=False)
+
+    def _base_dir(self, ctx: Any) -> Path | None:
+        if self.source_file_style != "relative":
+            return None
+        workdir = getattr(ctx, "workdir", None)
+        return Path(workdir) if workdir is not None else None
+
+    def read(self, ctx: Any = None) -> Table:
+        tables: list[Table] = []
+        remaining = self.limit
+        files = self.files(ctx)
+        base = self._base_dir(ctx)
+        for path in files:
+            if remaining == 0:
+                break
+            check_cancelled(ctx)
+            table = self.read_file(path, ctx)
+            if remaining is not None:
+                table = table.head(remaining)
+                remaining -= len(table)
+            tables.append(self._with_source(table, path, base))
+        try:
+            result = concat_tables(tables, None) if tables else Table.empty(self.schema() or Schema())
+        except SchemaError as exc:
+            raise ConnectorError(f"files in {describe_spec(self.path)} have incompatible schemas: {exc.message}") from exc
+        record_read(ctx, self.name, len(result), files=len(tables))
+        return result
+
+    def iter_batches(self, batch_size: int = 10_000, ctx: Any = None) -> Iterator[Table]:
+        if batch_size <= 0:
+            raise ConfigError("batch_size must be positive")
+        remaining = self.limit
+        base = self._base_dir(ctx)
+        for path in self.files(ctx):
+            for batch in self.iter_file_batches(path, batch_size, ctx):
+                if remaining is not None:
+                    if remaining <= 0:
+                        return
+                    batch = batch.head(remaining)
+                    remaining -= len(batch)
+                check_cancelled(ctx)
+                record_read(ctx, self.name, len(batch))
+                yield self._with_source(batch, path, base)
+            if remaining is not None and remaining <= 0:
+                return
+
+    def schema(self) -> Schema | None:
+        static = self._static_schema
+        if static is None or not self.source_file_column:
+            return static
+        return static.append(Field(self.source_file_column, DataType.STRING, nullable=False))
+
+    def describe(self) -> dict[str, Any]:
+        info: dict[str, Any] = {"type": self.name or type(self).__name__, "path": describe_spec(self.path)}
+        if self.compression not in (None, "infer"):
+            info["compression"] = self.compression
+        if self.encoding != "utf-8":
+            info["encoding"] = self.encoding
+        return info
