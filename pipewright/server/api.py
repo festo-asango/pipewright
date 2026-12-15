@@ -254,3 +254,65 @@ class Api:
                 "edges": edges,
             }
         )
+
+    def query(self, request: Request) -> Response:
+        """Run ``{"sql", "params", "max_rows"}`` over the catalog datasets the SQL names."""
+        from ..sql import Database
+        from ..sql.lexer import TokenType, tokenize
+
+        body = request.json()
+        sql = body.get("sql")
+        if not isinstance(sql, str) or not sql.strip():
+            raise HTTPError(400, "'sql' must be a non-empty string", code="bad_request")
+        limit = min(int(body.get("max_rows", MAX_ROWS)), MAX_ROWS)
+        params = body.get("params")
+        if params is not None and not isinstance(params, (dict, list)):
+            raise HTTPError(400, "'params' must be an object (named) or a list (positional)", code="bad_request")
+        mentioned = {str(t.value).lower() for t in tokenize(sql) if t.type is TokenType.IDENT}
+        tables = {r.name: self._read_dataset(r.name) for r in self.catalog.datasets.list() if r.name.lower() in mentioned and r.location}
+        started = time.perf_counter()
+        result = Database(tables).query(sql, params)
+        elapsed = round(time.perf_counter() - started, 6)
+        return Response.json({**_table_payload(result, limit), "tables": sorted(tables), "elapsed": elapsed})
+
+    def validate(self, request: Request) -> Response:
+        """Validate ``dataset`` (a catalog name) or ``location`` against ``rules`` or ``contract``."""
+        from ..validate import Contract, Suite, Validator
+
+        body = request.json()
+        if body.get("dataset"):
+            name = str(body["dataset"])
+            table = self._read_dataset(name)
+        elif body.get("location"):
+            name = str(body["location"])
+            table = read_input(name, body.get("format"))
+        else:
+            raise HTTPError(400, "give 'dataset' (a catalog name) or 'location'", code="bad_request")
+        if "contract" in body:
+            suite = Contract.from_dict(body["contract"], origin="request").suite()
+        elif "rules" in body:
+            suite = Suite.from_config({"rules": body["rules"]} if isinstance(body["rules"], list) else body["rules"], name=str(body.get("name", "api")))
+        else:
+            raise HTTPError(400, "give 'rules' (a list or suite object) or 'contract'", code="bad_request")
+        fail_on = str(body.get("fail_on", "error"))
+        report = Validator(suite, fail_on=fail_on, dataset=name).run(table)
+        return Response.json({**report.to_dict(), "passes": report.passes(fail_on)})
+
+    def schedules(self, request: Request) -> Response:
+        from ..scheduler import JsonFileJobStore, Scheduler
+
+        if self.jobs_path is None or not Path(self.jobs_path).exists():
+            return Response.json({"jobs": []})
+        scheduler = Scheduler(JsonFileJobStore(self.jobs_path))
+        return Response.json({"jobs": scheduler.status()})
+
+    def events(self, request: Request) -> Response:
+        """Stream run events; ``?pattern=step.*`` filters, ``Last-Event-ID`` resumes."""
+        last = request.header("last-event-id") or request.arg("since")
+        try:
+            last_id = int(last) if last else None
+        except ValueError as exc:
+            raise HTTPError(400, f"invalid Last-Event-ID {last!r}", code="bad_parameter") from exc
+        subscription = self.hub.subscribe(request.arg("pattern", "*"), last_event_id=last_id)
+        heartbeat = float(self.settings.extra.get("server_heartbeat", 15.0))
+        return Response.event_stream(subscription.frames(heartbeat=heartbeat, limit=request.arg("limit", None, int)))
