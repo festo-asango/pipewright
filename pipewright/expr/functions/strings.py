@@ -255,3 +255,71 @@ def translate(s: Any, source: Any, target: Any) -> str:
     for index, ch in enumerate(src):
         table.setdefault(ord(ch), ord(dst[index]) if index < len(dst) else None)
     return to_text(s).translate(table)
+
+
+@scalar("ascii", "s:text", returns=_INT, category="string")
+def ascii_(s: Any) -> int | None:
+    """Code point of the first character (null for empty text)."""
+    text = to_text(s)
+    return ord(text[0]) if text else None
+
+
+@scalar("chr", "code:int", returns=_STRING, category="string")
+def chr_(code: Any) -> str:
+    """Character with the given unicode code point."""
+    value = _int(code, "chr() code point")
+    if not 0 <= value <= 0x10FFFF:
+        raise ExpressionError(f"chr() code point {value} is outside the unicode range")
+    return chr(value)
+
+
+@scalar("levenshtein", "a:text", "b:text", returns=_INT, category="string", aliases=("edit_distance",))
+def levenshtein(a: Any, b: Any) -> int:
+    """Number of single-character edits needed to turn ``a`` into ``b``."""
+    return _levenshtein(to_text(a), to_text(b))
+
+
+@scalar("similarity", "a:text", "b:text", returns=DataType.FLOAT, category="string")
+def similarity(a: Any, b: Any) -> float:
+    """Similarity in [0, 1] derived from the edit distance (1 means identical)."""
+    return _similarity(to_text(a), to_text(b))
+
+
+_SOUNDEX_CODES = {ch: str(code) for code, letters in enumerate(("", "bfpv", "cgjkqsxz", "dt", "l", "mn", "r")) for ch in letters}
+
+
+@scalar("soundex", "s:text", returns=_STRING, category="string")
+def soundex(s: Any) -> str:
+    """Four-character American Soundex code (e.g. ``'Robert'`` -> ``'R163'``); empty for no letters."""
+    letters = [ch for ch in to_text(s).lower() if "a" <= ch <= "z"]
+    if not letters:
+        return ""
+    code = letters[0].upper()
+    previous = _SOUNDEX_CODES.get(letters[0], "")
+    for ch in letters[1:]:
+        digit = _SOUNDEX_CODES.get(ch, "")
+        if digit and digit != previous:
+            code += digit
+            if len(code) == 4:
+                break
+        if ch not in "hw":
+            previous = digit
+    return code.ljust(4, "0")
+
+
+_FLAG_LETTERS = {"i": re.IGNORECASE, "m": re.MULTILINE, "s": re.DOTALL, "x": re.VERBOSE}
+
+
+def _regex(pattern: Any, flags: str | None = None) -> re.Pattern[str]:
+    text = to_text(pattern)
+    if not flags:
+        return compile_regex(text)
+    value = 0
+    for letter in flags:
+        if letter not in _FLAG_LETTERS:
+            raise ExpressionError(f"unknown regex flag {letter!r}; use any of 'imsx'")
+        value |= _FLAG_LETTERS[letter]
+    try:
+        return re.compile(text, value)
+    except re.error as exc:
+        raise ExpressionError(f"invalid regular expression {text!r}: {exc}") from None
