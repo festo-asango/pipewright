@@ -165,3 +165,79 @@ class TestConfig:
         assert settings.extra == {"team": "data"}
         settings.ensure_dirs()
         assert settings.runs_dir.is_dir()
+
+
+class TestContextAndEvents:
+    def test_metrics(self):
+        metrics = Metrics()
+        metrics.incr("rows", 5)
+        metrics.incr("rows")
+        metrics.gauge("mem", 1.5)
+        with metrics.timer("t"):
+            pass
+        summary = metrics.summary()
+        assert summary["counters"]["rows"] == 6
+        assert summary["timers"]["t"]["count"] == 1
+        other = Metrics()
+        other.incr("rows", 4)
+        metrics.merge(other, prefix="child.")
+        assert metrics.counters["child.rows"] == 4
+
+    def test_child_context(self, tmp_path):
+        ctx = RunContext(params={"a": 1}, workdir=tmp_path)
+        child = ctx.child("load", b=2).child("parse")
+        assert child.path == "load/parse"
+        assert child.params == {"a": 1, "b": 2}
+        assert child.run_id == ctx.run_id
+        assert child.resolve_path("x.csv") == tmp_path / "x.csv"
+        assert ctx.with_params({"a": 5}).param("a") == 5
+
+    def test_cancel(self):
+        token = CancelToken()
+        token.raise_if_cancelled()
+        token.cancel("stop")
+        assert token.cancelled and token.wait(0)
+        with pytest.raises(Cancelled):
+            token.raise_if_cancelled()
+
+    def test_event_bus_wildcards_and_errors(self, caplog):
+        bus = EventBus(keep_history=2)
+        recorder = EventRecorder(bus, "step.*")
+        bus.subscribe("step.failed", lambda e: 1 / 0)
+        bus.publish("run.started")
+        bus.publish("step.started", {"step": "a"})
+        bus.publish("step.failed", {"step": "a"})
+        assert recorder.kinds() == ["step.started", "step.failed"]
+        assert [e.kind for e in bus.history] == ["step.started", "step.failed"]
+        assert "failed" in caplog.text
+        recorder.stop()
+        bus.publish("step.done")
+        assert len(recorder.events) == 2
+
+    def test_context_emit(self):
+        ctx = RunContext().child("s1")
+        seen = []
+        ctx.events.subscribe("*", seen.append)
+        ctx.emit("step.started", rows=3)
+        assert seen[0].payload == {"run_id": ctx.run_id, "step": "s1", "rows": 3}
+
+
+class TestIdsAndLogging:
+    def test_ids_sort_by_time(self):
+        first, second = new_id("x_"), new_id("x_")
+        assert first.startswith("x_") and len(first) == 28
+        assert id_timestamp(first).year >= 2024
+        assert first != second
+
+    def test_stable_hash_is_order_insensitive(self):
+        assert stable_hash({"a": 1, "b": [1, 2]}) == stable_hash({"b": [1, 2], "a": 1})
+        assert stable_hash({"a": 1}) != stable_hash({"a": 2})
+
+    def test_json_logging(self):
+        stream = StringIO()
+        logger = configure("INFO", "json", stream=stream)
+        logger.getChild("x").info("hello", extra={"rows": 3})
+        record = json.loads(stream.getvalue().strip())
+        assert record["msg"] == "hello" and record["rows"] == 3
+        configure("WARNING", "text", stream=StringIO())
+        assert logging.getLogger("pipewright").level == logging.WARNING
