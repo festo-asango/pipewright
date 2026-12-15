@@ -332,3 +332,66 @@ def profile_column(
     if texts and len(texts) == len(present):
         _text_profile(profile, texts, opts)
     return profile
+
+
+def _numeric_profile(profile: ColumnProfile, numbers: list[float], opts: ProfileOptions) -> None:
+    summary = stats.moments(numbers)
+    assert summary is not None
+    profile.mean = summary.mean
+    profile.std = summary.std
+    profile.sum = sum(numbers)
+    profile.skewness = summary.skewness
+    profile.kurtosis = summary.kurtosis
+    profile.zeros = sum(1 for n in numbers if n == 0)
+    profile.negatives = sum(1 for n in numbers if n < 0)
+    ordered = sorted(numbers)
+    profile.quantiles = {_quantile_key(q): stats.quantile_sorted(ordered, q) for q in opts.quantiles}
+    profile.histogram = stats.histogram(ordered, opts.bins)
+    if opts.keep_sample:
+        profile.sample = stats.systematic_sample(ordered, opts.keep_sample)
+
+
+def _text_profile(profile: ColumnProfile, texts: list[str], opts: ProfileOptions) -> None:
+    lengths = stats.length_stats(texts)
+    assert lengths is not None
+    profile.min_length = int(lengths["min"])
+    profile.max_length = int(lengths["max"])
+    profile.mean_length = lengths["mean"]
+    profile.blanks = sum(1 for t in texts if not t.strip())
+    if opts.patterns and opts.max_patterns:
+        profile.patterns = top_patterns(texts, opts.max_patterns, collapse=opts.collapse_patterns)
+        profile.semantic_types = semantic_summary(texts)
+    inferred = infer_type(texts, parse_strings=True)
+    if inferred not in (DataType.STRING, DataType.NULL):
+        profile.inferred_type = inferred.value
+
+
+def profile_table(
+    table: Table,
+    options: ProfileOptions | Mapping[str, Any] | None = None,
+    *,
+    name: str | None = None,
+) -> TableProfile:
+    """Profile every column (or ``options.columns``) of ``table``."""
+    opts = ProfileOptions.from_mapping(options)
+    columns = list(opts.columns) if opts.columns is not None else table.columns
+    table.schema.require(columns)
+    rows = table.rows
+    if opts.sample_rows is not None and len(rows) > opts.sample_rows:
+        rows = stats.systematic_sample(rows, opts.sample_rows)
+    profiles = {}
+    for column in columns:
+        values = [row[column] for row in rows]
+        profiles[column] = profile_column(column, values, table.schema.dtype_of(column), opts)
+    return TableProfile(
+        row_count=table.num_rows,
+        columns=profiles,
+        name=name,
+        profiled_rows=len(rows),
+    )
+
+
+def _quantile_key(q: float) -> str:
+    """``0.05`` -> ``"p5"``, ``0.5`` -> ``"p50"``, ``0.999`` -> ``"p99.9"``."""
+    percent = round(q * 100, 6)
+    return f"p{percent:g}"
