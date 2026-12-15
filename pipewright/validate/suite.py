@@ -87,3 +87,56 @@ class Suite:
         return suite
 
     # -- mutation -----------------------------------------------------------
+
+    def add(self, rule: RuleLike) -> Rule:
+        """Append a rule (or rule configuration) and return the stored rule."""
+        if isinstance(rule, Mapping):
+            config = dict(self.defaults)
+            config.update(rule)
+            rule = build_rule(config)
+        elif not isinstance(rule, Rule):
+            raise ConfigError(f"suite entries must be rules or rule configurations, got {type(rule).__name__}")
+        rule_id = rule.rule_id
+        if rule_id in self._ids:
+            if rule.id:
+                raise ConfigError(f"duplicate rule id {rule_id!r} in suite {self.name!r}", details={"rule_id": rule_id})
+            counter = 2
+            while f"{rule_id}#{counter}" in self._ids:
+                counter += 1
+            rule = copy.copy(rule)
+            rule.id = f"{rule_id}#{counter}"
+            rule_id = rule.id
+        self._rules.append(rule)
+        self._ids[rule_id] = rule
+        return rule
+
+    def extend(self, rules: Iterable[RuleLike]) -> "Suite":
+        for rule in rules:
+            self.add(rule)
+        return self
+
+    def remove(self, rule_id: str) -> Rule:
+        """Remove and return the rule with ``rule_id``."""
+        rule = self.get(rule_id)
+        self._rules.remove(rule)
+        del self._ids[rule_id]
+        return rule
+
+    # -- access -------------------------------------------------------------
+
+    def get(self, rule_id: str) -> Rule:
+        try:
+            return self._ids[rule_id]
+        except KeyError:
+            raise NotFoundError("rule", rule_id, self._ids) from None
+
+    def __contains__(self, item: object) -> bool:
+        if isinstance(item, Rule):
+            return item in self._rules
+        return item in self._ids
+
+    def __iter__(self) -> Iterator[Rule]:
+        return iter(list(self._rules))
+
+    def __len__(self) -> int:
+        return len(self._rules)
