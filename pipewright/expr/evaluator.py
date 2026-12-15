@@ -137,3 +137,94 @@ class Evaluator(NodeVisitor[Any]):
             return runtime.ARITHMETIC[node.op](left, right)
         except ExpressionError as exc:
             raise self._locate(exc, node) from None
+
+    def visit_Comparison(self, node: Comparison, row: Row) -> Any:
+        left = self.visit(node.left, row)
+        right = self.visit(node.right, row)
+        try:
+            return runtime.COMPARISON[node.op](left, right)
+        except ExpressionError as exc:
+            raise self._locate(exc, node) from None
+
+    def visit_IsNull(self, node: IsNull, row: Row) -> bool:
+        is_null = self.visit(node.operand, row) is None
+        return not is_null if node.negated else is_null
+
+    def visit_IsBool(self, node: IsBool, row: Row) -> bool:
+        return runtime.is_bool(self.visit(node.operand, row), node.value, node.negated)
+
+    def visit_IsDistinct(self, node: IsDistinct, row: Row) -> bool:
+        left = self.visit(node.left, row)
+        right = self.visit(node.right, row)
+        try:
+            return runtime.is_distinct(left, right, node.negated)
+        except ExpressionError as exc:
+            raise self._locate(exc, node) from None
+
+    def visit_InList(self, node: InList, row: Row) -> Any:
+        value = self.visit(node.operand, row)
+        if value is None:
+            return None
+        items = [self.visit(item, row) for item in node.items]
+        try:
+            return runtime.in_list(value, items, node.negated)
+        except ExpressionError as exc:
+            raise self._locate(exc, node) from None
+
+    def visit_Between(self, node: Between, row: Row) -> Any:
+        value = self.visit(node.operand, row)
+        low = self.visit(node.low, row)
+        high = self.visit(node.high, row)
+        try:
+            return runtime.between(value, low, high, node.negated)
+        except ExpressionError as exc:
+            raise self._locate(exc, node) from None
+
+    def visit_Like(self, node: Like, row: Row) -> Any:
+        value = self.visit(node.operand, row)
+        pattern = self.visit(node.pattern, row)
+        try:
+            return runtime.like(value, pattern, node.negated, node.case_insensitive)
+        except ExpressionError as exc:
+            raise self._locate(exc, node) from None
+
+    def visit_RegexMatch(self, node: RegexMatch, row: Row) -> Any:
+        value = self.visit(node.operand, row)
+        pattern = self.visit(node.pattern, row)
+        try:
+            return runtime.regex_match(value, pattern, node.negated, node.case_insensitive)
+        except ExpressionError as exc:
+            raise self._locate(exc, node) from None
+
+    # -- structured access ------------------------------------------------------------
+
+    def visit_Member(self, node: Member, row: Row) -> Any:
+        try:
+            return runtime.get_member(self.visit(node.operand, row), node.name)
+        except ExpressionError as exc:
+            raise self._locate(exc, node) from None
+
+    def visit_Index(self, node: Index, row: Row) -> Any:
+        container = self.visit(node.operand, row)
+        key = self.visit(node.index, row)
+        try:
+            return runtime.get_index(container, key)
+        except ExpressionError as exc:
+            raise self._locate(exc, node) from None
+
+    def visit_ListExpr(self, node: ListExpr, row: Row) -> list[Any]:
+        return [self.visit(item, row) for item in node.items]
+
+    # -- calls, case, cast --------------------------------------------------------------
+
+    def visit_Call(self, node: Call, row: Row) -> Any:
+        function = self.function(node)
+        problem = function.arity_error(len(node.args))
+        if problem:
+            raise make_error(problem, self.source, node.pos if node.pos >= 0 else None)
+        try:
+            if function.lazy:
+                return function.call_lazy([_Thunk(self, arg, row) for arg in node.args])
+            return function.call([self.visit(arg, row) for arg in node.args])
+        except ExpressionError as exc:
+            raise self._locate(exc, node) from None
