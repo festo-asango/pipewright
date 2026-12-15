@@ -352,3 +352,27 @@ def line_plot(
     if len(data) > 1:
         lines.append(" " * (label_width + 2) + _legend(list(data), markers))
     return "\n".join(lines)
+
+
+def _tick_decimals(step: float) -> int:
+    if step <= 0 or step >= 1:
+        return 0
+    return min(6, max(0, -math.floor(math.log10(step) + 1e-9)))
+
+
+def render_ascii(spec: ChartSpec, *, width: int | None = None, height: int | None = None, unicode: bool = True) -> str:
+    """Draw any :class:`ChartSpec` with the best-suited text chart.
+
+    Bar charts are drawn vertically only when the spec is not horizontal,
+    has a single non-negative series and the columns fit; pies become
+    horizontal bars of shares.
+    """
+    total_width = width or min(spec.width or 60, 100)
+    rows = height or min(spec.height or 12, 30)
+    fmt = parse_format(spec.value_format) if spec.value_format else None
+    body = _render_body(spec, total_width, rows, unicode, fmt)
+    parts = [spec.title] if spec.title else []
+    parts.append(body)
+    if spec.y_label and spec.kind in ("line", "scatter"):
+        parts.insert(len(parts) - 1, f"[{spec.y_label}]")
+    return "\n".join(parts)
