@@ -335,3 +335,54 @@ class Nest(TableTransform):
             out[self.into] = {c: row[c] for c in packed if not (self.skip_nulls and is_null(row[c]))}
             rows.append({n: out[n] for n in names})
         return Table(schema, rows, validate=False)
+
+
+@TRANSFORMS.register("json_parse", aliases=("from_json",))
+class JsonParse(TableTransform):
+    """Decode JSON text columns into maps, lists or scalars.
+
+    (Encoding goes the other way with ``cast`` to ``string``, which writes
+    maps and lists as JSON.)
+
+    Options:
+        columns: selection spec of the JSON columns.
+        on_error: ``raise`` (default), ``null`` or ``keep`` (leave the text).
+        suffix: write results to ``<column><suffix>`` instead of in place.
+    """
+
+    name = "json_parse"
+
+    def __init__(self, columns: SelectorSpec, on_error: str = "raise", suffix: str | None = None) -> None:
+        self.columns = columns
+        self.on_error = check_choice(on_error, ("raise", "null", "keep"), "on_error")
+        self.suffix = suffix
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        targets = select_columns(table.schema, self.columns, allow_empty=False)
+        rows: list[Row] = []
+        for index, row in enumerate(table.rows):
+            out = dict(row)
+            for name in targets:
+                value = row[name]
+                if isinstance(value, (bytes, bytearray)):
+                    value = value.decode("utf-8", errors="replace")
+                if isinstance(value, str):
+                    try:
+                        value = json.loads(value) if value.strip() else None
+                    except json.JSONDecodeError as exc:
+                        if self.on_error == "raise":
+                            raise TransformError(
+                                f"json_parse: column {name!r} row {index} is not valid JSON: {exc.msg}",
+                                details={"column": name, "row": index, "position": exc.pos},
+                            ) from exc
+                        value = None if self.on_error == "null" else value
+                out[f"{name}{self.suffix}" if self.suffix else name] = value
+            rows.append(out)
+        schema = table.schema
+        for name in targets:
+            target = f"{name}{self.suffix}" if self.suffix else name
+            dtype = infer_dtype(r[target] for r in rows)
+            existing = schema.get(target)
+            schema = schema.replace(existing.with_type(dtype) if existing else Field(target, dtype))
+        names = schema.names
+        return Table(schema, [{n: r[n] for n in names} for r in rows], validate=False)
