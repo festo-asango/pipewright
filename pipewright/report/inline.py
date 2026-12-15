@@ -165,3 +165,10 @@ class _Parser:
         href = text[j + 2 : close].strip()
         self.emit(Span("link", children=tuple(parse_inline(text[i + 1 : j])), href=href))
         return close + 1
+
+
+def parse_inline(text: str) -> list[Span]:
+    """Parse inline markup into a list of :class:`Span` objects."""
+    if not any(ch in text for ch in _SPECIAL):
+        return [Span("text", text)] if text else []
+    return _Parser(text).parse()
