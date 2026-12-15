@@ -282,3 +282,92 @@ class HtmlTableSource(FileSource):
         with self.open_text(path, newline=None) as stream:
             markup = stream.read()
         return self.read_markup(markup, str(path), self.schema_for(path, ctx))
+
+
+@SINKS.register(aliases=("htm", "html_table"))
+class HtmlTableSink(FileSink):
+    """Write a table as HTML.
+
+    ``full_document`` wraps the table in a minimal page with ``title``;
+    otherwise only the ``<table>`` fragment is written.  ``table_id``,
+    ``css_class`` and ``caption`` decorate the table; numeric cells get
+    ``class="num"`` (styled right-aligned in full documents).  Values are
+    escaped; ``null`` is shown for missing values.
+    """
+
+    name = "html"
+    streaming_append = False
+    newline = None
+
+    def __init__(
+        self,
+        path: Any,
+        *,
+        full_document: bool = True,
+        title: str | None = None,
+        caption: str | None = None,
+        table_id: str | None = None,
+        css_class: str | None = None,
+        null: str = "",
+        float_format: str | None = None,
+        date_format: str | None = None,
+        datetime_format: str | None = None,
+        **options: Any,
+    ) -> None:
+        super().__init__(path, **options)
+        self.full_document = bool(full_document)
+        self.title = title
+        self.caption = caption
+        self.table_id = table_id
+        self.css_class = css_class
+        self.text_format = TextFormat(null=null, float_format=float_format, date_format=date_format, datetime_format=datetime_format)
+
+    def render(self, table: Table) -> str:
+        """The HTML for ``table``."""
+        esc = html.escape
+        attrs = ""
+        if self.table_id:
+            attrs += f' id="{esc(self.table_id)}"'
+        if self.css_class:
+            attrs += f' class="{esc(self.css_class)}"'
+        numeric = {f.name for f in table.schema if f.dtype.is_numeric}
+        lines = [f"<table{attrs}>"]
+        if self.caption:
+            lines.append(f"  <caption>{esc(self.caption)}</caption>")
+        lines.append("  <thead>")
+        lines.append("    <tr>" + "".join(f"<th>{esc(name)}</th>" for name in table.columns) + "</tr>")
+        lines.append("  </thead>")
+        lines.append("  <tbody>")
+        for row in table.rows:
+            cells = []
+            for name in table.columns:
+                text = esc(self.text_format.format(row[name])).replace("\n", "<br>")
+                cells.append(f'<td class="num">{text}</td>' if name in numeric else f"<td>{text}</td>")
+            lines.append("    <tr>" + "".join(cells) + "</tr>")
+        lines.append("  </tbody>")
+        lines.append("</table>")
+        fragment = "\n".join(lines)
+        if not self.full_document:
+            return fragment + "\n"
+        title = esc(self.title or self.caption or "Table")
+        return (
+            "<!DOCTYPE html>\n<html>\n<head>\n"
+            f'<meta charset="{esc(self.encoding)}">\n'
+            f"<title>{title}</title>\n"
+            "<style>table{border-collapse:collapse}th,td{border:1px solid #ccc;padding:2px 6px}"
+            "td.num{text-align:right}</style>\n"
+            "</head>\n<body>\n" + fragment + "\n</body>\n</html>\n"
+        )
+
+    def write_stream(self, stream: TextIO, table: Table, *, appending: bool) -> None:
+        stream.write(self.render(table))
+
+    def read_existing(self, target: Path) -> Table:
+        source = HtmlTableSource(
+            target,
+            table_id=self.table_id,
+            encoding=self.encoding,
+            compression=self.compression,
+            null_values=(self.text_format.null,),
+        )
+        return source.read()
