@@ -232,3 +232,71 @@ class FileSource(InheritedOptions, Source):
         self.limit = check_non_negative("limit", limit)
 
     # -- files ---------------------------------------------------------------
+
+    def files(self, ctx: Any = None) -> list[Path]:
+        """Concrete files this source reads, in order."""
+        return expand_paths(self.path, ctx)
+
+    def codec_for(self, path: Path) -> str:
+        """Compression codec used for ``path``."""
+        return resolve_compression(path, self.compression)
+
+    @contextlib.contextmanager
+    def open_binary(self, path: Path) -> Iterator[BinaryIO]:
+        """Open ``path`` as decompressed bytes."""
+        stream = open_binary_reader(path, self.codec_for(path), member=self.member)
+        try:
+            yield stream
+        finally:
+            stream.close()
+
+    @contextlib.contextmanager
+    def open_text(self, path: Path, *, newline: str | None = "") -> Iterator[TextIO]:
+        """Open ``path`` as decoded text with BOM handling."""
+        with self.open_binary(path) as binary:
+            text = open_text_reader(binary, self.encoding, errors=self.encoding_errors, newline=newline)
+            try:
+                yield text
+            except UnicodeDecodeError as exc:
+                raise ConnectorError(
+                    f"cannot decode {path} as {text.encoding}: {exc.reason} at byte {exc.start}; "
+                    "set 'encoding' (or encoding='auto') or encoding_errors='replace'",
+                    details={"path": str(path), "encoding": text.encoding},
+                ) from exc
+            finally:
+                with contextlib.suppress(ValueError):
+                    text.detach()
+
+    def schema_for(self, path: Path | None, ctx: Any = None) -> Schema | None:
+        """Explicit schema for ``path`` (resolving sidecars), or ``None``."""
+        if self._static_schema is not None:
+            return self._static_schema
+        if is_sidecar_spec(self.schema_option) and path is not None:
+            return resolve_schema_option(self.schema_option, path, ctx)
+        return None
+
+    # -- subclass hooks --------------------------------------------------------
+
+    @abc.abstractmethod
+    def read_file(self, path: Path, ctx: Any = None) -> Table:
+        """Parse a single file into a table."""
+
+    def iter_file_batches(self, path: Path, batch_size: int, ctx: Any = None) -> Iterator[Table]:
+        """Yield one file in batches; formats that can stream override this."""
+        yield from self.read_file(path, ctx).batches(batch_size)
+
+    # -- Source API ------------------------------------------------------------
+
+    def _with_source(self, table: Table, path: Path, base: Path | None) -> Table:
+        column = self.source_file_column
+        if not column:
+            return table
+        if column in table.schema:
+            raise ConnectorError(
+                f"source_file_column {column!r} clashes with a column in {path}",
+                details={"path": str(path), "column": column},
+            )
+        label = source_label(path, self.source_file_style, base)
+        schema = table.schema.append(Field(column, DataType.STRING, nullable=False))
+        rows = [{**row, column: label} for row in table.rows]
+        return Table(schema, rows, validate=False)
