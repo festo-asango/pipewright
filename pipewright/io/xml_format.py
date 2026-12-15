@@ -84,3 +84,47 @@ def element_to_record(
     if isinstance(converted, dict):
         return converted
     return {text_key: converted}
+
+
+@SOURCES.register()
+class XmlSource(FileSource):
+    """Read records from an XML document.
+
+    ``record_path`` selects record elements (default: children of the root).
+    ``attributes`` includes attributes (prefixed with ``attribute_prefix``);
+    ``text_key`` names element text that sits next to child elements.
+    ``flatten`` turns nested elements into ``parent.child`` columns (``sep``)
+    and ``strip_namespaces`` drops ``{uri}`` prefixes.  Values are strings,
+    typed by ``schema`` or inference (``infer_types``) after mapping
+    ``null_values`` to null.
+    """
+
+    name = "xml"
+
+    def __init__(
+        self,
+        path: Any,
+        *,
+        record_path: str | None = None,
+        attributes: bool = True,
+        attribute_prefix: str = "",
+        text_key: str = "value",
+        flatten: bool = True,
+        sep: str = ".",
+        strip_namespaces: bool = True,
+        infer_types: bool = True,
+        null_values: Any = ("",),
+        on_type_error: str = "raise",
+        **options: Any,
+    ) -> None:
+        super().__init__(path, **options)
+        self.record_path = record_path.strip() if record_path else None
+        self.attributes = bool(attributes)
+        self.attribute_prefix = attribute_prefix
+        self.text_key = text_key
+        self.flatten = bool(flatten)
+        self.sep = sep
+        self.strip_namespaces = bool(strip_namespaces)
+        self.infer_types = bool(infer_types)
+        self.null_values = NullValues(null_values)
+        self.on_type_error = check_choice("on_type_error", on_type_error, ("raise", "null"))
