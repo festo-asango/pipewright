@@ -90,3 +90,97 @@ class Operator(abc.ABC):
     @abc.abstractmethod
     def rows(self) -> list[Row]:
         """Produce all output rows."""
+
+
+class ScanOp(Operator):
+    def __init__(self, plan: Scan, ctx: ExecutionContext) -> None:
+        super().__init__(plan, ctx)
+        self.names = [c.name for c in plan.columns]
+
+    def rows(self) -> list[Row]:
+        self.ctx.check_cancelled()
+        assert isinstance(self.plan, Scan)
+        table = self.ctx.table(self.plan.table)
+        names = self.names
+        source = table.rows
+        if not names:
+            return [()] * len(source)
+        try:
+            if len(names) == 1:
+                name = names[0]
+                return [(row[name],) for row in source]
+            getter = operator.itemgetter(*names)
+            return [getter(row) for row in source]
+        except KeyError as exc:
+            raise QueryError(f"table {self.plan.table!r} has no column {exc.args[0]!r}") from None
+
+
+class ValuesOp(Operator):
+    def __init__(self, plan: Values, ctx: ExecutionContext) -> None:
+        super().__init__(plan, ctx)
+        self.compiled = [[self.compile(e) for e in row] for row in plan.rows]
+
+    def rows(self) -> list[Row]:
+        return [tuple(fn(()) for fn in row) for row in self.compiled]
+
+
+class FilterOp(Operator):
+    def __init__(self, plan: Filter, ctx: ExecutionContext) -> None:
+        super().__init__(plan, ctx)
+        self.child = build_operator(plan.input, ctx)
+        self.predicate = compile_predicate(plan.predicate, ctx)
+
+    def rows(self) -> list[Row]:
+        predicate = self.predicate
+        return [row for row in self.child.rows() if predicate(row)]
+
+
+class ProjectOp(Operator):
+    def __init__(self, plan: Project, ctx: ExecutionContext) -> None:
+        super().__init__(plan, ctx)
+        self.child = build_operator(plan.input, ctx)
+        self.indices: list[int] | None = None
+        if all(isinstance(e, InputRef) for e in plan.exprs):
+            self.indices = [e.index for e in plan.exprs]  # type: ignore[attr-defined]
+        self.fns = [self.compile(e) for e in plan.exprs]
+
+    def rows(self) -> list[Row]:
+        source = self.child.rows()
+        if self.indices is not None:
+            indices = self.indices
+            return [tuple(row[i] for i in indices) for row in source]
+        fns = self.fns
+        return [tuple(fn(row) for fn in fns) for row in source]
+
+
+class JoinOp(Operator):
+    def __init__(self, plan: Join, ctx: ExecutionContext) -> None:
+        super().__init__(plan, ctx)
+        self.left = build_operator(plan.left, ctx)
+        self.right = build_operator(plan.right, ctx)
+        self.left_width = plan.left.width
+        self.right_width = plan.right.width
+        self.kind = "inner" if plan.kind == "cross" else plan.kind
+        keys, residual = split_join_condition(plan.condition, self.left_width)
+        self.left_keys = [self.compile(left) for left, _ in keys]
+        self.right_keys = [self.compile(right) for _, right in keys]
+        residual_expr = conjunction(residual)
+        self.residual = compile_predicate(residual_expr, ctx) if residual_expr is not None else None
+
+    def rows(self) -> list[Row]:
+        left_rows = self.left.rows()
+        right_rows = self.right.rows()
+        self.ctx.check_cancelled()
+        if self.left_keys:
+            left_fns, right_fns = self.left_keys, self.right_keys
+            return hash_join(
+                left_rows,
+                right_rows,
+                lambda row: tuple(fn(row) for fn in left_fns),
+                lambda row: tuple(fn(row) for fn in right_fns),
+                self.residual,
+                self.kind,
+                self.left_width,
+                self.right_width,
+            )
+        return nested_loop_join(left_rows, right_rows, self.residual, self.kind, self.left_width, self.right_width)
