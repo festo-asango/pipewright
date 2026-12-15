@@ -36,3 +36,32 @@ def serve_command(parser: argparse.ArgumentParser) -> Any:
     parser.add_argument("--max-runs", type=positive_int, default=4, metavar="N", help="pipeline runs executed at the same time (default: 4)")
     parser.add_argument("--title", default="pipewright", help="dashboard title")
     return run_serve
+
+
+def run_serve(args: argparse.Namespace, app: "CliApp") -> int:
+    from .service import create_app, serve
+
+    if not 0 <= args.port <= 65535:
+        raise UsageError(f"port must be between 0 and 65535, got {args.port}", details={"port": args.port})
+    token = args.token or os.environ.get(TOKEN_ENV) or None
+    if args.host not in ("127.0.0.1", "localhost", "::1") and token is None:
+        app.output.warn(f"serving on {args.host} without a token; set --token or ${TOKEN_ENV} to require one")
+    service = create_app(
+        app.settings,
+        catalog=app.catalog,
+        pipelines_dir=args.pipelines or app.pipelines_dir,
+        jobs_path=app.job_store_path,
+        token=token,
+        cors_origins=args.cors_origins,
+        max_concurrent_runs=args.max_runs,
+        title=args.title,
+    )
+
+    def ready(url: str) -> None:
+        app.output.emit({"url": url, "auth": token is not None}, f"serving {url} (press Ctrl+C to stop)")
+
+    try:
+        serve(args.host, args.port, app=service, ready=ready)
+    except KeyboardInterrupt:
+        app.output.note("stopped")
+    return ExitCode.OK
