@@ -72,3 +72,77 @@ class CatalogRecorder:
         self._subscriptions: list[Subscription] = []
         if bus is not None:
             self.attach(bus)
+
+    def attach(self, bus: EventBus) -> "CatalogRecorder":
+        """Subscribe to every recorded event kind on ``bus``."""
+        for kind in RECORDED_EVENTS:
+            self._subscriptions.append(bus.subscribe(kind, self.handle))
+        return self
+
+    def detach(self) -> None:
+        for subscription in self._subscriptions:
+            subscription.cancel()
+        self._subscriptions.clear()
+
+    def __enter__(self) -> "CatalogRecorder":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.detach()
+
+    def handle(self, event: Event) -> None:
+        """Record one event; failures are logged, never raised."""
+        handler = {
+            "run.started": self._run_started,
+            "run.finished": self._run_finished,
+            "run.failed": self._run_finished,
+            "step.started": self._step_started,
+            "step.finished": self._step_finished,
+            "step.failed": self._step_finished,
+        }.get(event.kind)
+        if handler is None:
+            return
+        try:
+            handler(event)
+        except (PipewrightError, KeyError, TypeError, ValueError) as exc:
+            message = exc.message if isinstance(exc, PipewrightError) else f"missing or invalid field: {exc!r}"
+            self.errors.append((event.kind, message))
+            log.warning("could not record %s event: %s", event.kind, message)
+            return
+        self.counts[event.kind] += 1
+
+    # -- runs --------------------------------------------------------------------------
+
+    def _ensure_run(self, event: Event) -> str:
+        run_id = str(event.payload["run_id"])
+        if self.catalog.runs.find_run(run_id) is None:
+            self.catalog.runs.start_run(
+                str(event.get("pipeline") or self.default_pipeline),
+                run_id=run_id,
+                params=event.get("params") or {},
+                started_at=event.get("started_at") or _when(event),
+            )
+        return run_id
+
+    def _run_started(self, event: Event) -> None:
+        self._ensure_run(event)
+
+    def _run_finished(self, event: Event) -> None:
+        run_id = self._ensure_run(event)
+        default = RunStatus.FAILED if event.kind == "run.failed" else RunStatus.SUCCESS
+        status = RunStatus.parse(event.get("status") or default)
+        if not status.is_terminal:
+            status = default
+        run = self.catalog.runs.get_run(run_id)
+        if run.status.is_terminal:
+            return
+        error = event.get("error")
+        self.catalog.runs.finish_run(
+            run_id,
+            status,
+            error=str(error) if error is not None else None,
+            metrics=event.get("metrics") or {},
+            finished_at=_when(event),
+        )
+
+    # -- steps ---------------------------------------------------------------------------
