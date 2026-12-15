@@ -376,3 +376,48 @@ def render_ascii(spec: ChartSpec, *, width: int | None = None, height: int | Non
     if spec.y_label and spec.kind in ("line", "scatter"):
         parts.insert(len(parts) - 1, f"[{spec.y_label}]")
     return "\n".join(parts)
+
+
+def _render_body(spec: ChartSpec, width: int, height: int, unicode: bool, fmt: Formatter | None) -> str:
+    kind = spec.kind
+    if kind == "sparkline":
+        values = spec.series[0].values
+        present = [v for v in values if v is not None]
+        line = sparkline(values, unicode=unicode)
+        if not present:
+            return line
+        show = fmt or _default_formatter
+        return f"{line}  min {show(min(present))}  max {show(max(present))}  last {show(present[-1])}"
+    if kind == "histogram":
+        return histogram(spec.series[0].values, spec.bins, width=width, unicode=unicode)
+    if kind == "pie":
+        values = spec.series[0].values
+        total = sum(v or 0.0 for v in values)
+        shown = fmt or _default_formatter
+        return hbar(spec.categories, values, width=width, unicode=unicode, formatter=lambda v: f"{shown(v)} ({format_percent(v / total, 0)})")
+    if kind in ("line", "scatter"):
+        named = {s.name: s.values for s in spec.series}
+        shared_xs = spec.series[0].xs
+        if shared_xs is not None and any(s.xs != shared_xs for s in spec.series):
+            return "\n\n".join(
+                f"{s.name}\n" + line_plot(s.values, xs=s.xs, width=width, height=height, unicode=unicode, connect=kind == "line", formatter=fmt)
+                for s in spec.series
+            )
+        return line_plot(
+            named if len(named) > 1 else spec.series[0].values,
+            xs=shared_xs,
+            x_labels=spec.categories or None,
+            width=width,
+            height=height,
+            unicode=unicode,
+            connect=kind == "line",
+            formatter=fmt,
+        )
+    if len(spec.series) > 1:
+        return grouped_hbar(spec.categories, {s.name: s.values for s in spec.series}, stacked=spec.stacked, width=width, unicode=unicode, formatter=fmt)
+    values = spec.series[0].values
+    columns_fit = len(values) * 4 <= width
+    if not spec.horizontal and columns_fit and all(v is None or v >= 0 for v in values):
+        column = max(1, min(6, width // max(len(values), 1) - 1))
+        return vbar(spec.categories, values, height=max(2, height - 3), unicode=unicode, formatter=fmt, column_width=column)
+    return hbar(spec.categories, values, width=width, unicode=unicode, formatter=fmt)
