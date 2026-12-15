@@ -211,3 +211,84 @@ def flatten_mapping(value: Mapping[str, Any], prefix: str, separator: str, max_d
         else:
             flat[name] = item
     return flat
+
+
+@TRANSFORMS.register("flatten")
+class Flatten(TableTransform):
+    """Expand map columns into dotted columns (``address.city``...).
+
+    Keys are discovered from the data (in first-seen order), so rows lacking
+    a key get null.  Nested maps are expanded recursively up to
+    ``max_depth`` levels.
+
+    Options:
+        columns: selection spec of map columns (default: all ``map`` columns).
+        separator: joins parent and child keys (default ``"."``).
+        max_depth: maximum nesting depth to expand.
+        keep_original: keep the source map columns.
+    """
+
+    name = "flatten"
+
+    def __init__(
+        self,
+        columns: SelectorSpec = None,
+        separator: str = ".",
+        max_depth: int | None = None,
+        keep_original: bool = False,
+    ) -> None:
+        self.columns = columns
+        self.separator = separator
+        self.max_depth = check_int(max_depth, "max_depth", minimum=1, allow_none=True)
+        self.keep_original = bool(keep_original)
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        if self.columns is None:
+            targets = [f.name for f in table.schema if f.dtype is DataType.MAP]
+        else:
+            targets = select_columns(table.schema, self.columns, allow_empty=False)
+        if not targets:
+            return table
+        flattened: list[dict[str, dict[str, Any]]] = []
+        discovered: dict[str, list[str]] = {t: [] for t in targets}
+        seen: dict[str, set[str]] = {t: set() for t in targets}
+        for row_index, row in enumerate(table.rows):
+            per_row: dict[str, dict[str, Any]] = {}
+            for target in targets:
+                value = row[target]
+                if is_null(value):
+                    per_row[target] = {}
+                    continue
+                if not isinstance(value, Mapping):
+                    raise TransformError(
+                        f"flatten: column {target!r} holds a {type(value).__name__} on row {row_index}, expected a map",
+                        details={"column": target, "row": row_index},
+                    )
+                flat = flatten_mapping(value, target, self.separator, self.max_depth)
+                per_row[target] = flat
+                for key in flat:
+                    if key not in seen[target]:
+                        seen[target].add(key)
+                        discovered[target].append(key)
+            flattened.append(per_row)
+        names: list[str] = []
+        for field in table.schema:
+            if field.name in discovered:
+                if self.keep_original:
+                    names.append(field.name)
+                names.extend(discovered[field.name])
+            else:
+                names.append(field.name)
+        check_unique(names, "flatten")
+        owners = {key: target for target in targets for key in discovered[target]}
+        rows: list[Row] = []
+        for row, per_row in zip(table.rows, flattened):
+            out: Row = {}
+            for name in names:
+                owner = owners.get(name)
+                out[name] = row[name] if owner is None else per_row[owner].get(name)
+            rows.append(out)
+        fields = [
+            table.schema.field(n) if n not in owners else Field(n, infer_dtype(r[n] for r in rows)) for n in names
+        ]
+        return Table(Schema(fields), rows, validate=False)
