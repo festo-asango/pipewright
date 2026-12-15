@@ -178,3 +178,23 @@ class HolidayCalendar:
         for year in range(start.year, end.year + 1):
             found.extend((d, n) for d, n in self.holidays(year).items() if start <= d <= end)
         return found
+
+
+def us_federal_holidays() -> HolidayCalendar:
+    """United States federal holidays with the Saturday/Sunday observance rule."""
+    return HolidayCalendar(
+        [
+            FixedHoliday("New Year's Day", 1, 1, observed="nearest"),
+            NthWeekdayHoliday("Martin Luther King Jr. Day", 1, 0, 3),
+            NthWeekdayHoliday("Washington's Birthday", 2, 0, 3),
+            NthWeekdayHoliday("Memorial Day", 5, 0, -1),
+            FixedHoliday("Juneteenth", 6, 19, observed="nearest", since=2021),
+            FixedHoliday("Independence Day", 7, 4, observed="nearest"),
+            NthWeekdayHoliday("Labor Day", 9, 0, 1),
+            NthWeekdayHoliday("Columbus Day", 10, 0, 2),
+            FixedHoliday("Veterans Day", 11, 11, observed="nearest"),
+            NthWeekdayHoliday("Thanksgiving Day", 11, 3, 4),
+            FixedHoliday("Christmas Day", 12, 25, observed="nearest"),
+        ],
+        name="us_federal",
+    )
