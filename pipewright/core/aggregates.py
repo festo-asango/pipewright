@@ -152,3 +152,61 @@ class _Extreme(Accumulator):
         assert isinstance(other, _Extreme)
         if other.seen:
             self._add(other.value)
+
+
+@AGGREGATES.register("min")
+class Min(_Extreme):
+    direction = -1
+
+
+@AGGREGATES.register("max")
+class Max(_Extreme):
+    direction = 1
+
+
+@AGGREGATES.register("first")
+class First(Accumulator):
+    def __init__(self) -> None:
+        self.value: Any = None
+        self.seen = False
+
+    def _add(self, value: Any) -> None:
+        if not self.seen:
+            self.value, self.seen = value, True
+
+    def result(self) -> Any:
+        return self.value
+
+    def merge(self, other: Accumulator) -> None:
+        assert isinstance(other, First)
+        if not self.seen and other.seen:
+            self.value, self.seen = other.value, True
+
+
+@AGGREGATES.register("last")
+class Last(First):
+    def _add(self, value: Any) -> None:
+        self.value, self.seen = value, True
+
+    def merge(self, other: Accumulator) -> None:
+        assert isinstance(other, Last)
+        if other.seen:
+            self.value, self.seen = other.value, True
+
+
+@AGGREGATES.register("count_distinct", aliases=("nunique",))
+class CountDistinct(Accumulator):
+    result_type = DataType.INT
+
+    def __init__(self) -> None:
+        self.values: set[Any] = set()
+
+    def _add(self, value: Any) -> None:
+        self.values.add(hashable(value))
+
+    def result(self) -> int:
+        return len(self.values)
+
+    def merge(self, other: Accumulator) -> None:
+        assert isinstance(other, CountDistinct)
+        self.values |= other.values
