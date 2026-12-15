@@ -369,3 +369,92 @@ def dump_pipeline(pipeline: Pipeline, *, inline_options: bool = True) -> dict[st
         steps.append(entry)
     data["steps"] = steps
     return data
+
+
+def dumps_pipeline(pipeline: Pipeline, fmt: str = "toml") -> str:
+    """Serialise ``pipeline`` as TOML or JSON text."""
+    data = dump_pipeline(pipeline)
+    fmt = fmt.lower()
+    if fmt == "json":
+        return json.dumps(data, indent=2, default=_json_default) + "\n"
+    if fmt == "toml":
+        return toml_dumps(data)
+    raise ConfigError(f"unsupported pipeline format {fmt!r}; use 'toml' or 'json'")
+
+
+def save_pipeline(pipeline: Pipeline, path: str | os.PathLike[str]) -> Path:
+    """Write ``pipeline`` to ``path``; the suffix selects TOML or JSON."""
+    target = Path(path)
+    fmt = target.suffix.lstrip(".").lower() or "toml"
+    target.write_text(dumps_pipeline(pipeline, fmt), encoding="utf-8")
+    return target
+
+
+def _json_default(value: Any) -> Any:
+    if isinstance(value, (_dt.date, _dt.time)):
+        return value.isoformat()
+    return str(value)
+
+
+_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _toml_key(key: str) -> str:
+    return key if _BARE_KEY_RE.match(key) else json.dumps(key, ensure_ascii=False)
+
+
+def _toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and value != value:
+            return "nan"
+        if isinstance(value, float) and value in (float("inf"), float("-inf")):
+            return "inf" if value > 0 else "-inf"
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (_dt.datetime, _dt.date, _dt.time)):
+        return value.isoformat()
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    if isinstance(value, Mapping):
+        items = [f"{_toml_key(str(k))} = {_toml_value(v)}" for k, v in value.items() if v is not None]
+        return "{" + ", ".join(items) + "}" if items else "{}"
+    if value is None:
+        raise ConfigError("TOML cannot represent null values inside arrays")
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def toml_dumps(data: Mapping[str, Any]) -> str:
+    """Write a pipeline-shaped dictionary as TOML.
+
+    Top-level scalars come first, then tables (a table whose values are all
+    tables becomes ``[outer.inner]`` sections), then ``[[steps]]``-style
+    arrays of tables.  Deeper nesting uses inline tables.
+    """
+    lines: list[str] = []
+    tables: list[tuple[str, Mapping[str, Any]]] = []
+    arrays: list[tuple[str, list[Mapping[str, Any]]]] = []
+    for key, value in data.items():
+        if value is None:
+            continue
+        if isinstance(value, Mapping):
+            tables.append((key, value))
+        elif isinstance(value, list) and value and all(isinstance(v, Mapping) for v in value):
+            arrays.append((key, value))
+        else:
+            lines.append(f"{_toml_key(key)} = {_toml_value(value)}")
+    for key, table in tables:
+        if table and all(isinstance(v, Mapping) for v in table.values()):
+            for inner, sub in table.items():
+                lines.extend(["", f"[{_toml_key(key)}.{_toml_key(str(inner))}]"])
+                lines.extend(f"{_toml_key(str(k))} = {_toml_value(v)}" for k, v in sub.items() if v is not None)
+        else:
+            lines.extend(["", f"[{_toml_key(key)}]"])
+            lines.extend(f"{_toml_key(str(k))} = {_toml_value(v)}" for k, v in table.items() if v is not None)
+    for key, items in arrays:
+        for item in items:
+            lines.extend(["", f"[[{_toml_key(key)}]]"])
+            lines.extend(f"{_toml_key(str(k))} = {_toml_value(v)}" for k, v in item.items() if v is not None)
+    return "\n".join(lines).lstrip("\n") + "\n"
