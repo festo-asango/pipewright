@@ -170,3 +170,26 @@ def column_name(text: str) -> str | None:
     if _IDENT_RE.match(stripped) and stripped.lower() not in ("true", "false", "null"):
         return stripped
     return None
+
+
+def parse_literal(text: str, *, context: str = "") -> Any:
+    """Parse a number, quoted string, ``true``/``false`` or ``null`` literal."""
+    stripped = text.strip()
+    lowered = stripped.lower()
+    if lowered in ("true", "false"):
+        return lowered == "true"
+    if lowered == "null":
+        return None
+    if _NUMBER_RE.match(stripped):
+        number = float(stripped)
+        if re.match(r"^[+-]?\d+$", stripped):
+            return int(stripped)
+        return number
+    if len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in "'\"":
+        body = stripped[1:-1]
+        return re.sub(r"\\(.)", r"\1", body)
+    raise TransformError(
+        f"expected a literal (number, quoted string, true, false or null), got {stripped!r}"
+        + (f" in {context!r}" if context else ""),
+        details={"value": stripped},
+    )
