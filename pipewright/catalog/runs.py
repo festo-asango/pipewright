@@ -158,3 +158,60 @@ class RunStore:
             conditions.append("started_at < ?")
             params.append(to_timestamp(until))
         return (" WHERE " + " AND ".join(conditions) if conditions else ""), params
+
+    def list_runs(
+        self,
+        *,
+        pipeline: str | None = None,
+        status: RunStatus | str | Iterable[RunStatus | str] | None = None,
+        since: _dt.datetime | str | None = None,
+        until: _dt.datetime | str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        newest_first: bool = True,
+    ) -> list[RunRecord]:
+        """Runs filtered by pipeline, status and a ``[since, until)`` start window."""
+        where, params = self._run_filters(pipeline=pipeline, status=status, since=since, until=until)
+        direction = "DESC" if newest_first else "ASC"
+        sql = f"SELECT {_RUN_COLUMNS} FROM runs{where} ORDER BY started_at {direction}, run_id {direction}"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        return [RunRecord.from_row(row) for row in self.db.query(sql, params)]
+
+    def count_runs(self, **filters: Any) -> int:
+        where, params = self._run_filters(**filters)
+        return int(self.db.scalar(f"SELECT COUNT(*) FROM runs{where}", params, default=0))
+
+    def latest_run(self, pipeline: str, *, status: RunStatus | str | None = None) -> RunRecord | None:
+        runs = self.list_runs(pipeline=pipeline, status=status, limit=1)
+        return runs[0] if runs else None
+
+    def pipelines(self) -> list[dict[str, Any]]:
+        """Every pipeline with its run count and most recent start."""
+        rows = self.db.query(
+            "SELECT pipeline, COUNT(*) AS runs, MAX(started_at) AS last_started, "
+            "SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failures "
+            "FROM runs GROUP BY pipeline ORDER BY pipeline"
+        )
+        return [dict(row) for row in rows]
+
+    # -- steps ---------------------------------------------------------------------
+
+    def start_step(
+        self,
+        run_id: str,
+        step: str,
+        *,
+        started_at: _dt.datetime | str | None = None,
+    ) -> StepRunRecord:
+        """Record that a step started; restarting a step counts an attempt."""
+        self.get_run(run_id)
+        when = to_timestamp(started_at if started_at is not None else self.clock())
+        self.db.execute(
+            "INSERT INTO step_runs (run_id, step, status, started_at, attempts) VALUES (?, ?, ?, ?, 1) "
+            "ON CONFLICT(run_id, step) DO UPDATE SET status = excluded.status, started_at = excluded.started_at, "
+            "finished_at = NULL, error = NULL, attempts = step_runs.attempts + 1",
+            (run_id, step, RunStatus.RUNNING.value, when),
+        )
+        return self.get_step(run_id, step)
