@@ -386,3 +386,18 @@ def rebin(histogram: Sequence[Bin], edges: Sequence[float]) -> list[float]:
             if overlap > 0:
                 target[i] += source.count * overlap / width
     return [value / total for value in target]
+
+
+def _clamped_index(value: float, edges: Sequence[float]) -> int:
+    for i in range(len(edges) - 1):
+        if value < edges[i + 1]:
+            return i
+    return len(edges) - 2
+
+
+def _category_counts(profile: ColumnProfile) -> dict[Any, float]:
+    counts: dict[Any, float] = {repr(v): float(c) for v, c in profile.top_values}
+    other = profile.non_null - sum(c for _, c in profile.top_values)
+    if other > 0:
+        counts["<other>"] = float(other)
+    return counts
