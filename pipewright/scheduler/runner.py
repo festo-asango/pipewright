@@ -183,3 +183,66 @@ class InlineRunner(Runner):
 
     def submit(self, execution: Execution) -> None:
         self._run(execution)
+
+
+class ThreadPoolRunner(Runner):
+    """Runs targets on a bounded pool of worker threads.
+
+    Timeouts are enforced cooperatively: when a run exceeds its job's
+    timeout the run context is cancelled, and the run is recorded as
+    ``timeout`` whatever the target does afterwards.
+    """
+
+    def __init__(self, max_workers: int = 4, *, clock: Clock | None = None) -> None:
+        super().__init__(clock)
+        if max_workers < 1:
+            raise SchedulerError(f"max_workers must be at least 1, got {max_workers}")
+        self.max_workers = max_workers
+        self._executor: concurrent.futures.ThreadPoolExecutor | None = None
+        self._futures: set[concurrent.futures.Future[None]] = set()
+        self._closed = False
+
+    def _pool(self) -> concurrent.futures.ThreadPoolExecutor:
+        if self._closed:
+            raise SchedulerError("runner has been shut down")
+        if self._executor is None:
+            self._executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=self.max_workers, thread_name_prefix="pipewright-job"
+            )
+        return self._executor
+
+    def submit(self, execution: Execution) -> None:
+        future = self._pool().submit(self._guarded, execution)
+        with self._lock:
+            self._futures.add(future)
+        future.add_done_callback(self._forget)
+
+    def _guarded(self, execution: Execution) -> None:
+        timer: threading.Timer | None = None
+        if execution.job.timeout is not None:
+            timer = threading.Timer(execution.job.timeout, execution.expire)
+            timer.daemon = True
+            timer.start()
+        try:
+            self._run(execution)
+        finally:
+            if timer is not None:
+                timer.cancel()
+
+    def _forget(self, future: concurrent.futures.Future[None]) -> None:
+        with self._lock:
+            self._futures.discard(future)
+
+    def wait_idle(self, timeout: float | None = None) -> bool:
+        """Block until every submitted run has finished; False on timeout."""
+        with self._lock:
+            pending = set(self._futures)
+        if not pending:
+            return True
+        _, not_done = concurrent.futures.wait(pending, timeout=timeout)
+        return not not_done
+
+    def shutdown(self, wait: bool = True) -> None:
+        self._closed = True
+        if self._executor is not None:
+            self._executor.shutdown(wait=wait, cancel_futures=not wait)
