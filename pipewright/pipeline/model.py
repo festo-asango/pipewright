@@ -415,3 +415,71 @@ class Pipeline:
     def effective_retry(self, step: Step | str) -> RetryPolicy | None:
         step = self.get(step) if isinstance(step, str) else step
         return step.retry if step.retry is not None else self.settings.retry
+
+    def effective_timeout(self, step: Step | str) -> float | None:
+        step = self.get(step) if isinstance(step, str) else step
+        return step.timeout if step.timeout is not None else self.settings.timeout
+
+    def cache_enabled(self, step: Step | str) -> bool:
+        step = self.get(step) if isinstance(step, str) else step
+        return step.cache if step.cache is not None else self.settings.cache
+
+    # -- copying and serialisation -----------------------------------------
+
+    def copy(self, name: str | None = None) -> "Pipeline":
+        """Independent copy (steps are immutable and shared)."""
+        clone = Pipeline(
+            name or self.name,
+            self.description,
+            settings=self.settings,
+            metadata=dict(self.metadata),
+        )
+        clone.params = dict(self.params)
+        clone.defaults = {k: dict(v) for k, v in self.defaults.items()}
+        clone._steps = dict(self._steps)
+        clone.source_path = self.source_path
+        return clone
+
+    def to_dict(self) -> dict[str, Any]:
+        """Canonical dictionary (see :meth:`from_dict`)."""
+        data: dict[str, Any] = {"name": self.name}
+        if self.description:
+            data["description"] = self.description
+        if self.params:
+            data["params"] = {name: spec.to_dict() for name, spec in self.params.items()}
+        if self.defaults:
+            data["defaults"] = {k: dict(v) for k, v in self.defaults.items()}
+        settings = self.settings.to_dict()
+        if settings:
+            data["settings"] = settings
+        if self.metadata:
+            data["metadata"] = dict(self.metadata)
+        data["steps"] = [s.to_dict() for s in self._steps.values()]
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "Pipeline":
+        """Build from the canonical form produced by :meth:`to_dict`."""
+        if "name" not in data:
+            raise ConfigError("pipeline definition is missing 'name'")
+        steps = []
+        for entry in data.get("steps", []):
+            entry = dict(entry)
+            if entry.get("kind") == StepKind.CUSTOM.value and ":" in str(entry.get("type", "")):
+                entry["function"] = resolve_function(entry.pop("type"), step=entry.get("id"))
+            steps.append(Step.from_dict(entry))
+        return cls(
+            data["name"],
+            data.get("description", ""),
+            params=data.get("params"),
+            defaults=data.get("defaults"),
+            settings=data.get("settings"),
+            metadata=data.get("metadata"),
+            steps=steps,
+        )
+
+    def fingerprint(self) -> str:
+        """Content hash of the definition; changes whenever a step or setting changes."""
+        payload = self.to_dict()
+        payload["steps"] = [s.signature() | {"id": s.id, "enabled": s.enabled} for s in self._steps.values()]
+        return stable_hash(payload)
