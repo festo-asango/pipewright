@@ -339,3 +339,117 @@ class BlockContainer:
         if isinstance(kind, str):
             return [b for _, b in self.walk() if b.kind == kind]
         return [b for _, b in self.walk() if isinstance(b, kind)]
+
+
+@_block
+@dataclasses.dataclass
+class Section(Block, BlockContainer):
+    """A titled group of blocks; sections nest to any depth."""
+
+    kind: ClassVar[str] = "section"
+    title: str
+    blocks: list[Block] = dataclasses.field(default_factory=list)
+    anchor: str | None = None
+
+    def children(self) -> list[Block]:
+        return list(self.blocks)
+
+    def __enter__(self) -> "Section":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"type": self.kind, "title": self.title, "blocks": [b.to_dict() for b in self.blocks]}
+        if self.anchor:
+            data["anchor"] = self.anchor
+        return data
+
+
+@dataclasses.dataclass(frozen=True)
+class OutlineEntry:
+    """One line of a table of contents."""
+
+    level: int
+    title: str
+    anchor: str
+    block: Block
+
+
+def slugify(text: str) -> str:
+    """GitHub-style anchor: lower case, punctuation removed, spaces to hyphens."""
+    normalized = unicodedata.normalize("NFKD", text)
+    stripped = "".join(ch for ch in normalized if not unicodedata.combining(ch)).lower()
+    stripped = re.sub(r"[^\w\s-]", "", stripped)
+    return re.sub(r"\s+", "-", stripped.strip()) or "section"
+
+
+def section_level(depth: int) -> int:
+    """Heading level of a section at ``depth`` (the report title is level 1)."""
+    return min(depth + 2, 6)
+
+
+@dataclasses.dataclass
+class Report(BlockContainer):
+    """A titled document made of blocks."""
+
+    title: str
+    metadata: dict[str, Any] = dataclasses.field(default_factory=dict)
+    blocks: list[Block] = dataclasses.field(default_factory=list)
+    subtitle: str = ""
+
+    def outline(self) -> list[OutlineEntry]:
+        """Sections and headings in document order with unique anchors.
+
+        Explicit anchors are kept (and reserved first); generated ones are
+        de-duplicated with ``-1``, ``-2``... suffixes.
+        """
+        taken: set[str] = {b.anchor for _, b in self.walk() if isinstance(b, (Section, Heading)) and b.anchor}
+        entries = []
+        for depth, block in self.walk():
+            if isinstance(block, Section):
+                level, title = section_level(depth), block.title
+            elif isinstance(block, Heading):
+                level, title = block.level, block.text
+            else:
+                continue
+            anchor = block.anchor
+            if not anchor:
+                base = slugify(title)
+                anchor, counter = base, 0
+                while anchor in taken:
+                    counter += 1
+                    anchor = f"{base}-{counter}"
+                taken.add(anchor)
+            entries.append(OutlineEntry(level, title, anchor, block))
+        return entries
+
+    def anchors(self) -> dict[int, str]:
+        """Anchor per section/heading keyed by ``id(block)``."""
+        return {id(entry.block): entry.anchor for entry in self.outline()}
+
+    def as_section(self) -> Section:
+        """This report's blocks wrapped in a section titled like the report."""
+        return Section(self.title, list(self.blocks))
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"title": self.title}
+        if self.subtitle:
+            data["subtitle"] = self.subtitle
+        if self.metadata:
+            data["metadata"] = dict(self.metadata)
+        data["blocks"] = [block.to_dict() for block in self.blocks]
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "Report":
+        """Rebuild a report from :meth:`to_dict` output (e.g. parsed JSON)."""
+        if "title" not in data:
+            raise ConfigError("report definition needs a 'title'")
+        return cls(
+            str(data["title"]),
+            dict(data.get("metadata", {})),
+            [block_from_dict(b) for b in data.get("blocks", [])],
+            str(data.get("subtitle", "")),
+        )
