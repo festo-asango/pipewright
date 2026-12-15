@@ -212,3 +212,71 @@ class TextFormat:
     def format_row(self, row: Mapping[str, Any], columns: Sequence[str]) -> list[str]:
         """Render the given columns of ``row`` in order."""
         return [self.format(row.get(name)) for name in columns]
+
+
+def to_json_value(value: Any, *, decimal_as: str = "number") -> Any:
+    """Convert a typed value into something :func:`json.dumps` accepts.
+
+    Dates and times become ISO strings, durations seconds, bytes base64
+    text, decimals numbers (or strings with ``decimal_as="string"`` to keep
+    precision) and non-finite floats ``None``.
+    """
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, decimal.Decimal):
+        if decimal_as == "string":
+            return str(value)
+        if not value.is_finite():
+            return None
+        return int(value) if value == value.to_integral_value() and value.as_tuple().exponent >= 0 else float(value)
+    if isinstance(value, (_dt.date, _dt.time)):
+        return value.isoformat()
+    if isinstance(value, _dt.timedelta):
+        return value.total_seconds()
+    if isinstance(value, (bytes, bytearray)):
+        return base64.b64encode(bytes(value)).decode("ascii")
+    if isinstance(value, Mapping):
+        return {str(k): to_json_value(v, decimal_as=decimal_as) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = sorted(value, key=repr) if isinstance(value, (set, frozenset)) else value
+        return [to_json_value(v, decimal_as=decimal_as) for v in items]
+    return str(value)
+
+
+def to_json_row(row: Mapping[str, Any], *, decimal_as: str = "number", drop_nulls: bool = False) -> dict[str, Any]:
+    """JSON-ready copy of ``row``; ``drop_nulls`` omits keys whose value is null."""
+    return {
+        key: to_json_value(value, decimal_as=decimal_as)
+        for key, value in row.items()
+        if not (drop_nulls and value is None)
+    }
+
+
+def check_decimal_as(value: str) -> str:
+    """Validate the ``decimal_as`` option of JSON sinks."""
+    if value not in ("number", "string"):
+        raise ConfigError(f"invalid decimal_as {value!r}; expected 'number' or 'string'")
+    return value
+
+
+def unique_names(names: Iterable[str | None], *, prefix: str = "column_") -> list[str]:
+    """Clean header names: strip, fill blanks with ``column_N`` and de-duplicate.
+
+    Duplicates get ``_2``, ``_3`` ... suffixes, skipping names already taken.
+    """
+    cleaned = [(name or "").strip() for name in names]
+    result: list[str] = []
+    taken: set[str] = set()
+    explicit = {name for name in cleaned if name}
+    for position, name in enumerate(cleaned, start=1):
+        base = name or f"{prefix}{position}"
+        candidate = base
+        counter = 2
+        while candidate in taken or (not name and candidate in explicit):
+            candidate = f"{base}_{counter}"
+            counter += 1
+        taken.add(candidate)
+        result.append(candidate)
+    return result
