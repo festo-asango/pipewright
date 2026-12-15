@@ -169,3 +169,50 @@ def grouped_hbar(
             lines.append(f"{prefix} {axis}{bar}{text}".rstrip())
     lines.append(" " * (label_width + 1) + _legend(names, fills))
     return "\n".join(lines)
+
+
+def vbar(
+    labels: Sequence[Any],
+    values: Sequence[Any],
+    *,
+    height: int = 10,
+    unicode: bool = True,
+    formatter: Formatter | None = None,
+    show_values: bool = True,
+    column_width: int | None = None,
+) -> str:
+    """Vertical bar chart (columns) for non-negative values.
+
+    Labels that do not fit under their column are replaced by numbers and
+    explained in a key below the chart.
+    """
+    if height < 2:
+        raise ConfigError("vertical bar chart height must be at least 2", details={"height": height})
+    numbers = _numbers(values)
+    if len(labels) != len(numbers):
+        raise ConfigError(f"{len(labels)} labels for {len(numbers)} values")
+    if any(v is not None and v < 0 for v in numbers):
+        raise ConfigError("vertical text bars do not support negative values; use hbar")
+    fmt = formatter or _default_formatter
+    texts = [fmt(v) if v is not None else "" for v in numbers]
+    names = [str(label) for label in labels]
+    width = max(column_width or 1, min(8, max([display_width(t) for t in texts] + [1])))
+    peak = max([v for v in numbers if v is not None] + [0.0]) or 1.0
+    rows = []
+    if show_values:
+        rows.append(" ".join(pad(truncate(t, width), width, Alignment.CENTER) for t in texts).rstrip())
+    for level in range(height, 0, -1):
+        cells = []
+        for value in numbers:
+            eighths = 0 if value is None else int(round(value / peak * height * 8))
+            filled = min(8, max(0, eighths - (level - 1) * 8))
+            char = _LEVELS[filled] if unicode else ("#" if filled >= 4 else " ")
+            cells.append(char * width)
+        rows.append(" ".join(cells).rstrip())
+    rows.append(("─" if unicode else "-") * (len(numbers) * (width + 1) - 1))
+    fits = all(display_width(name) <= width for name in names)
+    keys = names if fits else [str(i + 1) for i in range(len(names))]
+    rows.append(" ".join(pad(truncate(k, width), width, Alignment.CENTER) for k in keys).rstrip())
+    if not fits:
+        rows.extend(f"{i + 1}: {name}" for i, name in enumerate(names))
+    return "\n".join(rows)
