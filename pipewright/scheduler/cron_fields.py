@@ -146,3 +146,54 @@ def parse_field(text: str, spec: FieldSpec) -> CronField:
 _NUMBER = r"(?:\d+|[a-z]+)"
 _RANGE_RE = re.compile(rf"(?P<start>{_NUMBER})(?:-(?P<end>{_NUMBER}))?(?:/(?P<step>\d+))?")
 _ANY_RE = re.compile(r"[*?](?:/(?P<step>\d+))?")
+
+
+def _parse_item(part: str, spec: FieldSpec, text: str) -> FieldItem:
+    token = part.strip().lower()
+    any_match = _ANY_RE.fullmatch(token)
+    if any_match:
+        if token.startswith("?") and "?" not in spec.special:
+            raise _error(spec, text, "does not accept '?'; it is only valid for day of month and day of week")
+        step = _parse_step(any_match.group("step"), spec, text)
+        return FieldItem("any", spec.minimum, spec.maximum if spec is not DAY_OF_WEEK else 6, step, part)
+    if spec is DAY_OF_MONTH:
+        special = _parse_dom_special(token, spec, text, part)
+        if special is not None:
+            return special
+    if spec is DAY_OF_WEEK:
+        special = _parse_dow_special(token, spec, text, part)
+        if special is not None:
+            return special
+    match = _RANGE_RE.fullmatch(token)
+    if not match:
+        raise _error(spec, text, f"has an invalid element {part!r}")
+    start = _value(match.group("start"), spec, text)
+    end = _value(match.group("end"), spec, text) if match.group("end") else None
+    step_text = match.group("step")
+    step = _parse_step(step_text, spec, text)
+    if end is None:
+        # ``5/15`` means "from 5 to the maximum every 15"; plain ``5`` is a single value.
+        end = (6 if spec is DAY_OF_WEEK else spec.maximum) if step_text else start
+    return FieldItem("range", start, end, step, part)
+
+
+def _parse_dom_special(token: str, spec: FieldSpec, text: str, part: str) -> FieldItem | None:
+    if token == "l":
+        return FieldItem("last_day", 0, None, 1, part)
+    if token == "lw":
+        return FieldItem("last_weekday", None, None, 1, part)
+    offset = re.fullmatch(r"l-(\d+)", token)
+    if offset:
+        days = int(offset.group(1))
+        if not 0 <= days <= 30:
+            raise _error(spec, text, f"offset in {part!r} must be between 0 and 30")
+        return FieldItem("last_day", days, None, 1, part)
+    nearest = re.fullmatch(r"(\d+)w", token)
+    if nearest:
+        day = int(nearest.group(1))
+        if not 1 <= day <= 31:
+            raise _error(spec, text, f"day {day} in {part!r} is out of range 1-31")
+        return FieldItem("nearest_weekday", day, None, 1, part)
+    if "l" in token or "w" in token:
+        raise _error(spec, text, f"has an invalid element {part!r}; expected L, L-n, nW or LW")
+    return None
