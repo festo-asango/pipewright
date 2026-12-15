@@ -93,3 +93,75 @@ def _numeric(fn: Callable[[Any], str]) -> Formatter:
         return format_value(value)
 
     return formatter
+
+
+def parse_format(spec: str) -> Formatter:
+    """Compile a format spec string into a formatter function."""
+    spec = spec.strip()
+    if not spec:
+        raise ConfigError("empty format spec")
+    if "{" in spec:
+        template = spec
+
+        def templated(value: Any) -> str:
+            try:
+                return template.format(value)
+            except (ValueError, IndexError, KeyError) as exc:
+                raise ConfigError(f"format template {template!r} failed for {value!r}: {exc}") from exc
+
+        return templated
+    kind, _, rest = spec.partition(":")
+    kind = kind.strip().lower()
+    args = rest.split(":") if rest else []
+    first = args[0] if args else None
+    if kind in ("number", "num", "float", "fixed"):
+        decimals = _as_int(first, kind) if first else None
+        style = args[1] if len(args) > 1 else None
+        return _numeric(lambda v: numfmt.format_number(v, decimals, style=style))
+    if kind in ("int", "integer"):
+        return _numeric(numfmt.format_integer)
+    if kind == "plain":
+        decimals = _as_int(first, kind) if first else None
+        return _numeric(lambda v: numfmt.format_number(v, decimals, grouping=False))
+    if kind == "compact":
+        places = _as_int(first, kind) if first else 1
+        return _numeric(lambda v: numfmt.format_compact(v, places))
+    if kind in ("percent", "pct"):
+        percent_places = _as_int(first, kind) if first else 1
+        return _numeric(lambda v: numfmt.format_percent(v, percent_places))
+    if kind in ("currency", "money"):
+        code = first or "USD"
+        decimals = _as_int(args[1], kind) if len(args) > 1 else None
+        numfmt.format_currency(0, code, decimals)  # validate the code eagerly
+        return _numeric(lambda v: numfmt.format_currency(v, code, decimals))
+    if kind == "bytes":
+        binary = (first or "binary").lower() != "si"
+        return _numeric(lambda v: numfmt.format_bytes(v, binary=binary))
+    if kind in ("significant", "sig"):
+        digits = _as_int(first, kind) if first else 3
+        return _numeric(lambda v: numfmt.format_significant(v, digits))
+    if kind == "delta":
+        decimals = _as_int(first, kind) if first else None
+        return _numeric(lambda v: numfmt.format_delta(v, decimals))
+    if kind == "date":
+        pattern = rest or timefmt.DATE_PATTERN
+        return lambda v: timefmt.format_date(v, pattern)
+    if kind == "datetime":
+        custom = rest or None
+        return lambda v: timefmt.format_datetime(v, custom)
+    if kind == "time":
+        pattern = rest or timefmt.TIME_PATTERN
+        return lambda v: timefmt.format_time(v, pattern)
+    if kind == "duration":
+        style = first or "compact"
+        if style not in timefmt.DURATION_STYLES:
+            raise ConfigError(f"unknown duration style {style!r}", details={"available": list(timefmt.DURATION_STYLES)})
+        return lambda v: timefmt.format_duration(v, style)
+    if kind == "bool":
+        return _bool_formatter(rest or "true/false")
+    if kind in ("text", "str", "string"):
+        limit = _as_int(first, kind) if first else None
+        return (lambda v: truncate(format_value(v), limit)) if limit else format_value
+    if kind == "json":
+        return lambda v: json.dumps(v, default=str, ensure_ascii=False, sort_keys=True)
+    raise ConfigError(f"unknown format kind {kind!r}", details={"spec": spec})
