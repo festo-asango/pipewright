@@ -69,3 +69,86 @@ class Count(Accumulator):
     def merge(self, other: Accumulator) -> None:
         assert isinstance(other, Count)
         self.n += other.n
+
+
+@AGGREGATES.register("count_all", aliases=("count_star",))
+class CountAll(Count):
+    """Number of rows, including nulls."""
+
+    skips_nulls = False
+
+
+@AGGREGATES.register("sum")
+class Sum(Accumulator):
+    def __init__(self) -> None:
+        self.total: Any = None
+
+    def _add(self, value: Any) -> None:
+        self.total = value if self.total is None else self.total + value
+
+    def result(self) -> Any:
+        return self.total
+
+    def merge(self, other: Accumulator) -> None:
+        assert isinstance(other, Sum)
+        if other.total is not None:
+            self._add(other.total)
+
+
+@AGGREGATES.register("product")
+class Product(Accumulator):
+    def __init__(self) -> None:
+        self.value: Any = None
+
+    def _add(self, value: Any) -> None:
+        self.value = value if self.value is None else self.value * value
+
+    def result(self) -> Any:
+        return self.value
+
+    def merge(self, other: Accumulator) -> None:
+        assert isinstance(other, Product)
+        if other.value is not None:
+            self._add(other.value)
+
+
+@AGGREGATES.register("avg", aliases=("mean", "average"))
+class Mean(Accumulator):
+    result_type = DataType.FLOAT
+
+    def __init__(self) -> None:
+        self.n = 0
+        self.total = 0.0
+
+    def _add(self, value: Any) -> None:
+        self.n += 1
+        self.total += float(value)
+
+    def result(self) -> float | None:
+        return self.total / self.n if self.n else None
+
+    def merge(self, other: Accumulator) -> None:
+        assert isinstance(other, Mean)
+        self.n += other.n
+        self.total += other.total
+
+
+class _Extreme(Accumulator):
+    direction: ClassVar[int] = 1
+
+    def __init__(self) -> None:
+        self.value: Any = None
+        self.seen = False
+
+    def _add(self, value: Any) -> None:
+        if not self.seen or compare_values(value, self.value) * self.direction > 0:
+            self.value = value
+            self.seen = True
+
+    def result(self) -> Any:
+        return self.value
+
+    def merge(self, other: Accumulator) -> None:
+        assert isinstance(other, _Extreme)
+        if other.seen:
+            self._add(other.value)
