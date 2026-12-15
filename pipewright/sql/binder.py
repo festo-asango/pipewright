@@ -150,3 +150,88 @@ class Binder:
         raise self.error("'*' is only allowed in a select list or COUNT(*)", node)
 
     # -- functions ----------------------------------------------------------------
+
+    def _bind_FunctionCall(self, node: FunctionCall) -> Expr:
+        if node.window is not None:
+            return self._window_ref(node)
+        if is_aggregate_name(node.name):
+            return self._aggregate_ref(node)
+        if node.name in RANKING_FUNCTIONS or node.name in VALUE_FUNCTIONS:
+            raise self.error(f"window function {node.name}() requires an OVER clause", node)
+        function = lookup_function(node.name)
+        if function is None:
+            raise unknown_function_error(node.name, list(AGGREGATES.names()), source=self.planner.sql, position=node.pos)
+        if node.star or node.distinct:
+            feature = "*" if node.star else "DISTINCT"
+            raise self.error(f"{feature} is only allowed in aggregate function calls, not in {node.name}()", node)
+        function.check_arity(len(node.args), source=self.planner.sql, position=node.pos)
+        return FunctionCall(node.name, tuple(self.bind(arg) for arg in node.args), pos=node.pos)
+
+    def _aggregate_ref(self, node: FunctionCall) -> Expr:
+        raise self.error(f"aggregate function {node.name}() is not allowed in {self.clause}", node)
+
+    def _window_ref(self, node: FunctionCall) -> Expr:
+        for call, index, dtype in self.window_map:
+            if call == node:
+                return InputRef(index, node.to_sql(), dtype, derived=True)
+        raise self.error(f"window function {node.name}() is not allowed in {self.clause}", node)
+
+    # -- subqueries -----------------------------------------------------------------
+
+    def _plan_subquery(self, query: Any, node: Node, kind: str) -> tuple[Any, bool]:
+        plan = self.planner.plan_query(query, self.scope)
+        if kind != "exists" and plan.width != 1:
+            raise self.error(f"subquery used as {'a value' if kind == 'scalar' else 'an IN list'} must return one column, not {plan.width}", node)
+        return plan, is_correlated(plan)
+
+    def _bind_ScalarSubquery(self, node: ScalarSubquery) -> Expr:
+        plan, correlated = self._plan_subquery(node.query, node, "scalar")
+        return SubqueryExpr("scalar", plan, correlated=correlated, sql=node.query.to_sql(), pos=node.pos)
+
+    def _bind_Exists(self, node: Exists) -> Expr:
+        plan, correlated = self._plan_subquery(node.query, node, "exists")
+        return SubqueryExpr("exists", plan, negated=node.negated, correlated=correlated, sql=node.query.to_sql(), pos=node.pos)
+
+    def _bind_InSubquery(self, node: InSubquery) -> Expr:
+        operand = self.bind(node.operand)
+        plan, correlated = self._plan_subquery(node.query, node, "in")
+        return SubqueryExpr("in", plan, operand, node.negated, correlated, sql=node.query.to_sql(), pos=node.pos)
+
+    # -- window functions -----------------------------------------------------------
+
+    def bind_window_call(self, node: FunctionCall) -> WindowCall:
+        """Bind a window function call; its arguments use this binder's scope."""
+        assert node.window is not None
+        spec = node.window
+        name = node.name
+        if node.distinct:
+            raise self.error(f"DISTINCT is not supported in window function {name}()", node)
+        partition = tuple(self.bind(e) for e in spec.partition_by)
+        order = tuple(SortItem(self.bind(s.expr), s.descending, s.nulls_first, pos=s.pos) for s in spec.order_by)
+        aggregate: str | None = None
+        if name in RANKING_FUNCTIONS:
+            if node.args or node.star:
+                raise self.error(f"window function {name}() takes no arguments", node)
+            args = ()
+        elif name in VALUE_FUNCTIONS:
+            limits = (1, 3) if name in ("lag", "lead") else (1, 1)
+            if not limits[0] <= len(node.args) <= limits[1] or node.star:
+                raise self.error(f"window function {name}() takes {limits[0]} to {limits[1]} argument(s)", node)
+            bound = [self.bind(node.args[0])]
+            if len(node.args) > 1:
+                bound.append(self._constant_arg(node.args[1], f"{name}() offset"))
+            if len(node.args) > 2:
+                bound.append(self.bind(node.args[2]))
+            args = tuple(bound)
+        elif is_aggregate_name(name):
+            if node.star:
+                if name != "count":
+                    raise self.error(f"{name}(*) is not valid; only COUNT accepts *", node)
+                aggregate, args = "count_all", ()
+            else:
+                if len(node.args) != 1:
+                    raise self.error(f"aggregate window function {name}() takes exactly one argument", node)
+                aggregate, args = AGGREGATES.canonical_name(name), (self.bind(node.args[0]),)
+        else:
+            raise self.error(f"{name}() is not a window function", node)
+        return WindowCall(name, args, partition, order, aggregate, pos=node.pos)
