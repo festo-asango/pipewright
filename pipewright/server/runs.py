@@ -26,3 +26,36 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("pipewright.server")
 EXECUTORS = ("sequential", "threaded")
+
+
+@dataclass
+class ActiveRun:
+    """State of a run started by this server process."""
+
+    run_id: str
+    pipeline: str
+    path: str
+    params: dict[str, Any]
+    status: str = "queued"
+    started_at: float = field(default_factory=time.time)
+    finished_at: float | None = None
+    error: str | None = None
+    result: dict[str, Any] | None = None
+    thread: threading.Thread | None = field(default=None, repr=False)
+
+    @property
+    def done(self) -> bool:
+        return self.finished_at is not None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "pipeline": self.pipeline,
+            "path": self.path,
+            "params": self.params,
+            "status": self.status,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "error": self.error,
+            "result": self.result,
+        }
