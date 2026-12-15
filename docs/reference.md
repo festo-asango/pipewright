@@ -310,3 +310,14 @@ Use in rule lists as `{ type = "<name>", ... }`.
 | `type` | `coercible`, `dtype`, `type_check` | `column`, `dtype`, `strict`?, `exact`? | Values are of, or convertible to, a `DataType`. |
 | `unique` | `primary_key`, `unique_key` | `column`?, `columns`?, `ignore_nulls`?, `case_sensitive`?, `flag`? | No two selected rows share the same values in the given columns. |
 | `uniqueness_ratio` | `cardinality_ratio`, `distinct_ratio` | `column`?, `columns`?, `min_ratio`?, `max_ratio`?, `basis`?, `case_sensitive`? | Share of distinct keys among the checked values lies within bounds. |
+
+## Report renderers (4)
+
+Output formats for reports.
+
+| Name | Aliases | Description |
+|---|---|---|
+| `html` | `htm` | Single-file HTML page. |
+| `json` |  | Structured JSON output. |
+| `markdown` | `gfm`, `md` | GitHub-flavoured Markdown output. |
+| `text` | `plain`, `txt` | Monospace plain-text output. |
