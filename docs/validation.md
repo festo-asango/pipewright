@@ -59,3 +59,86 @@ Reports also render as JSON (`to_dict`) and HTML through
 `pipewright.report`.
 
 `fail_fast=True` stops at the first failed error-severity rule.
+
+## In a pipeline
+
+The `validate` transform takes `rules`, a `contract` (a path or a contract
+document), or both, and a `mode`:
+
+* `fail` (default): pass the table through unchanged and raise according
+  to `fail_on`.
+* `annotate`: add a boolean `_valid` column and an `_errors` list column
+  naming the row-level rules each row failed.
+* `filter`: drop rows that fail a row-level rule at or above `filter_on`
+  severity. Dropped rows are kept for quarantine. Table-level failures,
+  such as row counts or freshness, still raise.
+
+```toml
+[[steps]]
+id = "checked"
+transform = "validate"
+input = "orders"
+mode = "filter"
+rules = [
+  { type = "not_null", column = "customer_id" },
+  { type = "range", column = "amount", min = 0 },
+]
+```
+
+## Data contracts
+
+A contract describes what a dataset promises: its schema, per-field
+constraints, extra rules and a service level. Contracts are TOML or JSON
+files; see `examples/orders/contracts/orders.contract.toml`.
+
+```toml
+dataset = "orders"
+version = "1.0.0"
+owner = "sales-data"
+
+[schema]
+strict = true          # extra columns are an error
+
+[[fields]]
+name = "order_id"
+type = "int"
+nullable = false
+unique = true
+
+[[fields]]
+name = "status"
+type = "string"
+allowed = ["paid", "pending", "cancelled", "refunded"]
+
+[sla]
+min_rows = 1
+freshness = "1d"
+freshness_column = "ordered_at"
+
+[[rules]]
+type = "expression"
+expression = "status != 'refunded' or amount > 0"
+severity = "warning"
+```
+
+Field constraints are `nullable`, `required`, `unique`, `min`, `max`,
+`exclusive_min`, `exclusive_max`, `allowed` (or `enum`), `pattern`,
+`min_length`, `max_length`, `severity` and `checks` (a list of extra rules
+for that column). The `sla` table accepts `freshness`, `freshness_column`,
+`min_rows`, `max_rows` and `severity`.
+
+```python
+from pipewright.validate import Contract
+
+contract = Contract.load("examples/orders/contracts/orders.contract.toml")
+report = contract.validate(orders)          # 11 rules for the example
+clean = contract.conform(orders)            # cast columns to the contract types
+```
+
+### Comparing versions
+
+`diff_contracts(old, new)` lists what changed between two versions of a
+contract, marks breaking changes (a column removed, a constraint
+tightened) and suggests a semantic-version bump. `is_compatible(old, new)`
+is true when nothing breaking changed. `ContractDiff.to_text()` prints the
+changes, one per line, with breaking ones marked `!`.
