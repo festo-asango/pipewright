@@ -333,3 +333,15 @@ def to_jsonable(value: Any) -> Any:
     if isinstance(value, (list, tuple, set, frozenset)):
         return [to_jsonable(v) for v in value]
     return str(value)
+
+
+def overall_status(results: Iterable[StepResult], *, cancelled: bool = False) -> RunStatus:
+    """Run status implied by step results."""
+    if cancelled:
+        return RunStatus.CANCELLED
+    statuses = [r.status for r in results]
+    if StepStatus.FAILED in statuses:
+        return RunStatus.FAILED
+    if StepStatus.CANCELLED in statuses:
+        return RunStatus.CANCELLED
+    return RunStatus.SUCCEEDED

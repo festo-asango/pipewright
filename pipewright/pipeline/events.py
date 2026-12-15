@@ -1,0 +1,111 @@
+"""Lifecycle events published while a pipeline runs.
+
+Runners publish on ``ctx.events``:
+
+=================  ==========================================================
+``run.started``    pipeline, params, step ids to run, executor
+``step.started``   step, kind, component, attempt
+``step.retry``     step, attempt that failed, error, delay before the retry
+``step.finished``  step, status, duration, rows in/out, cached, restored,
+                   inputs (upstream step ids) and outputs (the step's own id)
+``step.failed``    step, error, error type, attempts
+``step.skipped``   step, reason
+``run.finished``   status, duration, per-status counts
+=================  ==========================================================
+
+Every payload carries ``run_id``.  :class:`ProgressPrinter`, :class:`EventLog`
+and :class:`RunTimeline` are ready-made subscribers for terminals, audit files
+and timing analysis.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+from typing import Any, Iterable, Mapping, TextIO
+
+from ..core.context import RunContext
+from ..core.events import Event, EventBus, Subscription
+from .results import RunResult, StepResult, StepStatus, to_jsonable
+
+RUN_STARTED = "run.started"
+RUN_FINISHED = "run.finished"
+STEP_STARTED = "step.started"
+STEP_FINISHED = "step.finished"
+STEP_FAILED = "step.failed"
+STEP_SKIPPED = "step.skipped"
+STEP_RETRY = "step.retry"
+
+ALL_EVENTS = (RUN_STARTED, STEP_STARTED, STEP_RETRY, STEP_FINISHED, STEP_FAILED, STEP_SKIPPED, RUN_FINISHED)
+
+
+class RunEvents:
+    """Publishes the standard run events for one pipeline run."""
+
+    def __init__(self, ctx: RunContext, pipeline: str, *, inputs: Mapping[str, Iterable[str]] | None = None) -> None:
+        self.ctx = ctx
+        self.pipeline = pipeline
+        #: Upstream step ids per step, reported as lineage in ``step.finished``.
+        self.inputs = {step: list(upstream) for step, upstream in (inputs or {}).items()}
+
+    def _emit(self, event: str, **payload: Any) -> None:
+        data = {"run_id": self.ctx.run_id, "pipeline": self.pipeline}
+        data.update(payload)
+        self.ctx.events.publish(event, data)
+
+    def run_started(self, steps: Iterable[str], params: Mapping[str, Any], *, executor: str) -> None:
+        self._emit(RUN_STARTED, steps=list(steps), params=to_jsonable(dict(params)), executor=executor)
+
+    def step_started(self, step: str, *, kind: str, component: str, attempt: int = 1) -> None:
+        self._emit(STEP_STARTED, step=step, kind=kind, component=component, attempt=attempt)
+
+    def step_retry(self, step: str, attempt: int, error: BaseException, delay: float) -> None:
+        self._emit(
+            STEP_RETRY,
+            step=step,
+            attempt=attempt,
+            error=str(error),
+            error_type=type(error).__name__,
+            delay=round(delay, 6),
+        )
+
+    def step_finished(self, result: StepResult) -> None:
+        if result.status is StepStatus.FAILED:
+            self._emit(
+                STEP_FAILED,
+                step=result.step_id,
+                error=result.error,
+                error_type=result.error_type,
+                attempts=result.attempts,
+                duration=round(result.duration, 6),
+            )
+        elif result.status in (StepStatus.SKIPPED, StepStatus.CANCELLED):
+            self._emit(STEP_SKIPPED, step=result.step_id, reason=result.reason, status=result.status.value)
+        else:
+            self._emit(
+                STEP_FINISHED,
+                step=result.step_id,
+                status=result.status.value,
+                duration=round(result.duration, 6),
+                attempts=result.attempts,
+                rows_in=result.rows_in,
+                rows_out=result.rows_out,
+                cached=result.cached,
+                restored=result.restored,
+                warnings=list(result.warnings),
+                inputs=self.inputs.get(result.step_id, []),
+                outputs=[result.step_id],
+            )
+
+    def run_finished(self, result: RunResult) -> None:
+        counts: dict[str, int] = {}
+        for step in result.steps.values():
+            counts[step.status.value] = counts.get(step.status.value, 0) + 1
+        self._emit(
+            RUN_FINISHED,
+            status=result.status.value,
+            duration=round(result.duration, 6),
+            counts=counts,
+            error=result.error,
+        )
