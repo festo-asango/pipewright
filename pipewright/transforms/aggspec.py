@@ -164,3 +164,50 @@ class AggregateSpec:
 
     def __repr__(self) -> str:
         return f"AggregateSpec({self.output}={self.source})"
+
+
+def _positional_options(function: str, output: str, args: Sequence[Any]) -> dict[str, Any]:
+    if not args:
+        return {}
+    cls = AGGREGATES.get(function)
+    params = [
+        p.name
+        for p in list(inspect.signature(cls.__init__).parameters.values())[1:]
+        if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+    ]
+    if len(args) > len(params):
+        raise TransformError(
+            f"aggregation {output!r}: {function} takes at most {len(params)} extra argument(s), got {len(args)}",
+            details={"output": output, "function": function},
+        )
+    return dict(zip(params, args))
+
+
+def _resolve_function(name: str, output: str) -> str:
+    try:
+        return AGGREGATES.canonical_name(name)
+    except NotFoundError as exc:
+        raise TransformError(f"aggregation {output!r}: {exc.message}", details={"output": output}) from exc
+
+
+def parse_aggregation(output: str, spec: Any) -> AggregateSpec:
+    """Parse one output definition (string, mapping, pair or callable)."""
+    if not isinstance(output, str) or not output:
+        raise TransformError("aggregation output names must be non-empty strings", details={"output": output})
+    if isinstance(spec, AggregateSpec):
+        return spec
+    if callable(spec) and not isinstance(spec, str):
+        return AggregateSpec(output, "custom", row_fn=spec, source=getattr(spec, "__name__", "<callable>"))
+    if isinstance(spec, str):
+        return _parse_string(output, spec)
+    if isinstance(spec, Mapping):
+        return _parse_mapping(output, spec)
+    if isinstance(spec, (list, tuple)) and 1 <= len(spec) <= 2:
+        function = _resolve_function(str(spec[0]), output)
+        column = spec[1] if len(spec) == 2 else None
+        if column == "*":
+            column = None
+        if column is None and function == "count":
+            function = "count_all"
+        return AggregateSpec(output, function, column=column, source=f"{spec[0]}({column or '*'})")
+    raise TransformError(f"aggregation {output!r} has an unsupported definition {spec!r}", details={"output": output})
