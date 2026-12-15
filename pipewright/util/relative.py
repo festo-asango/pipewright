@@ -85,3 +85,80 @@ def _apply_offset(base: dt.datetime, body: str, sign: int, original: str) -> dt.
     if not matched:
         raise ParseError(f"cannot parse offset in {original!r}", text=original)
     return result
+
+
+def _weekday_target(base: dt.datetime, modifier: str, weekday: int, week_start: int) -> dt.datetime:
+    today = _midnight(base)
+    if modifier == "next":
+        days = (weekday - today.weekday() - 1) % 7 + 1
+        return today + dt.timedelta(days=days)
+    if modifier == "last":
+        days = (today.weekday() - weekday - 1) % 7 + 1
+        return today - dt.timedelta(days=days)
+    if modifier == "this":
+        week = start_of(today, "week", week_start=week_start)
+        return week + dt.timedelta(days=(weekday - week_start) % 7)
+    return today + dt.timedelta(days=(weekday - today.weekday()) % 7)
+
+
+def _period_start(base: dt.datetime, modifier: str, unit: str, week_start: int) -> dt.datetime:
+    shift = {"this": 0, "next": 1, "last": -1, "previous": -1}[modifier]
+    start = start_of(_midnight(base), unit, week_start=week_start)
+    if unit == "day":
+        return start + dt.timedelta(days=shift)
+    if unit == "week":
+        return start + dt.timedelta(weeks=shift)
+    return add_months(start, shift * {"month": 1, "quarter": 3, "year": 12}[unit])
+
+
+def parse_relative(text: str, now: dt.datetime | None = None, *, week_start: int = 0) -> dt.datetime:
+    """Resolve a relative date phrase to a datetime.
+
+    Supported forms (case-insensitive):
+
+    * ``now``, ``today``, ``yesterday``, ``tomorrow``, ``noon``, ``midnight``
+    * ``3 days ago``, ``an hour ago``, ``2 weeks and 3 days ago``,
+      ``in 2 hours``, ``5 minutes from now``, ``+90m``, ``-1d12h``
+    * ``next monday``, ``last fri``, ``this sunday`` (in the week starting
+      on ``week_start``), ``monday`` (the next occurrence, today included)
+    * ``this|next|last week|month|quarter|year`` (the period's first day)
+    * ``start of next month``, ``end of this week``, ``end of quarter``
+    * ISO dates and datetimes (``2026-03-01``, ``2026-03-01T08:30``)
+    * any day-level phrase followed by a time: ``tomorrow at 9am``,
+      ``next friday 17:30``, ``today noon``
+
+    Offsets keep the time of ``now`` (month and year offsets clamp to month
+    end); day-level phrases resolve to midnight unless a time is given.
+    ``now`` defaults to the current local time (time-zone aware).
+    """
+    original = text
+    phrase = " ".join(text.lower().replace(",", " ").split())
+    if not phrase:
+        raise ParseError("empty date phrase", text=original)
+    base = _now(now)
+
+    iso = _parse_iso(phrase, base)
+    if iso is not None:
+        return iso
+
+    if phrase == "now":
+        return base
+    if phrase in ("noon", "midnight"):
+        return _at_time(_midnight(base), _parse_clock(phrase, original))
+
+    offset = _parse_offset(phrase, base, original)
+    if offset is not None:
+        return offset
+
+    clock: dt.time | None = None
+    time_match = _TIME_RE.search(phrase)
+    if time_match is not None and time_match.start() > 0:
+        candidate = phrase[: time_match.start()].strip()
+        if _parse_day_phrase(candidate, base, week_start) is not None:
+            clock = _parse_clock(time_match.group("time").strip(), original)
+            phrase = candidate
+
+    day = _parse_day_phrase(phrase, base, week_start)
+    if day is None:
+        raise ParseError(f"cannot understand date phrase {original!r}", text=original)
+    return _at_time(day, clock) if clock is not None else day
