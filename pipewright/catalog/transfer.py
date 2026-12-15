@@ -85,3 +85,55 @@ def export_catalog(
             if row["run_id"] is None or row["run_id"] in run_ids:
                 document["lineage"].append(dict(row))
     return document
+
+
+def _check_header(data: Mapping[str, Any]) -> None:
+    if data.get("format") != EXPORT_FORMAT:
+        raise CatalogError(f"not a pipewright catalog export (format {data.get('format')!r})")
+    version = data.get("version")
+    if not isinstance(version, int) or version > EXPORT_VERSION:
+        raise CatalogError(
+            f"unsupported catalog export version {version!r}; this release reads up to {EXPORT_VERSION}",
+            details={"version": version},
+        )
+
+
+def import_catalog(db: CatalogDatabase, data: Mapping[str, Any], *, mode: str = "merge") -> ImportSummary:
+    """Load an export produced by :func:`export_catalog`.
+
+    ``mode="merge"`` upserts records by their natural keys (dataset name,
+    dataset/version, run id, run/step); ``mode="replace"`` empties the
+    catalog first.
+    """
+    if mode not in ("merge", "replace"):
+        raise CatalogError(f"unknown import mode {mode!r}; expected 'merge' or 'replace'")
+    _check_header(data)
+    summary = ImportSummary()
+    runs = RunStore(db)
+    with db.transaction():
+        if mode == "replace":
+            for table in _TABLES_IN_DELETE_ORDER:
+                db.execute(f"DELETE FROM {table}")
+        for index, entry in enumerate(data.get("datasets", [])):
+            _guard("dataset", index, lambda: _import_dataset(db, entry))
+            summary.datasets += 1
+        for index, entry in enumerate(data.get("versions", [])):
+            summary.versions += _guard("version", index, lambda: _import_version(db, entry))
+        for index, entry in enumerate(data.get("runs", [])):
+            _guard("run", index, lambda: runs.save_run(_run_record(entry)))
+            summary.runs += 1
+        for index, entry in enumerate(data.get("steps", [])):
+            _guard("step", index, lambda: runs.save_step(_step_record(entry)))
+            summary.steps += 1
+        for index, entry in enumerate(data.get("lineage", [])):
+            summary.lineage += _guard("lineage row", index, lambda: _import_lineage(db, entry))
+    return summary
+
+
+def _guard(kind: str, index: int, action: Any) -> Any:
+    try:
+        return action()
+    except (KeyError, TypeError, ValueError) as exc:
+        raise CatalogError(f"invalid {kind} #{index} in catalog import: {exc!r}", details={"index": index}) from exc
+    except PipewrightError as exc:
+        raise CatalogError(f"cannot import {kind} #{index}: {exc.message}", details={"index": index}) from exc
