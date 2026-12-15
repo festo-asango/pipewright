@@ -73,3 +73,67 @@ def element_at(container: Any, position: Any) -> Any:
     items = _as_list(container, "element_at")
     index = _position(position, len(items), "element_at")
     return None if index is None else items[index]
+
+
+@scalar("array_contains", "values:list", "item:any", returns=DataType.BOOL, category="collection", propagate_nulls=False)
+def array_contains(values: Any, item: Any) -> bool | None:
+    """True if the list contains ``item``; null if not found but the list contains nulls."""
+    if values is None:
+        return None
+    return in_list(item, _as_list(values, "array_contains"))
+
+
+@scalar(
+    "array_join",
+    "values:list",
+    "separator:text?",
+    "null_text:text?",
+    returns=DataType.STRING,
+    category="collection",
+    propagate_nulls=False,
+)
+def array_join(values: Any, separator: Any = ",", null_text: Any = None) -> str | None:
+    """Join list elements as text; nulls are skipped unless ``null_text`` is given."""
+    if values is None:
+        return None
+    sep = "," if separator is None else to_text(separator)
+    parts = []
+    for item in _as_list(values, "array_join"):
+        if item is None:
+            if null_text is not None:
+                parts.append(to_text(null_text))
+        else:
+            parts.append(to_text(item))
+    return sep.join(parts)
+
+
+@scalar("array_slice", "values:list", "start:int", "length:int?", returns=_LIST, category="collection")
+def array_slice(values: Any, start: Any, length: Any = None) -> list[Any]:
+    """Sub-list from a 1-based ``start`` (negative counts from the end), optionally ``length`` long."""
+    items = _as_list(values, "array_slice")
+    if isinstance(start, bool) or not isinstance(start, int) or start == 0:
+        raise ExpressionError(f"array_slice() start must be a non-zero integer, got {start!r}")
+    begin = start - 1 if start > 0 else max(len(items) + start, 0)
+    if length is None:
+        return items[begin:]
+    if isinstance(length, bool) or not isinstance(length, int) or length < 0:
+        raise ExpressionError(f"array_slice() length must be a non-negative integer, got {length!r}")
+    return items[begin:begin + length]
+
+
+@scalar("array_distinct", "values:list", returns=_LIST, category="collection")
+def array_distinct(values: Any) -> list[Any]:
+    """Elements with duplicates removed, keeping the first occurrence."""
+    result: list[Any] = []
+    seen: set[Any] = set()
+    for item in _as_list(values, "array_distinct"):
+        try:
+            key = (type(item), item)
+            if key in seen:
+                continue
+            seen.add(key)
+        except TypeError:
+            if any(type(existing) is type(item) and eq(existing, item) for existing in result):
+                continue
+        result.append(item)
+    return result
