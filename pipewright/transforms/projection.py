@@ -70,3 +70,116 @@ class Select(TableTransform):
 
     def output_schema(self, input_schema: Schema) -> Schema:
         return self._plan(input_schema)[0]
+
+
+@TRANSFORMS.register("drop", aliases=("drop_columns",))
+class Drop(TableTransform):
+    """Remove the selected columns.
+
+    Options:
+        columns: selection spec of the columns to remove.
+        ignore_missing: do not fail when an explicitly named column is absent.
+    """
+
+    name = "drop"
+
+    def __init__(self, columns: SelectorSpec, ignore_missing: bool = False) -> None:
+        self.columns = columns
+        self._selector = ColumnSelector.parse(columns)
+        self.ignore_missing = bool(ignore_missing)
+
+    def _remaining(self, schema: Schema) -> list[str]:
+        dropped = set(self._selector.resolve(schema, ignore_missing=self.ignore_missing))
+        return [n for n in schema.names if n not in dropped]
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        keep = self._remaining(table.schema)
+        if len(keep) == table.num_columns:
+            return table
+        return _project(table, table.schema.select(keep), keep)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        return input_schema.select(self._remaining(input_schema))
+
+
+@TRANSFORMS.register("rename")
+class Rename(TableTransform):
+    """Rename columns by mapping, regex substitution, affixes or case style.
+
+    The steps apply in this order: ``mapping``, ``pattern``/``replacement``
+    (regex substitution), ``case``, then ``prefix`` and ``suffix``.  All steps
+    except ``mapping`` only touch the columns chosen by ``columns`` (default:
+    every column).
+
+    Options:
+        mapping: ``{"old": "new"}`` renames.
+        prefix / suffix: text added around the selected names.
+        case: one of ``snake``, ``camel``, ``pascal``, ``kebab``, ``title``,
+            ``constant``, ``dot``, ``lower``, ``upper``.
+        pattern / replacement: regex substitution applied to names.
+        columns: selection spec restricting the non-mapping steps.
+        strict: fail when a ``mapping`` key does not exist (default true).
+    """
+
+    name = "rename"
+
+    def __init__(
+        self,
+        mapping: Mapping[str, str] | None = None,
+        prefix: str = "",
+        suffix: str = "",
+        case: str | None = None,
+        pattern: str | None = None,
+        replacement: str = "",
+        columns: SelectorSpec = None,
+        strict: bool = True,
+    ) -> None:
+        self.mapping = dict(mapping or {})
+        for old, new in self.mapping.items():
+            if not isinstance(new, str) or not new:
+                raise TransformError(f"rename target for {old!r} must be a non-empty string", details={"column": old})
+        self.prefix = prefix
+        self.suffix = suffix
+        self.case = check_choice(case, CASE_STYLES, "case") if case is not None else None
+        self.pattern = pattern
+        try:
+            self._regex = re.compile(pattern) if pattern else None
+        except re.error as exc:
+            raise TransformError(f"invalid rename pattern {pattern!r}: {exc}", details={"pattern": pattern}) from None
+        self.replacement = replacement
+        self.columns = columns
+        self._selector = ColumnSelector.parse(columns) if columns is not None else ColumnSelector.all()
+        self.strict = bool(strict)
+        if not (self.mapping or prefix or suffix or self.case or self._regex):
+            raise TransformError("rename needs a mapping, prefix, suffix, case or pattern")
+
+    def plan(self, schema: Schema) -> dict[str, str]:
+        """Return the full ``old -> new`` mapping for ``schema``."""
+        if self.strict:
+            for old in self.mapping:
+                if old not in schema:
+                    raise ColumnNotFoundError(old, schema.names)
+        targets = set(self._selector.resolve(schema, ignore_missing=True))
+        result: dict[str, str] = {}
+        for name in schema.names:
+            new = self.mapping.get(name, name)
+            if name in targets:
+                if self._regex is not None:
+                    new = self._regex.sub(self.replacement, new)
+                if self.case:
+                    new = convert_case(new, self.case)
+                new = f"{self.prefix}{new}{self.suffix}"
+            if not new:
+                raise TransformError(f"renaming {name!r} produced an empty name", details={"column": name})
+            result[name] = new
+        check_unique(result.values(), "rename")
+        return result
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        mapping = self.plan(table.schema)
+        if all(old == new for old, new in mapping.items()):
+            return table
+        return table.rename(mapping)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        return input_schema.rename(self.plan(input_schema))
