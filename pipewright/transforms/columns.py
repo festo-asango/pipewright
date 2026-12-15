@@ -227,3 +227,39 @@ def _strings(value: Any) -> list[str]:
     if isinstance(value, str):
         return [value]
     return [str(v) for v in value]
+
+
+def select_columns(
+    schema: Schema,
+    spec: SelectorSpec,
+    *,
+    default_all: bool = False,
+    ignore_missing: bool = False,
+    allow_empty: bool = True,
+) -> list[str]:
+    """Resolve ``spec`` against ``schema``.
+
+    ``None`` (or an empty spec) selects nothing, or every column when
+    ``default_all`` is true.
+    """
+    selector = ColumnSelector.parse(spec)
+    if selector.is_empty:
+        if default_all:
+            return list(schema.names)
+        if not allow_empty:
+            raise TransformError("no columns were selected", details={"available": schema.names})
+        return []
+    return selector.resolve(schema, ignore_missing=ignore_missing, allow_empty=allow_empty)
+
+
+def require_dtype(schema: Schema, name: str, allowed: Iterable[DataType], purpose: str) -> DataType:
+    """Check that column ``name`` has a type in ``allowed`` (``ANY`` always passes)."""
+    dtype = schema.field(name).dtype
+    allowed = frozenset(allowed)
+    if dtype is not DataType.ANY and dtype is not DataType.NULL and dtype not in allowed:
+        names = ", ".join(sorted(t.value for t in allowed))
+        raise TransformError(
+            f"{purpose} needs column {name!r} to be {names}, but it is {dtype.value}",
+            details={"column": name, "dtype": dtype.value},
+        )
+    return dtype
