@@ -80,3 +80,82 @@ class Table:
         return cls(schema or Schema(), [], validate=False)
 
     # -- basic properties ---------------------------------------------------
+
+    @property
+    def schema(self) -> Schema:
+        return self._schema
+
+    @property
+    def columns(self) -> list[str]:
+        return self._schema.names
+
+    @property
+    def num_rows(self) -> int:
+        return len(self._rows)
+
+    @property
+    def num_columns(self) -> int:
+        return len(self._schema)
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        return (self.num_rows, self.num_columns)
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def __iter__(self) -> Iterator[Row]:
+        return iter(self._rows)
+
+    def __bool__(self) -> bool:
+        return bool(self._rows)
+
+    def __getitem__(self, key: int | slice | str) -> Any:
+        if isinstance(key, str):
+            return self.column(key)
+        if isinstance(key, slice):
+            return Table(self._schema, self._rows[key], validate=False)
+        return self._rows[key]
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Table):
+            return NotImplemented
+        return self._schema == other._schema and self._rows == other._rows
+
+    def __repr__(self) -> str:
+        return f"<Table {self.num_rows} rows x {self.num_columns} columns: {', '.join(self.columns)}>"
+
+    @property
+    def rows(self) -> list[Row]:
+        """The underlying row list (do not mutate)."""
+        return self._rows
+
+    def row(self, index: int) -> Row:
+        return self._rows[index]
+
+    def column(self, name: str) -> list[Any]:
+        if name not in self._schema:
+            raise ColumnNotFoundError(name, self.columns)
+        return [row[name] for row in self._rows]
+
+    def to_dicts(self) -> list[Row]:
+        """Deep-enough copy of the rows that callers may mutate freely."""
+        return [dict(row) for row in self._rows]
+
+    def to_records(self) -> list[tuple[Any, ...]]:
+        names = self.columns
+        return [tuple(row[n] for n in names) for row in self._rows]
+
+    def to_columns(self) -> dict[str, list[Any]]:
+        return {name: self.column(name) for name in self.columns}
+
+    # -- slicing ------------------------------------------------------------
+
+    def head(self, n: int = 5) -> "Table":
+        return Table(self._schema, self._rows[: max(n, 0)], validate=False)
+
+    def tail(self, n: int = 5) -> "Table":
+        return Table(self._schema, self._rows[-n:] if n > 0 else [], validate=False)
+
+    def slice(self, start: int, stop: int | None = None) -> "Table":
+        return Table(self._schema, self._rows[start:stop], validate=False)
