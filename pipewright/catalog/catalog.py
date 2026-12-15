@@ -85,3 +85,63 @@ class Catalog:
             "lineage": neighbours,
             "recent_runs": self.lineage.runs_of_dataset(name)[:10],
         }
+
+    def stats(self) -> dict[str, Any]:
+        """Row counts per table, schema version and per-status run counts."""
+        return {
+            "path": self.path,
+            "schema_version": self.schema_version,
+            "tables": self.db.table_counts(),
+            "runs_by_status": self.runs.status_counts(),
+            "tags": self.datasets.tag_counts(),
+        }
+
+    # -- maintenance -------------------------------------------------------------------
+
+    def cleanup(
+        self,
+        *,
+        older_than: _dt.timedelta = _dt.timedelta(days=90),
+        keep_last: int = 10,
+        abandon_after: _dt.timedelta | None = _dt.timedelta(days=1),
+        vacuum: bool = False,
+    ) -> dict[str, int]:
+        """Apply the retention policy.
+
+        Runs stuck in ``running`` longer than ``abandon_after`` are failed,
+        then finished runs older than ``older_than`` are deleted, keeping the
+        newest ``keep_last`` runs of every pipeline.
+        """
+        abandoned = self.runs.mark_abandoned(older_than=abandon_after) if abandon_after is not None else 0
+        deleted = self.runs.purge(older_than=older_than, keep_last=keep_last)
+        if vacuum:
+            self.db.vacuum()
+        return {"abandoned": abandoned, "deleted_runs": deleted}
+
+    # -- transfer ------------------------------------------------------------------------
+
+    def export_dict(self, **options: Any) -> dict[str, Any]:
+        return export_catalog(self.db, **options)
+
+    def export_json(self, path: str | os.PathLike[str], **options: Any) -> Path:
+        return write_export(self.db, path, **options)
+
+    def import_dict(self, data: Mapping[str, Any], *, mode: str = "merge") -> ImportSummary:
+        return import_catalog(self.db, data, mode=mode)
+
+    def import_json(self, path: str | os.PathLike[str], *, mode: str = "merge") -> ImportSummary:
+        return read_import(self.db, path, mode=mode)
+
+    # -- lifecycle -------------------------------------------------------------------------
+
+    def close(self) -> None:
+        self.db.close()
+
+    def __enter__(self) -> "Catalog":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def __repr__(self) -> str:
+        return f"Catalog({self.path!r})"
