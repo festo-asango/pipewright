@@ -153,3 +153,31 @@ class ProgressPrinter:
         for sub in self._subs:
             sub.cancel()
         self._subs.clear()
+
+
+class EventLog:
+    """Appends every matching event to a JSON Lines file."""
+
+    def __init__(self, bus: EventBus, path: str | Path, pattern: str = "*") -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._sub = bus.subscribe(pattern, self._handle)
+
+    def _handle(self, event: Event) -> None:
+        record = {"kind": event.kind, "timestamp": event.timestamp, **to_jsonable(event.payload)}
+        line = json.dumps(record, sort_keys=True)
+        with self._lock, self.path.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+
+    def close(self) -> None:
+        self._sub.cancel()
+
+    @staticmethod
+    def read(path: str | Path) -> list[dict[str, Any]]:
+        """Load a log written by :class:`EventLog`."""
+        target = Path(path)
+        if not target.exists():
+            return []
+        with target.open(encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle if line.strip()]
