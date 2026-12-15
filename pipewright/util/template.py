@@ -342,3 +342,46 @@ class Template:
                         return _MISSING
                 return value
         return _MISSING
+
+    def _evaluate(self, expr: _Expr, stack: list[Any], loops: list[dict[str, Any]], *, allow_missing: bool = False) -> Any:
+        value = self._lookup(expr.path, stack, loops)
+        if value is _MISSING:
+            if self.strict and not allow_missing and not expr.has_default:
+                raise self._error(f"undefined variable {expr.path!r}", expr.line, expr.column)
+            value = None
+        for flt in expr.filters:
+            args = [arg if kind == "lit" else self._lookup(arg, stack, loops) for kind, arg in flt.args]
+            args = [None if arg is _MISSING else arg for arg in args]
+            if value is None and flt.name != "default":
+                continue
+            try:
+                value = flt.fn(value, *args)
+            except Exception as exc:  # noqa: BLE001 - user filters may raise anything
+                raise self._error(f"filter {flt.name!r} failed on {_preview(value)}: {exc}", expr.line, expr.column) from exc
+        return value
+
+
+def _split_pipes(text: str) -> list[str]:
+    parts, current, quote = [], [], ""
+    escaped = False
+    for ch in text:
+        if escaped:
+            current.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and quote:
+            escaped = True
+            current.append(ch)
+            continue
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "|":
+            parts.append("".join(current))
+            current = []
+            continue
+        current.append(ch)
+    parts.append("".join(current))
+    return parts
