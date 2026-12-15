@@ -165,3 +165,97 @@ def parse_format(spec: str) -> Formatter:
     if kind == "json":
         return lambda v: json.dumps(v, default=str, ensure_ascii=False, sort_keys=True)
     raise ConfigError(f"unknown format kind {kind!r}", details={"spec": spec})
+
+
+def infer_formatter(dtype: DataType, values: Iterable[Any] | None = None) -> Formatter:
+    """Default formatter for a column type.
+
+    For float columns with sample ``values``, a common number of decimals
+    (at most :data:`MAX_INFERRED_DECIMALS`) is chosen so that values line
+    up on the decimal point.
+    """
+    if dtype is DataType.FLOAT and values is not None:
+        decimals = common_decimals(values)
+        return _numeric(lambda v: numfmt.format_number(v, decimals))
+    if dtype is DataType.DURATION:
+        return lambda v: timefmt.format_duration(v)
+    if dtype is DataType.DATETIME:
+        return lambda v: timefmt.format_datetime(v)
+    return format_value
+
+
+def common_decimals(values: Iterable[Any], limit: int = MAX_INFERRED_DECIMALS) -> int:
+    """Smallest number of decimals (capped at ``limit``) that shows every float exactly."""
+    best = 0
+    for value in values:
+        if not isinstance(value, float) or not math.isfinite(value):
+            continue
+        text = repr(value)
+        if "e" in text or "E" in text:
+            return limit
+        fraction = text.partition(".")[2].rstrip("0")
+        best = max(best, len(fraction))
+        if best >= limit:
+            return limit
+    return best
+
+
+@dataclasses.dataclass(frozen=True)
+class ColumnFormat:
+    """Display settings for one column.
+
+    ``formatter`` converts non-null values to text (``None`` means "infer
+    from the column type"), ``align`` overrides the type-based alignment,
+    ``null`` is shown for missing values, ``header`` replaces the column
+    name in table headers and ``max_width`` caps the column in text output.
+    """
+
+    formatter: Formatter | None = None
+    align: Alignment | None = None
+    null: str = ""
+    header: str | None = None
+    max_width: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.align is not None and not isinstance(self.align, Alignment):
+            object.__setattr__(self, "align", Alignment.parse(self.align))
+        if self.max_width is not None and self.max_width < 1:
+            raise ConfigError("max_width must be at least 1", details={"max_width": self.max_width})
+
+    def format(self, value: Any) -> str:
+        """Render one value, using ``null`` for missing values."""
+        if is_null(value):
+            return self.null
+        return (self.formatter or format_value)(value)
+
+    def merged(self, other: "ColumnFormat") -> "ColumnFormat":
+        """Settings of ``other`` win where they are set."""
+        return ColumnFormat(
+            formatter=other.formatter or self.formatter,
+            align=other.align or self.align,
+            null=other.null or self.null,
+            header=other.header if other.header is not None else self.header,
+            max_width=other.max_width if other.max_width is not None else self.max_width,
+        )
+
+    @classmethod
+    def coerce(cls, spec: Any) -> "ColumnFormat":
+        """Build a format from a spec string, callable, mapping or existing format."""
+        if spec is None:
+            return cls()
+        if isinstance(spec, ColumnFormat):
+            return spec
+        if isinstance(spec, str):
+            return cls(formatter=parse_format(spec))
+        if callable(spec):
+            return cls(formatter=spec)
+        if isinstance(spec, Mapping):
+            options = dict(spec)
+            fmt = options.pop("format", None)
+            known = {"align", "null", "header", "max_width"}
+            unknown = sorted(set(options) - known)
+            if unknown:
+                raise ConfigError(f"unknown column format option(s): {', '.join(unknown)}", details={"allowed": sorted(known | {"format"})})
+            formatter = parse_format(fmt) if isinstance(fmt, str) else fmt
+            return cls(formatter=formatter, **options)
+        raise ConfigError(f"cannot use {type(spec).__name__} as a column format")
