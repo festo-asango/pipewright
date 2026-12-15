@@ -172,3 +172,64 @@ def parse_inline(text: str) -> list[Span]:
     if not any(ch in text for ch in _SPECIAL):
         return [Span("text", text)] if text else []
     return _Parser(text).parse()
+
+
+def plain_text(text: str) -> str:
+    """Text with markup removed (links keep their label only)."""
+    return "".join(span.plain() for span in parse_inline(text))
+
+
+def escape_inline(text: str) -> str:
+    """Backslash-escape markup characters so ``text`` renders literally."""
+    return "".join("\\" + ch if ch in _SPECIAL + "]" else ch for ch in str(text))
+
+
+def code(text: str) -> str:
+    """Wrap ``text`` in a code span, choosing a backtick fence it does not contain."""
+    text = str(text)
+    longest = run = 0
+    for ch in text:
+        run = run + 1 if ch == "`" else 0
+        longest = max(longest, run)
+    fence = "`" * (longest + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def safe_href(href: str) -> str | None:
+    """``href`` if its scheme is safe to link to (http, https, mailto or relative), else ``None``."""
+    try:
+        scheme = urlsplit(href.strip()).scheme.lower()
+    except ValueError:
+        return None
+    return href.strip() if scheme in SAFE_SCHEMES else None
+
+
+def render_spans(
+    spans: list[Span] | tuple[Span, ...],
+    *,
+    text: Callable[[str], str],
+    code: Callable[[str], str],
+    em: Callable[[str], str],
+    strong: Callable[[str], str],
+    link: Callable[[str, str], str],
+) -> str:
+    """Render spans bottom-up with one callback per span kind.
+
+    ``em``, ``strong`` and ``link`` receive the already-rendered content of
+    their children (and ``link`` the target URL).
+    """
+
+    def visit(span: Span) -> str:
+        if span.kind == "text":
+            return text(span.text)
+        if span.kind == "code":
+            return code(span.text)
+        inner = "".join(visit(child) for child in span.children)
+        if span.kind == "em":
+            return em(inner)
+        if span.kind == "strong":
+            return strong(inner)
+        return link(inner, span.href or "")
+
+    return "".join(visit(span) for span in spans)
