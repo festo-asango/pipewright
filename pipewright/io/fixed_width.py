@@ -73,3 +73,70 @@ def _spec_from_item(item: Any, position: int) -> ColumnSpec:
     if isinstance(item, (list, tuple)) and len(item) == 3:
         return ColumnSpec(str(item[0]), int(item[1]), int(item[2]))
     raise ConfigError(f"invalid column spec {item!r}")
+
+
+def parse_specs(
+    columns: Sequence[Any] | None = None,
+    widths: Sequence[int] | None = None,
+    names: Sequence[str] | None = None,
+) -> list[ColumnSpec] | None:
+    """Build column specs from ``columns`` or from consecutive ``widths``.
+
+    Returns ``None`` when neither is given (specs will be inferred).  Raises
+    :class:`ConfigError` for overlapping columns or duplicate names.
+    """
+    if columns is not None and widths is not None:
+        raise ConfigError("give either 'columns' or 'widths', not both")
+    if widths is not None:
+        if names is not None and len(names) != len(widths):
+            raise ConfigError(f"{len(names)} names given for {len(widths)} widths")
+        specs, start = [], 0
+        for index, width in enumerate(widths):
+            name = names[index] if names is not None else f"column_{index + 1}"
+            specs.append(ColumnSpec(name, start, int(width)))
+            start += int(width)
+    elif columns is not None:
+        specs = [_spec_from_item(item, index) for index, item in enumerate(columns)]
+    else:
+        return None
+    seen: set[str] = set()
+    for spec in specs:
+        if spec.name in seen:
+            raise ConfigError(f"duplicate fixed-width column {spec.name!r}")
+        seen.add(spec.name)
+    ordered = sorted(specs, key=lambda s: s.start)
+    for left, right in zip(ordered, ordered[1:]):
+        if right.start < left.end:
+            raise ConfigError(f"fixed-width columns {left.name!r} and {right.name!r} overlap")
+    return specs
+
+
+def infer_specs(lines: Sequence[str], names: Sequence[str] | None = None) -> list[ColumnSpec]:
+    """Infer column boundaries from character positions blank on every line.
+
+    A run of non-blank positions forms a column; each column extends to the
+    start of the next so that values may grow into the separating spaces.
+    """
+    sample = [line.rstrip("\r\n") for line in lines if line.strip()]
+    if not sample:
+        return []
+    width = max(len(line) for line in sample)
+    occupied = [False] * width
+    for line in sample:
+        for index, char in enumerate(line):
+            if not char.isspace():
+                occupied[index] = True
+    ranges: list[tuple[int, int]] = []
+    start: int | None = None
+    for index, used in enumerate(occupied + [False]):
+        if used and start is None:
+            start = index
+        elif not used and start is not None:
+            ranges.append((start, index))
+            start = None
+    specs = []
+    for position, (begin, _end) in enumerate(ranges):
+        stop = ranges[position + 1][0] if position + 1 < len(ranges) else width
+        name = names[position] if names is not None and position < len(names) else f"column_{position + 1}"
+        specs.append(ColumnSpec(name, begin, stop - begin))
+    return specs
