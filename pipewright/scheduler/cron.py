@@ -175,3 +175,101 @@ class CronExpression:
             self.in_gap,
             self.in_overlap,
         )
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"expression": str(self), "timezone": zone_name(self.timezone)}
+        if self.in_gap != ("skip" if self._periodic else "shift"):
+            data["in_gap"] = self.in_gap
+        if self.in_overlap != ("both" if self._periodic else "first"):
+            data["in_overlap"] = self.in_overlap
+        return data
+
+    @property
+    def _periodic(self) -> bool:
+        return self._is_periodic(self.minutes) or self._is_periodic(self.hours)
+
+    @classmethod
+    def validate(cls, expression: str) -> str | None:
+        """Return an error message for an invalid expression, else ``None``."""
+        try:
+            cls(expression)
+        except SchedulerError as exc:
+            return exc.message
+        return None
+
+    # -- matching -----------------------------------------------------------------
+
+    def _month_days(self, year: int, month: int) -> tuple[int, ...]:
+        key = (year, month)
+        cached = self._day_cache.get(key)
+        if cached is not None:
+            return cached
+        dom = cf.day_of_month_days(self.days, year, month)
+        dow = cf.day_of_week_days(self.weekdays, year, month)
+        selected = dom | dow if self._days_or else dom & dow
+        result = tuple(sorted(selected))
+        if len(self._day_cache) > 2048:
+            self._day_cache.clear()
+        self._day_cache[key] = result
+        return result
+
+    def matches_wall(self, wall: _dt.datetime) -> bool:
+        """True if the naive wall-clock time matches every field."""
+        return (
+            wall.second in self.seconds
+            and wall.minute in self.minutes
+            and wall.hour in self.hours
+            and wall.month in self.months
+            and wall.day in self._month_days(wall.year, wall.month)
+        )
+
+    def matches(self, moment: _dt.datetime) -> bool:
+        """True if ``moment`` (aware, or naive local time) is a fire time."""
+        if moment.tzinfo is None:
+            wall = moment
+        else:
+            wall, _ = local_wall(moment, self.timezone)
+        return wall.microsecond == 0 and self.matches_wall(wall)
+
+    # -- wall clock search ----------------------------------------------------------
+
+    def _next_wall(self, start: _dt.datetime) -> _dt.datetime | None:
+        """Smallest matching naive wall time ``>= start``."""
+        year, month, day = start.year, start.month, start.day
+        hour, minute, second = start.hour, start.minute, start.second
+        limit = year + _SEARCH_YEARS
+        while year <= limit:
+            if month > 12:
+                year, month, day, hour, minute, second = year + 1, 1, 1, 0, 0, 0
+                continue
+            found_month = self.months.next_value(month)
+            if found_month is None:
+                year, month, day, hour, minute, second = year + 1, 1, 1, 0, 0, 0
+                continue
+            if found_month != month:
+                month, day, hour, minute, second = found_month, 1, 0, 0, 0
+            days = self._month_days(year, month)
+            index = bisect.bisect_left(days, day)
+            if index == len(days):
+                month, day, hour, minute, second = month + 1, 1, 0, 0, 0
+                continue
+            if days[index] != day:
+                day, hour, minute, second = days[index], 0, 0, 0
+            found_hour = self.hours.next_value(hour)
+            if found_hour is None:
+                day, hour, minute, second = day + 1, 0, 0, 0
+                continue
+            if found_hour != hour:
+                hour, minute, second = found_hour, 0, 0
+            found_minute = self.minutes.next_value(minute)
+            if found_minute is None:
+                hour, minute, second = hour + 1, 0, 0
+                continue
+            if found_minute != minute:
+                minute, second = found_minute, 0
+            found_second = self.seconds.next_value(second)
+            if found_second is None:
+                minute, second = minute + 1, 0
+                continue
+            return _dt.datetime(year, month, day, hour, minute, found_second)
+        return None
