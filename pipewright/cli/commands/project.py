@@ -102,3 +102,55 @@ def project_files(name: str) -> dict[str, str]:
         "data/sample.csv": SAMPLE_CSV,
         ".gitignore": GITIGNORE,
     }
+
+
+def scaffold(directory: Path, *, name: str | None = None, force: bool = False, sample_data: bool = True) -> list[tuple[str, str]]:
+    """Write the scaffold into ``directory`` and return ``(path, action)`` pairs.
+
+    ``action`` is ``created``, ``overwritten`` or ``exists`` (kept).
+    """
+    if directory.exists() and not directory.is_dir():
+        raise ConfigError(f"{directory} exists and is not a directory", details={"path": str(directory)})
+    project = _NAME_RE.sub("-", name or directory.resolve().name).strip("-") or "pipewright-project"
+    results = []
+    for relative, content in project_files(project).items():
+        if not sample_data and relative.startswith(("data/", "pipelines/")):
+            continue
+        target = directory / relative
+        if target.exists() and not force:
+            results.append((relative, "exists"))
+            continue
+        action = "overwritten" if target.exists() else "created"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        results.append((relative, action))
+    return results
+
+
+@command("init", help="create a new project with an example pipeline", order=10)
+def init_command(parser: argparse.ArgumentParser) -> Any:
+    parser.add_argument("directory", nargs="?", default=".", help="project directory (default: current directory)")
+    parser.add_argument("--name", help="project name (default: the directory name)")
+    parser.add_argument("--force", action="store_true", help="overwrite existing files")
+    parser.add_argument("--bare", action="store_true", help="only write pipewright.toml and .gitignore")
+    return run_init
+
+
+def run_init(args: argparse.Namespace, app: "CliApp") -> int:
+    directory = Path(args.directory).expanduser()
+    if not directory.is_absolute():
+        directory = app.cwd / directory
+    results = scaffold(directory, name=args.name, force=args.force, sample_data=not args.bare)
+    out = app.output
+    if out.json_mode:
+        out.json({"directory": str(directory), "files": [{"path": p, "action": a} for p, a in results]})
+        return ExitCode.OK
+    for path, action in results:
+        out.print(f"  {out.status(action):<12} {path}")
+    if any(action == "exists" for _, action in results):
+        out.note("some files already existed and were kept; use --force to overwrite them")
+    if not args.bare:
+        location = "" if directory.resolve() == app.cwd.resolve() else f"cd {args.directory} && "
+        out.print()
+        out.print(f"next: {location}pipewright run example")
+    return ExitCode.OK
