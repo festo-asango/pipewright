@@ -693,3 +693,67 @@ def common_supertype(a: DataType, b: DataType) -> DataType:
     if {a, b} == {DataType.DATE, DataType.DATETIME}:
         return DataType.DATETIME
     return DataType.STRING if DataType.LIST not in (a, b) and DataType.MAP not in (a, b) else DataType.ANY
+
+
+def can_cast(source: DataType, target: DataType) -> bool:
+    """Whether :func:`coerce` can in principle convert ``source`` to ``target``."""
+    if source is target or target in (DataType.ANY, DataType.STRING) or source is DataType.NULL:
+        return True
+    if source is DataType.STRING:
+        return target is not DataType.NULL
+    if source in _NUMERIC_RANK and target in _NUMERIC_RANK:
+        return True
+    if source is DataType.DURATION and target in (DataType.INT, DataType.FLOAT):
+        return True
+    if source.is_numeric and target is DataType.DURATION:
+        return True
+    if source in (DataType.DATE, DataType.DATETIME) and target in (DataType.DATE, DataType.DATETIME):
+        return True
+    if source is DataType.DATETIME and target is DataType.TIME:
+        return True
+    if source.is_numeric and target in (DataType.DATE, DataType.DATETIME):
+        return True
+    return False
+
+
+def compare_values(a: Any, b: Any) -> int:
+    """Total ordering used for sorting heterogeneous columns.
+
+    Nulls sort first; values of incomparable types are ordered by type name so
+    that sorting never raises.
+    """
+    a_null, b_null = is_null(a), is_null(b)
+    if a_null or b_null:
+        return (not a_null) - (not b_null)
+    try:
+        if a < b:
+            return -1
+        if a > b:
+            return 1
+        return 0
+    except TypeError:
+        ta, tb = type_of(a).value, type_of(b).value
+        if ta != tb:
+            return -1 if ta < tb else 1
+        sa, sb = str(a), str(b)
+        return (sa > sb) - (sa < sb)
+
+
+class SortKey:
+    """Wrapper giving any value the ordering of :func:`compare_values`."""
+
+    __slots__ = ("value", "descending")
+
+    def __init__(self, value: Any, descending: bool = False) -> None:
+        self.value = value
+        self.descending = descending
+
+    def __lt__(self, other: "SortKey") -> bool:
+        result = compare_values(self.value, other.value)
+        return result > 0 if self.descending else result < 0
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, SortKey) and compare_values(self.value, other.value) == 0
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"SortKey({self.value!r}, descending={self.descending})"
