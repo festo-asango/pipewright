@@ -83,3 +83,75 @@ def infer_text_column(values: Sequence[Any], *, preserve_leading_zeros: bool = T
             if isinstance(value, str) and _LEADING_ZERO_RE.match(value.strip()):
                 return DataType.STRING
     return dtype
+
+
+def infer_text_schema(
+    rows: Sequence[Mapping[str, Any]],
+    columns: Sequence[str],
+    *,
+    sample: int | None = None,
+    overrides: Mapping[str, DataType | str] | None = None,
+    preserve_leading_zeros: bool = True,
+) -> Schema:
+    """Infer a schema for string rows with known column order.
+
+    ``overrides`` pins the type of selected columns; columns that are null in
+    every sampled row become strings.
+    """
+    overrides = dict(overrides or {})
+    unknown = [name for name in overrides if name not in columns]
+    if unknown:
+        raise ConfigError(f"type overrides name unknown columns: {', '.join(unknown)}", details={"columns": unknown})
+    sampled = rows if sample is None else rows[:sample]
+    fields = []
+    for name in columns:
+        if name in overrides:
+            fields.append(Field(name, DataType.parse(overrides[name])))
+            continue
+        values = [row.get(name) for row in sampled]
+        fields.append(Field(name, infer_text_column(values, preserve_leading_zeros=preserve_leading_zeros)))
+    return Schema(fields)
+
+
+def string_schema(columns: Sequence[str]) -> Schema:
+    """Schema typing every column as a string (inference disabled)."""
+    return Schema(Field(name, DataType.STRING) for name in columns)
+
+
+def coerce_rows(
+    rows: Iterable[Mapping[str, Any]],
+    schema: Schema,
+    *,
+    source: str = "",
+    first_row: int = 1,
+    on_error: str = "raise",
+    line_numbers: Sequence[int] | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Coerce rows to ``schema`` lazily.
+
+    ``on_error`` is ``"raise"`` (wrap the failure in :class:`ConnectorError`
+    naming the source, row and column) or ``"null"`` (replace unconvertible
+    values with ``None``).  ``line_numbers`` gives the physical line of each
+    row for error messages; otherwise rows are counted from ``first_row``.
+    """
+    if on_error not in ("raise", "null"):
+        raise ConfigError(f"invalid on_type_error {on_error!r}; expected 'raise' or 'null'")
+    fields = list(schema)
+    for index, row in enumerate(rows):
+        result: dict[str, Any] = {}
+        for field in fields:
+            value = row.get(field.name)
+            try:
+                result[field.name] = field.coerce(value)
+            except TypeCoercionError as exc:
+                if on_error == "null" and field.nullable:
+                    result[field.name] = None
+                    continue
+                unit = "line" if line_numbers is not None else "row"
+                line = line_numbers[index] if line_numbers is not None else first_row + index
+                where = f" in {source}" if source else ""
+                raise ConnectorError(
+                    f"{unit} {line}{where}, column {field.name!r}: {exc.message}",
+                    details={"source": source, unit: line, "column": field.name, "value": value},
+                ) from exc
+        yield result
