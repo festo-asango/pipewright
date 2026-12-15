@@ -138,3 +138,57 @@ def add_job(args: argparse.Namespace, app: "CliApp") -> int:
     data = {"job": job.to_dict(), "next_fire": next_fire}
     app.output.emit(data, f"scheduled {job.id}: {job.schedule.describe()}; next run {_when(next_fire)}")
     return ExitCode.OK
+
+
+def _when(moment: _dt.datetime | None) -> str:
+    if moment is None:
+        return "never"
+    return moment.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
+def list_jobs(args: argparse.Namespace, app: "CliApp") -> int:
+    scheduler = _scheduler(app)
+    rows = scheduler.status()
+    if args.tag:
+        tagged = {job.id for job in app.job_store().list(tag=args.tag)}
+        rows = [row for row in rows if row["id"] in tagged]
+    if app.output.json_mode:
+        app.output.json(rows)
+        return ExitCode.OK
+    out = app.output
+    table_rows = [
+        {
+            "id": row["id"],
+            "pipeline": row["name"],
+            "schedule": row["schedule"],
+            "state": out.status("enabled" if row["enabled"] and not row["paused"] else ("paused" if row["paused"] else "disabled")),
+            "next run": _when(_dt.datetime.fromisoformat(row["next_fire"])) if row["next_fire"] and row["enabled"] else "-",
+            "last": out.status(row["last_status"]) if row["last_status"] else "-",
+            "runs": row["runs"],
+            "failures": row["failures"],
+        }
+        for row in rows
+    ]
+    schema = Schema.of(id="string", pipeline="string", schedule="string", state="string", **{"next run": "string"}, last="string", runs="int", failures="int")
+    out.table(Table(schema, table_rows), "text", max_width=50)
+    return ExitCode.OK
+
+
+def remove_job(args: argparse.Namespace, app: "CliApp") -> int:
+    _scheduler(app).remove_job(args.job_id)
+    app.output.emit({"removed": args.job_id}, f"removed {args.job_id}")
+    return ExitCode.OK
+
+
+def _set_enabled(app: "CliApp", job_id: str, enabled: bool) -> int:
+    scheduler = _scheduler(app)
+    job = scheduler.update_job(job_id, enabled=enabled)
+    next_fire = scheduler.next_fire_time(job_id) if enabled else None
+    state = "enabled" if enabled else "disabled"
+    detail = f"; next run {_when(next_fire)}" if enabled else ""
+    app.output.emit({"job": job.id, "enabled": enabled, "next_fire": next_fire}, f"{state} {job.id}{detail}")
+    return ExitCode.OK
+
+
+def enable_job(args: argparse.Namespace, app: "CliApp") -> int:
+    return _set_enabled(app, args.job_id, True)
