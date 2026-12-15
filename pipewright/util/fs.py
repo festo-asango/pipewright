@@ -179,3 +179,38 @@ class FileLock:
 
     def __exit__(self, *exc: Any) -> None:
         self.release()
+
+
+def glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Translate a glob to a regex over ``/``-separated relative paths.
+
+    ``*`` and ``?`` never cross ``/``; ``**`` as a whole path segment matches
+    zero or more directories; ``[abc]`` and ``[!abc]`` are character classes.
+    """
+    out: list[str] = []
+    i, n = 0, len(pattern)
+    while i < n:
+        ch = pattern[i]
+        segment_start = i == 0 or pattern[i - 1] == "/"
+        if pattern.startswith("**/", i) and segment_start:
+            out.append("(?:.*/)?")
+            i += 3
+            continue
+        if pattern.startswith("**", i) and segment_start and i + 2 == n:
+            out.append(".*")
+            break
+        if ch == "*":
+            out.append("[^/]*")
+            while i < n and pattern[i] == "*":
+                i += 1
+            continue
+        if ch == "?":
+            out.append("[^/]")
+        elif ch == "[" and (end := pattern.find("]", i + 2)) != -1:
+            body = pattern[i + 1 : end]
+            out.append("[" + ("^" + body[1:] if body.startswith("!") else body).replace("\\", "\\\\") + "]")
+            i = end
+        else:
+            out.append(re.escape(ch))
+        i += 1
+    return re.compile("".join(out) + r"\Z")
