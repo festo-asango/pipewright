@@ -192,3 +192,72 @@ def _set_enabled(app: "CliApp", job_id: str, enabled: bool) -> int:
 
 def enable_job(args: argparse.Namespace, app: "CliApp") -> int:
     return _set_enabled(app, args.job_id, True)
+
+
+def disable_job(args: argparse.Namespace, app: "CliApp") -> int:
+    return _set_enabled(app, args.job_id, False)
+
+
+def next_runs(args: argparse.Namespace, app: "CliApp") -> int:
+    upcoming = _scheduler(app).upcoming(args.count)
+    data = [{"at": moment, "job": job.id, "pipeline": job.name} for moment, job in upcoming]
+    if app.output.json_mode:
+        app.output.json(data)
+        return ExitCode.OK
+    if not data:
+        app.output.print("no upcoming runs")
+        return ExitCode.OK
+    rows = [{"at": _when(entry["at"]), "job": entry["job"], "pipeline": entry["pipeline"]} for entry in data]
+    app.output.table(Table(Schema.of(at="string", job="string", pipeline="string"), rows), "text", footer=False)
+    return ExitCode.OK
+
+
+def _print_records(app: "CliApp", records: list[Any]) -> int:
+    if app.output.json_mode:
+        app.output.json([record.to_dict() for record in records])
+    elif not records:
+        app.output.print("nothing was due")
+    else:
+        for record in records:
+            error = f": {record.error}" if record.error else ""
+            app.output.print(f"{record.job_id}: {app.output.status(record.status.value)}{error}")
+    return ExitCode.FAILURE if any(record.status.is_failure for record in records) else ExitCode.OK
+
+
+def run_due(args: argparse.Namespace, app: "CliApp") -> int:
+    """Run due jobs synchronously; exit status 1 if any of them failed."""
+    scheduler = _scheduler(app, inline=True)
+    return _print_records(app, scheduler.tick())
+
+
+def run_daemon(args: argparse.Namespace, app: "CliApp") -> int:
+    from ...scheduler import ThreadPoolRunner
+
+    scheduler = _scheduler(app)
+    if args.once:
+        records = scheduler.tick()
+        if isinstance(scheduler.runner, ThreadPoolRunner):
+            scheduler.runner.wait_idle()
+        scheduler.stop()
+        return _print_records(app, records)
+    jobs = len(scheduler.jobs(enabled=True))
+    app.output.note(f"scheduler started with {jobs} enabled job(s), store {app.job_store_path} (pid {os.getpid()}); Ctrl-C stops it")
+    scheduler.events.subscribe("job.*", lambda event: _log_job_event(app, event))
+    try:
+        ticks = scheduler.run(max_ticks=args.max_ticks)
+    except KeyboardInterrupt:
+        app.output.note("stopping: waiting for running jobs to finish")
+        ticks = None
+    finally:
+        scheduler.stop(wait=True)
+    if ticks is not None:
+        app.output.note(f"scheduler stopped after {ticks} tick(s)")
+    return ExitCode.OK
+
+
+def _log_job_event(app: "CliApp", event: Any) -> None:
+    kind = event.kind.split(".", 1)[1]
+    if kind in ("started", "finished", "failed", "missed"):
+        payload = event.payload
+        extra = f": {payload['error']}" if payload.get("error") else (f" ({payload['reason']})" if payload.get("reason") else "")
+        app.output.print(f"{_dt.datetime.now().strftime('%H:%M:%S')} {payload.get('job_id')} {app.output.status(kind)}{extra}", err=True)
