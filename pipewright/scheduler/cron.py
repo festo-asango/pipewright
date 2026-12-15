@@ -105,3 +105,73 @@ class CronExpression:
             raise SchedulerError(f"unknown overlap policy {self.in_overlap!r}; expected 'first', 'last' or 'both'")
         self._day_cache: dict[tuple[int, int], tuple[int, ...]] = {}
         self._check_satisfiable()
+
+    def _expand_macro(self, text: str) -> str:
+        key = text.lower()
+        if key in MACROS:
+            self.macro = key
+            return MACROS[key]
+        if key == "@reboot":
+            raise SchedulerError("@reboot is not a time based schedule and is not supported", details={"expression": text})
+        hint = suggest(key, list(MACROS))
+        message = f"unknown cron macro {text!r}"
+        if hint:
+            message += f"; did you mean {hint!r}?"
+        raise SchedulerError(message, details={"expression": text, "macros": sorted(MACROS)})
+
+    @staticmethod
+    def _is_periodic(field: cf.CronField) -> bool:
+        return any(item.kind == "any" for item in field.items)
+
+    def _check_satisfiable(self) -> None:
+        """Reject expressions whose day/month combination can never occur."""
+        if self.days.specials or self.days.text.startswith(("*", "?")):
+            return
+        if self._days_or and not self.weekdays.text.startswith(("*", "?")):
+            return
+        for month in self.months.sorted_values:
+            limit = _FEBRUARY_MAX if month == 2 else cf.last_day_of_month(2001, month)
+            if any(day <= limit for day in self.days.values):
+                return
+        month_names = ", ".join(_MONTH_TITLES[m - 1] for m in self.months.sorted_values)
+        raise SchedulerError(
+            f"cron expression {self.source!r} can never fire: day(s) {self.days.text} do not occur in {month_names}",
+            details={"expression": self.source},
+        )
+
+    # -- identity ---------------------------------------------------------------
+
+    @property
+    def expression(self) -> str:
+        """Canonical text (macros expanded, five fields when seconds are unused)."""
+        fields = [self.minutes, self.hours, self.days, self.months, self.weekdays]
+        if self.has_seconds:
+            fields.insert(0, self.seconds)
+        return " ".join(f.text for f in fields)
+
+    def __repr__(self) -> str:
+        return f"CronExpression({self.expression!r}, timezone={zone_name(self.timezone)!r})"
+
+    def __str__(self) -> str:
+        return self.macro or self.expression
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, CronExpression):
+            return NotImplemented
+        return self._key() == other._key()
+
+    def __hash__(self) -> int:
+        return hash(self._key())
+
+    def _key(self) -> tuple[Any, ...]:
+        return (
+            self.seconds.values,
+            self.minutes.values,
+            self.hours.values,
+            self.days.text,
+            self.months.values,
+            self.weekdays.text,
+            zone_name(self.timezone),
+            self.in_gap,
+            self.in_overlap,
+        )
