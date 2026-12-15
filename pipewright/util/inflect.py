@@ -67,3 +67,72 @@ _SINGULAR_RULES: list[tuple[re.Pattern[str], str]] = [
 
 # "knives" -> "knife", "wives" -> "wife", "lives" -> "life" need an "e".
 _FE_STEMS = frozenset({"kni", "wi", "li"})
+
+
+def _match_case(template: str, word: str) -> str:
+    if template.isupper() and len(template) > 1:
+        return word.upper()
+    if template[:1].isupper():
+        return word[:1].upper() + word[1:]
+    return word
+
+
+def _split_compound(word: str) -> tuple[str, str]:
+    """Split ``"user_category"`` into ``("user_", "category")``; only the tail inflects."""
+    match = re.search(r"[A-Za-z]+$", word)
+    if match is None:
+        return word, ""
+    tail = match.group(0)
+    # Inflect only the last hump of camel-case identifiers: "UserCategory".
+    hump = re.search(r"[A-Z][a-z]+$", tail)
+    if hump is not None and hump.start() > 0:
+        tail = hump.group(0)
+    return word[: len(word) - len(tail)], tail
+
+
+def pluralize(word: str, count: int | float | None = None) -> str:
+    """Return the plural of ``word``; with ``count == 1`` the word is returned unchanged.
+
+    Only the trailing word of a compound identifier is inflected, so
+    ``"order_item"`` becomes ``"order_items"`` and ``"UserCategory"`` becomes
+    ``"UserCategories"``.
+    """
+    if count is not None and abs(count) == 1:
+        return word
+    head, tail = _split_compound(word)
+    if not tail:
+        return word
+    lower = tail.lower()
+    if lower in _UNCOUNTABLE or lower in _IRREGULAR_SINGULAR:
+        return word
+    if lower in _IRREGULAR:
+        return head + _match_case(tail, _IRREGULAR[lower])
+    for pattern, replacement in _PLURAL_RULES:
+        if pattern.search(tail):
+            result = pattern.sub(replacement, tail, count=1)
+            return head + (result.upper() if tail.isupper() and len(tail) > 1 else result)
+    return word  # pragma: no cover - the final rule always matches
+
+
+def singularize(word: str) -> str:
+    """Return the singular of ``word`` (the inverse of :func:`pluralize`)."""
+    head, tail = _split_compound(word)
+    if not tail:
+        return word
+    lower = tail.lower()
+    if lower in _UNCOUNTABLE or lower in _IRREGULAR:
+        return word
+    if lower in _IRREGULAR_SINGULAR:
+        return head + _match_case(tail, _IRREGULAR_SINGULAR[lower])
+    if lower.endswith("ss") or lower.endswith("us") or lower.endswith("is"):
+        return word
+    for pattern, replacement in _SINGULAR_RULES:
+        match = pattern.search(tail)
+        if match is None:
+            continue
+        result = pattern.sub(replacement, tail, count=1)
+        stem = match.group(2) if pattern.groups >= 2 else None
+        if stem and stem.lower() in _FE_STEMS:
+            result += "e"
+        return head + (result.upper() if tail.isupper() and len(tail) > 1 else result)
+    return word
