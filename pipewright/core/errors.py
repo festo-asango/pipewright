@@ -158,3 +158,76 @@ class ConnectorError(PipewrightError):
     """Reading from a source or writing to a sink failed."""
 
     code = "connector_error"
+
+
+class TransformError(PipewrightError):
+    """A transform could not be configured or applied."""
+
+    code = "transform_error"
+
+
+class ValidationFailed(PipewrightError):
+    """Data did not satisfy one or more validation rules."""
+
+    code = "validation_failed"
+
+    def __init__(self, message: str, failures: Iterable[Any] = (), **kwargs: Any) -> None:
+        super().__init__(message, **kwargs)
+        self.failures = list(failures)
+
+
+class PipelineError(PipewrightError):
+    """A pipeline definition is invalid or a run could not proceed."""
+
+    code = "pipeline_error"
+
+
+class CycleError(PipelineError):
+    """The step dependency graph contains a cycle."""
+
+    code = "cycle"
+
+    def __init__(self, cycle: Iterable[str]) -> None:
+        cycle = list(cycle)
+        super().__init__("dependency cycle: " + " -> ".join(cycle), details={"cycle": cycle})
+        self.cycle = cycle
+
+
+class StepFailed(PipelineError):
+    """A pipeline step raised an exception or returned an invalid result."""
+
+    code = "step_failed"
+
+    def __init__(self, step: str, cause: BaseException | None = None, attempts: int = 1) -> None:
+        reason = f": {cause}" if cause is not None else ""
+        super().__init__(
+            f"step {step!r} failed after {attempts} attempt(s){reason}",
+            details={"step": step, "attempts": attempts},
+        )
+        self.step = step
+        self.cause = cause
+        self.attempts = attempts
+
+
+class Cancelled(PipewrightError):
+    """A run was cancelled before it finished."""
+
+    code = "cancelled"
+
+
+class SchedulerError(PipewrightError):
+    """A schedule expression or the scheduler loop failed."""
+
+    code = "scheduler_error"
+
+
+class CatalogError(PipewrightError):
+    """The metadata catalog could not be read or written."""
+
+    code = "catalog_error"
+
+
+class PluginError(PipewrightError):
+    """A plugin could not be discovered or loaded."""
+
+    code = "plugin_error"
