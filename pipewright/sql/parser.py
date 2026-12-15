@@ -359,3 +359,53 @@ class Parser(ExpressionParser):
         if len({c.name for c in columns}) != len(columns):
             self.error(f"duplicate column name in table {name!r}", start)
         return CreateTable(name, tuple(columns), if_not_exists=if_not_exists, pos=start.pos)
+
+    def _parse_column_def(self) -> ColumnDef:
+        token = self.current
+        name = self.expect_identifier("a column name")
+        type_name, dtype = self.parse_type_name()
+        not_null = False
+        default: Expr | None = None
+        while True:
+            if self.accept_keyword("NOT"):
+                self.expect_keyword("NULL")
+                not_null = True
+            elif self.accept_keyword("NULL"):
+                not_null = False
+            elif self.accept_word("DEFAULT"):
+                default = self._parse_concat()
+            else:
+                break
+        return ColumnDef(name, dtype, type_name, not_null, default, pos=token.pos)
+
+    def _parse_drop(self) -> DropTable:
+        start = self.expect_keyword("DROP")
+        self.expect_keyword("TABLE")
+        if_exists = False
+        if self.accept_word("IF"):
+            self.expect_keyword("EXISTS")
+            if_exists = True
+        names = [self.expect_identifier("a table name")]
+        while self.accept_op(","):
+            names.append(self.expect_identifier("a table name"))
+        return DropTable(tuple(names), if_exists, pos=start.pos)
+
+
+def parse(sql: str) -> Statement:
+    """Parse exactly one statement (a trailing semicolon is allowed)."""
+    statements = Parser(sql).parse_script()
+    if not statements:
+        raise QueryError("empty SQL statement", source=sql, position=0)
+    if len(statements) > 1:
+        raise QueryError(
+            f"expected a single statement, got {len(statements)}; use parse_script() for scripts",
+            source=sql,
+            position=statements[1].pos,
+        )
+    return statements[0]
+
+
+def parse_script(sql: str) -> list[Statement]:
+    """Parse a script of statements separated by semicolons."""
+    return Parser(sql).parse_script()
+
