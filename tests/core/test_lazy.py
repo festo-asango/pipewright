@@ -94,3 +94,62 @@ class TestLazyRegistry:
         plugin_package.declare("lazyplug.shapes", ["square", "triangle"])
         assert [name for name, _ in plugin_package.items()] == ["square", "triangle"]
         assert not any(isinstance(v, LazyEntry) for v in plugin_package._entries.values())
+
+
+class TestLazyExports:
+    def test_getattr_and_dir(self, plugin_package):
+        import lazyplug
+
+        getattr_, dir_ = lazy_exports("lazyplug", {"Square": "shapes", "Tri": "shapes:Triangle"})
+        assert getattr_("Tri").sides == 3
+        assert lazyplug.Tri.sides == 3  # cached on the package
+        assert "Square" in dir_()
+        assert getattr_("broken").x == 1  # submodules stay reachable
+        with pytest.raises(AttributeError):
+            getattr_("Pentagon")
+
+
+_CONSISTENCY_SCRIPT = """
+import importlib, json, pkgutil, sys
+from pipewright.core.registry import ALL_REGISTRIES, LazyEntry
+
+package = importlib.import_module(sys.argv[1])
+declared = {
+    kind: {key: entry.module for key, entry in reg._entries.items() if isinstance(entry, LazyEntry)}
+    for kind, reg in ALL_REGISTRIES.items()
+}
+for info in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
+    importlib.import_module(info.name)
+problems = []
+for kind, reg in ALL_REGISTRIES.items():
+    for key, entry in reg._entries.items():
+        if isinstance(entry, LazyEntry):
+            if entry.module.startswith(package.__name__ + "."):
+                problems.append(f"{kind} {key!r} declared in {entry.module} but never registered")
+            continue
+        module = getattr(entry, "__module__", None) or type(entry).__module__
+        if key not in declared[kind] and module.startswith(package.__name__ + "."):
+            problems.append(f"{kind} {key!r} registered by {module} but not declared")
+print(json.dumps(problems))
+"""
+
+
+@pytest.mark.parametrize(
+    "package",
+    ["pipewright.io", "pipewright.transforms", "pipewright.validate", "pipewright.report", "pipewright.expr.functions"],
+)
+def test_declarations_match_registrations(package):
+    """Each package must declare exactly the components its modules register.
+
+    Runs in a fresh interpreter so that no module is imported before the
+    package's declarations execute.  Packages without an ``__init__`` (plain
+    namespace packages) declare nothing yet and are skipped.
+    """
+    module = pytest.importorskip(package)
+    if getattr(module, "__file__", None) is None:
+        pytest.skip(f"{package} has no __init__ declaring its components")
+    proc = subprocess.run(
+        [sys.executable, "-c", _CONSISTENCY_SCRIPT, package], capture_output=True, text=True, timeout=120
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == []
