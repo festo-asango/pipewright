@@ -133,3 +133,46 @@ def jaccard(a: str, b: str, n: int = 2) -> float:
     if not set_a and not set_b:
         return 1.0
     return len(set_a & set_b) / len(set_a | set_b)
+
+
+def _tokens(text: str) -> list[str]:
+    return "".join(ch if ch.isalnum() else " " for ch in text.lower()).split()
+
+
+def token_sort_ratio(a: str, b: str, scorer: Scorer = levenshtein_ratio) -> float:
+    """Compare after sorting words, so word order does not matter."""
+    return scorer(" ".join(sorted(_tokens(a))), " ".join(sorted(_tokens(b))))
+
+
+def token_set_ratio(a: str, b: str, scorer: Scorer = levenshtein_ratio) -> float:
+    """Compare shared and differing word sets; a subset of words scores highly.
+
+    ``"pipewright"`` vs ``"pipewright data toolkit"`` scores ``1.0`` because
+    every word of the shorter string occurs in the longer one.
+    """
+    set_a, set_b = set(_tokens(a)), set(_tokens(b))
+    if not set_a and not set_b:
+        return 1.0
+    common = " ".join(sorted(set_a & set_b))
+    combined_a = f"{common} {' '.join(sorted(set_a - set_b))}".strip()
+    combined_b = f"{common} {' '.join(sorted(set_b - set_a))}".strip()
+    candidates = [scorer(combined_a, combined_b)]
+    if common:
+        candidates += [scorer(common, combined_a), scorer(common, combined_b)]
+    return max(candidates)
+
+
+SCORERS: dict[str, Scorer] = {
+    "levenshtein": levenshtein_ratio, "jaro": jaro, "jaro_winkler": jaro_winkler, "jaccard": jaccard,
+    "token_sort": token_sort_ratio, "token_set": token_set_ratio,
+}
+
+
+def get_scorer(scorer: str | Scorer) -> Scorer:
+    """Resolve a scorer given by name (see :data:`SCORERS`) or return a callable unchanged."""
+    if callable(scorer):
+        return scorer
+    try:
+        return SCORERS[scorer]
+    except KeyError:
+        raise ConfigError(f"unknown similarity scorer {scorer!r}; expected one of {', '.join(sorted(SCORERS))}", details={"scorer": scorer}) from None
