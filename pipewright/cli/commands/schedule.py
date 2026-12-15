@@ -60,3 +60,81 @@ def run_scheduled_pipeline(pipeline: str, params: dict[str, Any] | None = None, 
         )
     result.raise_for_status()
     return {"run_id": result.run_id, "status": result.status.value, "steps": len(result.steps)}
+
+
+def _scheduler(app: "CliApp", *, inline: bool = False) -> "Scheduler":
+    from ...scheduler import InlineRunner, Scheduler, ThreadPoolRunner
+
+    runner = InlineRunner() if inline else ThreadPoolRunner(max_workers=app.settings.max_workers)
+    return Scheduler(app.job_store(), runner=runner)
+
+
+@command("schedule", help="schedule pipeline runs", order=70)
+def schedule_command(parser: argparse.ArgumentParser) -> Any:
+    group = subcommands(parser, dest="schedule_command", title="schedule commands")
+    add = group.add("add", help="schedule a pipeline", handler=add_job)
+    add.add_argument("pipeline", help="pipeline file or name in the pipelines directory")
+    add.add_argument("schedule", help="cron expression ('0 6 * * mon-fri'), interval ('every 15m') or one-off ('once at 2025-01-01 09:00')")
+    add.add_argument("--id", help="job id (default: derived from the pipeline name)")
+    add.add_argument("-p", "--param", dest="params", action="append", default=[], metavar="NAME=VALUE", help="pipeline parameter (repeatable)")
+    add.add_argument("--timezone", help="IANA time zone of the schedule (default: settings.timezone)")
+    add.add_argument("--catch-up", choices=("skip", "run_once", "run_all"), default="skip", help="what to do with missed fire times")
+    add.add_argument("--timeout", type=float, metavar="SECONDS", help="mark runs taking longer as timed out")
+    add.add_argument("--executor", choices=("sequential", "threaded"), default="sequential")
+    add.add_argument("--tag", dest="tags", action="append", default=[], help="tag (repeatable)")
+    add.add_argument("--disabled", action="store_true", help="add the job without enabling it")
+    add.add_argument("--replace", action="store_true", help="replace an existing job with the same id")
+
+    listing = group.add("list", help="list jobs with their next fire time", handler=list_jobs, aliases=["ls"])
+    listing.add_argument("--tag", help="only jobs with this tag")
+    for name, handler, text in (
+        ("remove", remove_job, "delete a job"),
+        ("enable", enable_job, "enable a job"),
+        ("disable", disable_job, "disable a job without deleting it"),
+    ):
+        group.add(name, help=text, handler=handler, aliases=["rm"] if name == "remove" else []).add_argument("job_id")
+
+    upcoming = group.add("next", help="show the next fire times across all jobs", handler=next_runs)
+    upcoming.add_argument("--count", type=positive_int, default=10, help="number of fire times (default: 10)")
+
+    group.add("run-due", help="run every job that is due now, then exit", handler=run_due)
+    daemon = group.add("daemon", help="run the scheduler in the foreground", handler=run_daemon)
+    daemon.add_argument("--once", action="store_true", help="process one tick, wait for its runs, then exit")
+    daemon.add_argument("--max-ticks", type=positive_int, metavar="N", help="stop after N ticks")
+    return None
+
+
+def _job_id(pipeline_path: Path, requested: str | None) -> str:
+    return requested or (_SLUG_RE.sub("-", pipeline_path.stem).strip("-") or "pipeline")
+
+
+def add_job(args: argparse.Namespace, app: "CliApp") -> int:
+    from ...pipeline import load_pipeline, parse_param_assignments
+    from ...scheduler import Job
+
+    path = app.resolve_pipeline(args.pipeline)
+    pipeline = load_pipeline(path)
+    params = parse_param_assignments(args.params)
+    pipeline.resolve_params(params)
+    job_params: dict[str, Any] = {"pipeline": str(path), "params": params, "executor": args.executor}
+    if app.config_path is not None:
+        job_params["config"] = str(app.config_path)
+    job = Job(
+        id=_job_id(path, args.id),
+        target=PIPELINE_TARGET,
+        schedule=args.schedule,
+        name=pipeline.name,
+        params=job_params,
+        enabled=not args.disabled,
+        timezone=args.timezone or app.settings.timezone,
+        catch_up=args.catch_up,
+        timeout=args.timeout,
+        tags=tuple(args.tags),
+        description=pipeline.description,
+    )
+    scheduler = _scheduler(app)
+    job = scheduler.add_job(job, replace=args.replace)
+    next_fire = scheduler.next_fire_time(job.id)
+    data = {"job": job.to_dict(), "next_fire": next_fire}
+    app.output.emit(data, f"scheduled {job.id}: {job.schedule.describe()}; next run {_when(next_fire)}")
+    return ExitCode.OK
