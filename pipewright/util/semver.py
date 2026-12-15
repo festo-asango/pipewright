@@ -300,3 +300,27 @@ class VersionRange:
 
     def __repr__(self) -> str:
         return f"VersionRange({self.spec!r})"
+
+
+@functools.lru_cache(maxsize=256)
+def _range(spec: str, include_prerelease: bool) -> VersionRange:
+    return VersionRange(spec, include_prerelease=include_prerelease)
+
+
+def satisfies(version: str | Version, spec: str, *, include_prerelease: bool = False) -> bool:
+    """True if ``version`` is within the range ``spec``."""
+    return _range(spec, include_prerelease).test(version)
+
+
+def max_satisfying(versions: Iterable[str | Version], spec: str, *, include_prerelease: bool = False) -> Version | None:
+    """Highest version in ``versions`` that satisfies ``spec`` (unparseable entries are skipped)."""
+    matcher = _range(spec, include_prerelease)
+    best: Version | None = None
+    for item in versions:
+        try:
+            version = Version.parse(item, loose=True)
+        except ParseError:
+            continue
+        if matcher.test(version) and (best is None or version > best):
+            best = version
+    return best
