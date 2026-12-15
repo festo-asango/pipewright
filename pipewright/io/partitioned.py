@@ -149,3 +149,72 @@ class PartitionedSink(InheritedOptions, Sink):
             raise ConfigError(f"invalid null_value {null_value!r}")
         self.null_value = null_value
         self.max_partitions = int(max_partitions)
+
+    def _clear(self, root: Path, partitions: Sequence[Path] | None) -> None:
+        """Remove partition directories (all of them, or only ``partitions``)."""
+        if partitions is None:
+            prefix = f"{escape_value(self.partition_by[0])}="
+            targets = [child for child in root.iterdir() if child.is_dir() and child.name.startswith(prefix)]
+        else:
+            targets = [root / relative for relative in partitions if (root / relative).is_dir()]
+        for target in targets:
+            shutil.rmtree(target)
+
+    def _file_name(self, index: int, token: str | None) -> str:
+        stem = f"{self.file_prefix}-{token}-{index:05d}" if token else f"{self.file_prefix}-{index:05d}"
+        return stem + _extension_for(self.format) + compression_suffix(self.compression or "none")
+
+    def write(self, table: Table, ctx: Any = None) -> WriteResult:
+        table.schema.require(self.partition_by)
+        root = resolve_path(self.path, ctx)
+        if root.exists() and not root.is_dir():
+            raise ConnectorError(f"partitioned dataset path {root} is a file", details={"path": str(root)})
+        exists = root.is_dir() and any(not is_ignored_name(c.name) or c.name == DATASET_FILE for c in root.iterdir())
+        if exists and self.mode == "error":
+            raise ConnectorError(f"dataset already exists: {root}", details={"path": str(root)})
+        if exists and self.mode == "ignore":
+            return WriteResult(0, str(root), 0, {"skipped": True})
+        groups = table.group_rows(self.partition_by)
+        if len(groups) > self.max_partitions:
+            raise ConnectorError(
+                f"writing would create {len(groups)} partitions (max_partitions={self.max_partitions})",
+                details={"partitions": len(groups)},
+            )
+        root.mkdir(parents=True, exist_ok=True)
+        directories = {key: partition_dir(self.partition_by, key, self.null_value) for key in groups}
+        if exists and self.mode == "overwrite":
+            self._clear(root, None)
+        elif exists and self.mode == "overwrite_partitions":
+            self._clear(root, list(directories.values()))
+        token = secrets.token_hex(4) if self.mode == "append" else None
+        data_schema = table.schema if self.keep_partition_columns else table.schema.drop(self.partition_by)
+        names = data_schema.names
+        files: list[str] = []
+        total_bytes = 0
+        for key, rows in groups.items():
+            check_cancelled(ctx)
+            directory = root / directories[key]
+            size = self.max_rows_per_file or max(len(rows), 1)
+            for index, start in enumerate(range(0, len(rows), size)):
+                chunk = Table(data_schema, [{n: row[n] for n in names} for row in rows[start:start + size]], validate=False)
+                target = directory / self._file_name(index, token)
+                options = dict(self.options)
+                if self.compression is not None:
+                    options.setdefault("compression", self.compression)
+                result = open_sink(target, format=self.format, mode="error", **options).write(chunk, None)
+                files.append(str(target.relative_to(root)))
+                total_bytes += result.bytes_written or 0
+        document = {
+            "format": self.format,
+            "partition_by": self.partition_by,
+            "null_value": self.null_value,
+            "schema": table.schema.to_dict(),
+        }
+        write_text_file(root / DATASET_FILE, json.dumps(document, indent=2) + "\n")
+        record_write(ctx, self.name, len(table), bytes_written=total_bytes, files=len(files))
+        return WriteResult(
+            len(table),
+            str(root),
+            total_bytes,
+            {"partitions": len(groups), "files": files, "mode": self.mode},
+        )
