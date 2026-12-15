@@ -86,3 +86,78 @@ def extract(query: str, choices: Iterable[str] | Mapping[Any, str], *, scorer: s
         score = score_fn(processed_query, processed)
         if score >= cutoff:
             yield Match(score, choice, key)
+
+
+def best_match(query: str, choices: Iterable[str] | Mapping[Any, str], *, scorer: str | Scorer = "levenshtein",
+               cutoff: float = 0.0, processor: Processor | None | bool = None) -> Match | None:
+    """Return the highest-scoring choice at or above ``cutoff``, or ``None``.
+
+    Ties are broken in favour of the earliest choice.  A perfect score stops
+    the scan early.
+    """
+    best: Match | None = None
+    for match in extract(query, choices, scorer=scorer, cutoff=cutoff, processor=processor):
+        if best is None or match.score > best.score:
+            best = match
+            if match.score >= 1.0:
+                break
+    return best
+
+
+def top_k(query: str, choices: Iterable[str] | Mapping[Any, str], k: int = 5, *, scorer: str | Scorer = "levenshtein",
+          cutoff: float = 0.0, processor: Processor | None | bool = None) -> list[Match]:
+    """The ``k`` best matches, best first; equal scores keep their input order."""
+    if k < 1:
+        raise ConfigError("k must be at least 1", details={"k": k})
+    matches = enumerate(extract(query, choices, scorer=scorer, cutoff=cutoff, processor=processor))
+    return [m for _, _, m in heapq.nlargest(k, ((m.score, -i, m) for i, m in matches), key=lambda e: e[:2])]
+
+
+class UnionFind:
+    """Disjoint-set forest with path compression and union by size.
+
+    Elements are added lazily on first use; any hashable value works.
+    """
+
+    def __init__(self, elements: Iterable[Hashable] = ()) -> None:
+        self._parent: dict[Hashable, Hashable] = {}
+        self._size: dict[Hashable, int] = {}
+        for element in elements:
+            self.add(element)
+
+    def add(self, element: Hashable) -> None:
+        """Register ``element`` as its own singleton set if it is new."""
+        if element not in self._parent:
+            self._parent[element] = element
+            self._size[element] = 1
+
+    def find(self, element: Hashable) -> Hashable:
+        """Return the representative of ``element``'s set."""
+        self.add(element)
+        root = element
+        while self._parent[root] != root:
+            root = self._parent[root]
+        while self._parent[element] != root:
+            self._parent[element], element = root, self._parent[element]
+        return root
+
+    def union(self, a: Hashable, b: Hashable) -> bool:
+        """Merge the sets of ``a`` and ``b``; returns ``False`` if already joined."""
+        root_a, root_b = self.find(a), self.find(b)
+        if root_a == root_b:
+            return False
+        if self._size[root_a] < self._size[root_b]:
+            root_a, root_b = root_b, root_a
+        self._parent[root_b] = root_a
+        self._size[root_a] += self._size[root_b]
+        return True
+
+    def groups(self) -> list[list[Hashable]]:
+        """All sets, each in insertion order, ordered by their first element."""
+        grouped: dict[Hashable, list[Hashable]] = {}
+        for element in self._parent:
+            grouped.setdefault(self.find(element), []).append(element)
+        return list(grouped.values())
+
+    def __len__(self) -> int:
+        return len(self._parent)
