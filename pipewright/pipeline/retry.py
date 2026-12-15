@@ -199,3 +199,68 @@ class RetryPolicy:
         if isinstance(kwargs.get("backoff"), str):
             kwargs["backoff"] = kwargs["backoff"].strip().lower()
         return cls(**kwargs)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Settings that differ from the defaults (round-trips through :meth:`from_config`)."""
+        defaults = RetryPolicy()
+        data: dict[str, Any] = {"max_attempts": self.max_attempts}
+        for f in dataclasses.fields(self):
+            if f.name == "max_attempts":
+                continue
+            value = getattr(self, f.name)
+            if value != getattr(defaults, f.name):
+                data[f.name] = list(value) if isinstance(value, tuple) else value
+        return data
+
+    def describe(self) -> str:
+        """Human readable summary, e.g. ``3 attempts, exponential backoff from 1s``."""
+        if not self.enabled:
+            return "no retries"
+        text = f"{self.max_attempts} attempts"
+        if self.delay:
+            text += f", {self.backoff} backoff from {self.delay:g}s"
+            if self.backoff == "exponential":
+                text += f" (x{self.multiplier:g})"
+            if self.max_delay is not None:
+                text += f", max {self.max_delay:g}s"
+            if self.jitter:
+                text += f", jitter {self.jitter:.0%}"
+        if self.retry_on:
+            text += f", on {', '.join(self.retry_on)}"
+        return text
+
+
+def _int(value: Any, key: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"retry setting {key!r} must be an integer", details={"setting": key})
+    return value
+
+
+def _names(value: Any, key: str) -> tuple[str, ...]:
+    if isinstance(value, str):
+        value = [value]
+    if isinstance(value, type):
+        value = [value]
+    if not isinstance(value, Iterable):
+        raise ConfigError(f"{key} must be a list of exception class names", details={"setting": key})
+    names: list[str] = []
+    for item in value:
+        if isinstance(item, type):
+            names.append(item.__name__)
+        elif isinstance(item, str) and item.strip():
+            names.append(item.strip())
+        else:
+            raise ConfigError(f"{key} entries must be exception class names, got {item!r}", details={"setting": key})
+    return tuple(dict.fromkeys(names))
+
+
+def exception_names(exc: BaseException) -> set[str]:
+    """Short and qualified names of the exception's class and its bases."""
+    names: set[str] = set()
+    for cls in type(exc).__mro__:
+        names.add(cls.__name__)
+        names.add(f"{cls.__module__}.{cls.__qualname__}")
+    return names
+
+
+NO_RETRY = RetryPolicy()
