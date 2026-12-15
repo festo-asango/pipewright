@@ -138,3 +138,23 @@ def parse_typed_literal(kind: str, text: str) -> Any:
     if kind == "interval":
         return parse_interval(text)
     raise ExpressionError(f"unknown literal type {kind!r}")
+
+
+def literal_prefix(value: Any) -> str | None:
+    """The typed-literal keyword that renders ``value``, or ``None`` if not temporal."""
+    if isinstance(value, _dt.datetime):
+        return "timestamp"
+    if isinstance(value, _dt.date):
+        return "date"
+    if isinstance(value, _dt.time):
+        return "time"
+    if isinstance(value, _dt.timedelta):
+        return "interval"
+    return None
+
+
+def temporal_text(value: Any) -> str:
+    """Text placed inside the quotes of a typed literal for ``value``."""
+    if isinstance(value, _dt.timedelta):
+        return format_interval(value)
+    return value.isoformat()
