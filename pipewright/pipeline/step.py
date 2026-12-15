@@ -389,3 +389,13 @@ class Step:
 
 
 _FIELD_NAMES = tuple(f.name for f in dataclasses.fields(Step))
+
+
+def function_identity(fn: Callable[..., Any]) -> str:
+    """Stable identity of a Python callable: qualified name plus a bytecode digest."""
+    target = getattr(fn, "fn", fn)
+    module = getattr(target, "__module__", "") or ""
+    qualname = getattr(target, "__qualname__", type(target).__name__)
+    code = getattr(target, "__code__", None)
+    digest = hashlib.sha256(code.co_code + repr(code.co_consts).encode()).hexdigest()[:12] if code else ""
+    return f"{module}:{qualname}@{digest}" if digest else f"{module}:{qualname}"
