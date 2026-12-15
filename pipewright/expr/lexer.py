@@ -91,3 +91,63 @@ class Lexer:
                 yield self._parameter()
             else:
                 yield self._operator()
+
+    def _peek(self, offset: int = 0) -> str:
+        index = self.pos + offset
+        return self.source[index] if index < self.length else ""
+
+    def _skip_whitespace(self) -> None:
+        while self.pos < self.length and self.source[self.pos].isspace():
+            self.pos += 1
+
+    def _digits(self, *, allow_underscore: bool = True) -> str:
+        """Consume a run of digits (with single ``_`` separators) and return it."""
+        start = self.pos
+        source = self.source
+        while self.pos < self.length:
+            ch = source[self.pos]
+            if ch.isdigit():
+                self.pos += 1
+            elif ch == "_" and allow_underscore and self.pos > start and self._peek(1).isdigit():
+                self.pos += 1
+            else:
+                break
+        return source[start:self.pos]
+
+    def _number(self) -> Token:
+        start = self.pos
+        is_float = False
+        self._digits()
+        if self._peek() == ".":
+            is_float = True
+            self.pos += 1
+            self._digits()
+        if self._peek() in ("e", "E"):
+            mark = self.pos
+            self.pos += 1
+            if self._peek() in ("+", "-"):
+                self.pos += 1
+            if not self._peek().isdigit():
+                raise self.error(
+                    "malformed exponent in number literal",
+                    mark,
+                    end=self.pos,
+                    hint="write the exponent as e.g. 1e-3 or 2.5E10",
+                )
+            self._digits(allow_underscore=False)
+            is_float = True
+        if self.pos < self.length and _is_ident_part(self.source[self.pos]):
+            bad_end = self.pos
+            while bad_end < self.length and _is_ident_part(self.source[bad_end]):
+                bad_end += 1
+            raise self.error(
+                f"invalid number literal {self.source[start:bad_end]!r}",
+                start,
+                end=bad_end,
+                hint="identifiers cannot start with a digit; quote them with back ticks",
+            )
+        text = self.source[start:self.pos]
+        cleaned = text.replace("_", "")
+        if is_float:
+            return Token(TokenKind.FLOAT, float(cleaned), start, self.pos, text)
+        return Token(TokenKind.INTEGER, int(cleaned), start, self.pos, text)
