@@ -70,3 +70,91 @@ class RunStore:
             ),
         )
         return self.get_run(run_id)
+
+    def finish_run(
+        self,
+        run_id: str,
+        status: RunStatus | str = RunStatus.SUCCESS,
+        *,
+        error: str | None = None,
+        metrics: Mapping[str, Any] | None = None,
+        finished_at: _dt.datetime | str | None = None,
+    ) -> RunRecord:
+        """Mark a run finished; metrics are merged into existing ones."""
+        final = RunStatus.parse(status)
+        if not final.is_terminal:
+            raise CatalogError(f"cannot finish run {run_id!r} with non-final status {final.value!r}")
+        current = self.get_run(run_id)
+        if current.status.is_terminal:
+            raise CatalogError(
+                f"run {run_id!r} already finished with status {current.status.value!r}", details={"run_id": run_id}
+            )
+        merged = {**current.metrics, **dict(metrics or {})}
+        end = to_timestamp(finished_at if finished_at is not None else self.clock())
+        self.db.execute(
+            "UPDATE runs SET status = ?, error = ?, metrics_json = ?, finished_at = ? WHERE run_id = ?",
+            (final.value, error, dumps(merged), end, run_id),
+        )
+        return self.get_run(run_id)
+
+    def save_run(self, record: RunRecord) -> RunRecord:
+        """Insert or fully replace a run record (used by imports)."""
+        self.db.execute(
+            f"INSERT INTO runs ({_RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(run_id) DO UPDATE SET pipeline = excluded.pipeline, status = excluded.status, "
+            "params_json = excluded.params_json, metrics_json = excluded.metrics_json, error = excluded.error, "
+            "started_at = excluded.started_at, finished_at = excluded.finished_at",
+            (
+                record.run_id,
+                record.pipeline,
+                record.status.value,
+                dumps(record.params),
+                dumps(record.metrics),
+                record.error,
+                to_timestamp(record.started_at),
+                to_timestamp(record.finished_at),
+            ),
+        )
+        return self.get_run(record.run_id)
+
+    def find_run(self, run_id: str) -> RunRecord | None:
+        row = self.db.query_one(f"SELECT {_RUN_COLUMNS} FROM runs WHERE run_id = ?", (run_id,))
+        return RunRecord.from_row(row) if row is not None else None
+
+    def get_run(self, run_id: str) -> RunRecord:
+        record = self.find_run(run_id)
+        if record is None:
+            recent = [r["run_id"] for r in self.db.query("SELECT run_id FROM runs ORDER BY started_at DESC LIMIT 50")]
+            raise NotFoundError("run", run_id, recent)
+        return record
+
+    def delete_run(self, run_id: str) -> None:
+        """Delete a run together with its steps and lineage."""
+        cursor = self.db.execute("DELETE FROM runs WHERE run_id = ?", (run_id,))
+        if cursor.rowcount == 0:
+            raise NotFoundError("run", run_id)
+
+    @staticmethod
+    def _run_filters(
+        *,
+        pipeline: str | None = None,
+        status: RunStatus | str | Iterable[RunStatus | str] | None = None,
+        since: _dt.datetime | str | None = None,
+        until: _dt.datetime | str | None = None,
+    ) -> tuple[str, list[Any]]:
+        conditions: list[str] = []
+        params: list[Any] = []
+        if pipeline is not None:
+            conditions.append("pipeline = ?")
+            params.append(pipeline)
+        statuses = _statuses(status)
+        if statuses:
+            conditions.append(f"status IN ({', '.join('?' for _ in statuses)})")
+            params.extend(statuses)
+        if since is not None:
+            conditions.append("started_at >= ?")
+            params.append(to_timestamp(since))
+        if until is not None:
+            conditions.append("started_at < ?")
+            params.append(to_timestamp(until))
+        return (" WHERE " + " AND ".join(conditions) if conditions else ""), params
