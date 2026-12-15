@@ -227,3 +227,81 @@ class IntervalSchedule(Schedule):
         if found is None or (self.start is not None and found < self.start):
             return None
         return found.astimezone(self.timezone)
+
+    def _anchor_date(self) -> _dt.date:
+        reference = self.anchor or self.start
+        return reference.astimezone(self.timezone).date() if reference is not None else _EPOCH.date()
+
+    def _calendar_wall(self, index: int) -> _dt.datetime:
+        day = self._anchor_date() + index * _dt.timedelta(days=self.every.days)
+        return _dt.datetime.combine(day, self.start_time or _dt.time(0))
+
+    def _calendar_index(self, wall: _dt.datetime) -> int:
+        """Index of the last calendar wall ``<= wall``."""
+        index = (wall.date() - self._anchor_date()).days // self.every.days
+        if self._calendar_wall(index) > wall:
+            index -= 1
+        return index
+
+    def _window(self, day: _dt.date) -> tuple[_dt.datetime, _dt.datetime]:
+        first = _dt.datetime.combine(day, self.start_time or _dt.time(0))
+        last_time = self.end_time or _dt.time(23, 59, 59)
+        last_day = day + _DAY if self.end_time is not None and last_time <= first.time() else day
+        return first, _dt.datetime.combine(last_day, last_time)
+
+    def _walls_from(self, cursor: _dt.datetime) -> Iterator[_dt.datetime]:
+        if self.mode == "calendar":
+            index = self._calendar_index(cursor)
+            if self._calendar_wall(index) < cursor:
+                index += 1
+            while True:
+                yield self._calendar_wall(index)
+                index += 1
+        day = cursor.date() - _DAY
+        while True:
+            first, last = self._window(day)
+            steps = max(0, -((first - cursor) // self.every))
+            wall = first + steps * self.every
+            while wall <= last:
+                yield wall
+                wall += self.every
+            day += _DAY
+
+    def _walls_before(self, cursor: _dt.datetime) -> Iterator[_dt.datetime]:
+        if self.mode == "calendar":
+            index = self._calendar_index(cursor)
+            while True:
+                yield self._calendar_wall(index)
+                index -= 1
+        day = cursor.date()
+        while True:
+            first, last = self._window(day)
+            limit = min(cursor, last)
+            if limit >= first:
+                wall = first + ((limit - first) // self.every) * self.every
+                while wall >= first:
+                    yield wall
+                    wall -= self.every
+            day -= _DAY
+
+    # -- presentation ----------------------------------------------------------------
+
+    def describe(self) -> str:
+        text = f"every {format_duration(self.every)}"
+        if self.mode == "calendar" and self.start_time is not None:
+            text += f" at {self.start_time.isoformat(timespec='minutes')}"
+        elif self.mode == "window":
+            if self.end_time is not None:
+                start = (self.start_time or _dt.time(0)).isoformat(timespec="minutes")
+                text += f" between {start} and {self.end_time.isoformat(timespec='minutes')}"
+            elif self.start_time is not None:
+                text += f" starting {self.start_time.isoformat(timespec='minutes')} each day"
+        elif self.anchor is not None:
+            text += f" from {self.anchor.astimezone(self.timezone).isoformat()}"
+        if self.start is not None:
+            text += f", starting {self.start.astimezone(self.timezone).isoformat()}"
+        if self.end is not None:
+            text += f", until {self.end.astimezone(self.timezone).isoformat()}"
+        if zone_name(self.timezone) != "UTC" and self.mode != "elapsed":
+            text += f" ({zone_name(self.timezone)})"
+        return text
