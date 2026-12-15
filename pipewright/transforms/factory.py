@@ -63,3 +63,29 @@ def build_transforms(specs: Sequence[Any]) -> list[Transform]:
 def transform_names() -> list[str]:
     """Canonical names of every registered transform."""
     return TRANSFORMS.names()
+
+
+def describe_transform_type(name: str) -> dict[str, Any]:
+    """Summary of a registered transform type: options, aliases and docs."""
+    cls = TRANSFORMS.get(name)
+    canonical = TRANSFORMS.canonical_name(name)
+    required, optional = cls.option_names()
+    signature = inspect.signature(cls.__init__)
+    defaults = {
+        param: signature.parameters[param].default
+        for param in optional
+        if isinstance(signature.parameters[param].default, (str, int, float, bool, type(None), tuple))
+    }
+    doc = inspect.getdoc(cls) or ""
+    info: dict[str, Any] = {
+        "name": canonical,
+        "aliases": TRANSFORMS.aliases_of(canonical),
+        "summary": doc.split("\n\n", 1)[0].replace("\n", " "),
+        "required": required,
+        "optional": optional,
+        "defaults": defaults,
+        "multi_input": issubclass(cls, MultiInputTransform),
+    }
+    if info["multi_input"]:
+        info["inputs"] = list(cls.inputs)
+    return info
