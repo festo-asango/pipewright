@@ -89,3 +89,79 @@ class TestRegistry:
         reg.add("x", 1, aliases=["y"])
         reg.remove("y")
         assert "x" not in reg and "y" not in reg
+
+
+class _Upper(Transform):
+    name = "upper"
+
+    def __init__(self, column: str, suffix: str = "") -> None:
+        self.column = column
+        self.suffix = suffix
+
+    def apply(self, table, ctx=None):
+        return table.with_column(self.column, lambda r: r[self.column].upper() + self.suffix)
+
+
+class TestConfigurable:
+    def test_from_options(self):
+        transform = _Upper.from_options({"type": "upper", "column": "a"}, suffix="!")
+        assert transform(Table.from_rows([{"a": "x"}])).column("a") == ["X!"]
+
+    def test_missing_and_unknown(self):
+        with pytest.raises(ConfigError, match="missing"):
+            _Upper.from_options({})
+        with pytest.raises(ConfigError, match="unknown"):
+            _Upper.from_options({"column": "a", "colour": "red"})
+
+
+class TestConfig:
+    def test_loads_toml_and_json(self):
+        assert loads("a = 1\n[b]\nc = 'x'") == {"a": 1, "b": {"c": "x"}}
+        assert loads('{"a": 1}', fmt="json") == {"a": 1}
+        with pytest.raises(ConfigError):
+            loads("a = ", origin="x.toml")
+        with pytest.raises(ConfigError):
+            loads("[1]", fmt="json")
+        with pytest.raises(ConfigError):
+            loads("", fmt="yaml")
+
+    def test_load_file(self, tmp_path):
+        path = tmp_path / "p.json"
+        path.write_text(json.dumps({"x": [1, 2]}))
+        assert load_file(path) == {"x": [1, 2]}
+        with pytest.raises(ConfigError):
+            load_file(tmp_path / "missing.toml")
+
+    def test_interpolate(self):
+        env = {"USER": "ann"}
+        data = {"a": "hi ${USER}", "b": ["${NOPE:-fallback}"], "c": "${param.n}", "d": "n=${param.n}"}
+        assert interpolate(data, env) == {"a": "hi ann", "b": ["fallback"], "c": "${param.n}", "d": "n=${param.n}"}
+        resolved = interpolate(data, env, params={"n": 3})
+        assert resolved["c"] == 3 and resolved["d"] == "n=3"
+        with pytest.raises(ConfigError):
+            interpolate("${MISSING}", env, strict=True)
+
+    def test_merge_and_get_path(self):
+        merged = deep_merge({"a": {"b": 1, "c": 2}}, {"a": {"c": 3}, "d": 4})
+        assert merged == {"a": {"b": 1, "c": 3}, "d": 4}
+        assert get_path({"a": [{"b": 5}]}, "a.0.b") == 5
+        assert get_path({"a": 1}, "a.b", "dflt") == "dflt"
+
+    def test_settings_env_and_overrides(self, tmp_path):
+        env = {"PIPEWRIGHT_MAX_WORKERS": "8", "PIPEWRIGHT_COLOR": "false", "PIPEWRIGHT_PLUGIN_PATHS": "a:b"}
+        settings = Settings.load(env=env, home=tmp_path, log_level="DEBUG")
+        assert settings.max_workers == 8 and settings.color is False
+        assert settings.plugin_paths == ["a", "b"]
+        assert settings.catalog_file == tmp_path / "catalog.sqlite3"
+        assert settings.to_dict()["home"] == str(tmp_path)
+        with pytest.raises(ConfigError):
+            settings.updated({"max_workers": 0})
+
+    def test_settings_file_and_extra(self, tmp_path):
+        path = tmp_path / "cfg.toml"
+        path.write_text('[settings]\nserver_port = 9000\nteam = "data"\n')
+        settings = Settings.load(path, env={}, home=tmp_path)
+        assert settings.server_port == 9000
+        assert settings.extra == {"team": "data"}
+        settings.ensure_dirs()
+        assert settings.runs_dir.is_dir()
