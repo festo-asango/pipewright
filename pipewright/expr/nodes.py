@@ -150,3 +150,84 @@ class Comparison(Node):
     left: Node
     right: Node
     _children: ClassVar[tuple[str, ...]] = ("left", "right")
+
+
+@dataclasses.dataclass(frozen=True)
+class BoolOp(Node):
+    """N-ary ``and`` / ``or`` with SQL three-valued logic."""
+
+    op: str
+    operands: tuple[Node, ...]
+    _children: ClassVar[tuple[str, ...]] = ("operands",)
+
+
+@dataclasses.dataclass(frozen=True)
+class IsNull(Node):
+    """``x is null`` / ``x is not null``."""
+
+    operand: Node
+    negated: bool = False
+    _children: ClassVar[tuple[str, ...]] = ("operand",)
+
+
+@dataclasses.dataclass(frozen=True)
+class IsBool(Node):
+    """``x is [not] true`` / ``x is [not] false``; never returns null."""
+
+    operand: Node
+    value: bool
+    negated: bool = False
+    _children: ClassVar[tuple[str, ...]] = ("operand",)
+
+
+@dataclasses.dataclass(frozen=True)
+class IsDistinct(Node):
+    """Null-safe comparison ``a is [not] distinct from b``."""
+
+    left: Node
+    right: Node
+    negated: bool = False
+    _children: ClassVar[tuple[str, ...]] = ("left", "right")
+
+
+@dataclasses.dataclass(frozen=True)
+class InList(Node):
+    """``x [not] in (a, b, ...)``."""
+
+    operand: Node
+    items: tuple[Node, ...]
+    negated: bool = False
+    _children: ClassVar[tuple[str, ...]] = ("operand", "items")
+
+
+@dataclasses.dataclass(frozen=True)
+class Between(Node):
+    """``x [not] between low and high`` (inclusive bounds)."""
+
+    operand: Node
+    low: Node
+    high: Node
+    negated: bool = False
+    _children: ClassVar[tuple[str, ...]] = ("operand", "low", "high")
+
+
+@dataclasses.dataclass(frozen=True)
+class Like(Node):
+    """``x [not] like pattern`` / ``ilike`` with ``%`` and ``_`` wildcards."""
+
+    operand: Node
+    pattern: Node
+    negated: bool = False
+    case_insensitive: bool = False
+    _children: ClassVar[tuple[str, ...]] = ("operand", "pattern")
+
+
+@dataclasses.dataclass(frozen=True)
+class RegexMatch(Node):
+    """``x ~ pattern`` (``~*`` case-insensitive, ``!~`` negated); searches anywhere."""
+
+    operand: Node
+    pattern: Node
+    negated: bool = False
+    case_insensitive: bool = False
+    _children: ClassVar[tuple[str, ...]] = ("operand", "pattern")
