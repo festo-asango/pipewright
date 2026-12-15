@@ -150,3 +150,99 @@ class RunCheckpoint:
 
     def __repr__(self) -> str:
         return f"<RunCheckpoint {self.run_id} {self.status}: {len(self.completed_steps())} steps done>"
+
+
+class RunStore:
+    """Directory holding the checkpoints of many runs."""
+
+    def __init__(self, directory: str | Path) -> None:
+        self.directory = Path(directory).expanduser()
+
+    def run_path(self, run_id: str) -> Path:
+        if not _RUN_ID_RE.match(run_id):
+            raise PipelineError(f"invalid run id {run_id!r}", details={"run_id": run_id})
+        return self.directory / run_id
+
+    def exists(self, run_id: str) -> bool:
+        return (self.run_path(run_id) / MANIFEST_FILE).exists()
+
+    def create(self, run_id: str, *, pipeline: str, fingerprint: str, params: Mapping[str, Any] | None = None) -> RunCheckpoint:
+        """Start checkpointing a new run."""
+        path = self.run_path(run_id)
+        if (path / MANIFEST_FILE).exists():
+            raise PipelineError(f"run {run_id} already exists in {self.directory}", details={"run_id": run_id})
+        now = time.time()
+        manifest = {
+            "run_id": run_id,
+            "pipeline": pipeline,
+            "fingerprint": fingerprint,
+            "params": to_jsonable(dict(params or {})),
+            "status": "running",
+            "attempt": 1,
+            "started_at": now,
+            "updated_at": now,
+            "completed": {},
+        }
+        path.mkdir(parents=True, exist_ok=True)
+        write_json(path / MANIFEST_FILE, manifest)
+        return RunCheckpoint(path, manifest)
+
+    def open(self, run_id: str) -> RunCheckpoint:
+        """Re-open an existing run for resuming."""
+        path = self.run_path(run_id)
+        if not (path / MANIFEST_FILE).exists():
+            known = [m["run_id"] for m in self.list_runs()][:5]
+            raise PipelineError(
+                f"no checkpointed run {run_id!r} in {self.directory}",
+                details={"run_id": run_id, "recent_runs": known},
+            )
+        return RunCheckpoint(path, read_json(path / MANIFEST_FILE))
+
+    def open_or_create(self, run_id: str, *, pipeline: str, fingerprint: str, params: Mapping[str, Any] | None = None) -> RunCheckpoint:
+        if self.exists(run_id):
+            return self.open(run_id)
+        return self.create(run_id, pipeline=pipeline, fingerprint=fingerprint, params=params)
+
+    def list_runs(self, pipeline: str | None = None, *, status: str | None = None) -> list[dict[str, Any]]:
+        """Manifests of stored runs, newest first."""
+        if not self.directory.exists():
+            return []
+        manifests = []
+        for manifest_path in self.directory.glob(f"*/{MANIFEST_FILE}"):
+            try:
+                manifest = read_json(manifest_path)
+            except PipelineError:
+                continue
+            if pipeline is not None and manifest.get("pipeline") != pipeline:
+                continue
+            if status is not None and manifest.get("status") != status:
+                continue
+            manifests.append(manifest)
+        manifests.sort(key=lambda m: m.get("started_at", 0.0), reverse=True)
+        return manifests
+
+    def latest(self, pipeline: str | None = None, *, status: str | None = None) -> RunCheckpoint | None:
+        """Most recent run, optionally of one pipeline and in one status (e.g. ``failed``)."""
+        runs = self.list_runs(pipeline, status=status)
+        return self.open(runs[0]["run_id"]) if runs else None
+
+    def delete(self, run_id: str) -> bool:
+        path = self.run_path(run_id)
+        if not path.exists():
+            return False
+        shutil.rmtree(path)
+        return True
+
+    def prune(self, *, keep: int = 10, pipeline: str | None = None) -> list[str]:
+        """Delete all but the ``keep`` newest runs (per pipeline); returns deleted ids."""
+        by_pipeline: dict[str, list[dict[str, Any]]] = {}
+        for manifest in self.list_runs(pipeline):
+            by_pipeline.setdefault(manifest.get("pipeline", ""), []).append(manifest)
+        deleted: list[str] = []
+        for manifests in by_pipeline.values():
+            for manifest in manifests[keep:]:
+                if manifest.get("status") == "running":
+                    continue
+                if self.delete(manifest["run_id"]):
+                    deleted.append(manifest["run_id"])
+        return deleted
