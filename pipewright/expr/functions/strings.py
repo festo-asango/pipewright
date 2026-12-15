@@ -195,3 +195,63 @@ def _pad(s: Any, length: Any, fill: Any, at_start: bool, name: str) -> str:
 def lpad(s: Any, length: Any, fill: Any = None) -> str:
     """Left-pad to ``length`` with ``fill`` (space); longer text is truncated."""
     return _pad(s, length, fill, True, "lpad")
+
+
+@scalar("rpad", "s:text", "length:int", "fill:text?", returns=_STRING, category="string")
+def rpad(s: Any, length: Any, fill: Any = None) -> str:
+    """Right-pad to ``length`` with ``fill`` (space); longer text is truncated."""
+    return _pad(s, length, fill, False, "rpad")
+
+
+@scalar("repeat", "s:text", "n:int", returns=_STRING, category="string")
+def repeat(s: Any, n: Any) -> str:
+    """The text repeated ``n`` times (empty for ``n <= 0``)."""
+    count = _int(n, "repeat() count")
+    if count > 1_000_000:
+        raise ExpressionError("repeat() count is too large")
+    return to_text(s) * max(count, 0)
+
+
+@scalar("reverse", "s:any", returns=lambda types: DataType.LIST if types and types[0] is DataType.LIST else _STRING, category="string")
+def reverse(s: Any) -> Any:
+    """Reverse a string (or a list)."""
+    if isinstance(s, list):
+        return s[::-1]
+    return to_text(s)[::-1]
+
+
+@scalar("title", "s:text", returns=_STRING, category="string")
+def title(s: Any) -> str:
+    """Title-case using Python's rules (``'hello world'`` -> ``'Hello World'``)."""
+    return to_text(s).title()
+
+
+_WORD_RE = re.compile(r"[^\W_]+")
+
+
+@scalar("initcap", "s:text", returns=_STRING, category="string")
+def initcap(s: Any) -> str:
+    """Capitalise the first letter of every alphanumeric word and lower-case the rest."""
+    return _WORD_RE.sub(lambda m: m.group(0)[:1].upper() + m.group(0)[1:].lower(), to_text(s))
+
+
+_SPACE_RE = re.compile(r"\s+")
+
+
+@scalar("squish", "s:text", returns=_STRING, category="string", aliases=("normalize_space",))
+def squish(s: Any) -> str:
+    """Trim and collapse every run of whitespace into a single space."""
+    return _SPACE_RE.sub(" ", to_text(s)).strip()
+
+
+@scalar("translate", "s:text", "source:text", "target:text", returns=_STRING, category="string")
+def translate(s: Any, source: Any, target: Any) -> str:
+    """Replace each character of ``source`` by the character at the same position in ``target``.
+
+    Characters of ``source`` beyond the length of ``target`` are deleted.
+    """
+    src, dst = to_text(source), to_text(target)
+    table: dict[int, int | None] = {}
+    for index, ch in enumerate(src):
+        table.setdefault(ord(ch), ord(dst[index]) if index < len(dst) else None)
+    return to_text(s).translate(table)
