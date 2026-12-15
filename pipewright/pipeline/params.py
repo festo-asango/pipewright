@@ -88,3 +88,50 @@ class ParamSpec:
             default = self._coerce(self.default, "default")
             self.check(default, what="default")
             object.__setattr__(self, "default", default)
+
+    def _coerce(self, value: Any, what: str) -> Any:
+        try:
+            # Lists stay lenient so that ``a,b,c`` from a command line works.
+            return coerce(value, self.type, strict=self.type is not DataType.LIST)
+        except TypeCoercionError as exc:
+            raise ConfigError(
+                f"{what} of parameter {self.name!r} is not a valid {self.type.value}: {exc.message}",
+                details={"param": self.name, "value": value},
+            ) from None
+
+    @property
+    def has_default(self) -> bool:
+        return self.default is not None
+
+    def coerce(self, value: Any) -> Any:
+        """Convert ``value`` to the declared type and check constraints."""
+        converted = self._coerce(value, "value")
+        if converted is not None:
+            self.check(converted)
+        return converted
+
+    def check(self, value: Any, *, what: str = "value") -> None:
+        """Raise :class:`ConfigError` if ``value`` violates a constraint."""
+        if value is None:
+            return
+        if self.choices is not None and value not in self.choices:
+            allowed = ", ".join(repr(c) for c in self.choices)
+            raise ConfigError(
+                f"{what} {value!r} of parameter {self.name!r} is not one of: {allowed}",
+                details={"param": self.name, "value": value, "choices": list(self.choices)},
+            )
+        if self.minimum is not None and _less(value, self.minimum):
+            raise ConfigError(
+                f"{what} {value!r} of parameter {self.name!r} is below the minimum {self.minimum!r}",
+                details={"param": self.name, "value": value},
+            )
+        if self.maximum is not None and _less(self.maximum, value):
+            raise ConfigError(
+                f"{what} {value!r} of parameter {self.name!r} is above the maximum {self.maximum!r}",
+                details={"param": self.name, "value": value},
+            )
+        if self.pattern is not None and not re.fullmatch(self.pattern, str(value)):
+            raise ConfigError(
+                f"{what} {value!r} of parameter {self.name!r} does not match pattern {self.pattern!r}",
+                details={"param": self.name, "value": value},
+            )
