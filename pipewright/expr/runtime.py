@@ -384,3 +384,54 @@ def get_member(obj: Any, name: str) -> Any:
                 details={"hint": "available: " + ", ".join(sorted(attributes))},
             )
     raise ExpressionError(f"cannot read field {name!r} of a {type_name(obj)} value")
+
+
+def get_index(obj: Any, key: Any) -> Any:
+    """``obj[key]``: zero-based (negative from the end) for sequences, key lookup for maps.
+
+    Out-of-range positions and missing keys give null.
+    """
+    if obj is None or key is None:
+        return None
+    if isinstance(obj, Mapping):
+        try:
+            return obj.get(key)
+        except TypeError:
+            raise ExpressionError(f"a {type_name(key)} value cannot be used as a map key") from None
+    if isinstance(obj, (list, tuple, str, bytes)):
+        if isinstance(key, float) and key.is_integer():
+            key = int(key)
+        if isinstance(key, bool) or not isinstance(key, int):
+            raise ExpressionError(f"{type_name(obj)} index must be an integer, not {type_name(key)}")
+        try:
+            return obj[key]
+        except IndexError:
+            return None
+    raise ExpressionError(f"cannot index a {type_name(obj)} value")
+
+
+# -- casts ---------------------------------------------------------------------------
+
+
+def cast_value(value: Any, target: DataType, safe: bool = False) -> Any:
+    """``cast(value as target)``; with ``safe`` (``try_cast``) failures give null."""
+    if value is None:
+        return None
+    try:
+        if target is DataType.DURATION and isinstance(value, str):
+            return parse_interval(value)
+        return coerce(value, target)
+    except (TypeCoercionError, ExpressionError, ValueError, TypeError, OverflowError) as exc:
+        if safe:
+            return None
+        reason = exc.message if isinstance(exc, (TypeCoercionError, ExpressionError)) else str(exc)
+        raise ExpressionError(f"cannot cast {value!r} to {target.value}: {reason}") from None
+
+
+def missing_column(name: str, row: Mapping[str, Any], position: int | None = None) -> ExpressionError:
+    """Error raised when a row has no value for a referenced column."""
+    hint = did_you_mean(name, [str(key) for key in row.keys()]) if hasattr(row, "keys") else None
+    details: dict[str, Any] = {"column": name}
+    if hint:
+        details["hint"] = hint
+    return ExpressionError(f"unknown column {name!r}", position=position, details=details)
