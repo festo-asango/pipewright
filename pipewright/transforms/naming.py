@@ -66,3 +66,68 @@ def to_title(name: str) -> str:
 
 def to_constant(name: str) -> str:
     return "_".join(split_words(name)).upper()
+
+
+def to_dot(name: str) -> str:
+    return ".".join(split_words(name))
+
+
+CASE_STYLES: dict[str, Callable[[str], str]] = {
+    "snake": to_snake,
+    "kebab": to_kebab,
+    "camel": to_camel,
+    "pascal": to_pascal,
+    "title": to_title,
+    "constant": to_constant,
+    "dot": to_dot,
+    "lower": str.lower,
+    "upper": str.upper,
+}
+
+
+def convert_case(name: str, style: str) -> str:
+    """Convert ``name`` to one of :data:`CASE_STYLES`."""
+    try:
+        converter = CASE_STYLES[style.strip().lower()]
+    except KeyError:
+        raise TransformError(
+            f"unknown case style {style!r}; expected one of {', '.join(CASE_STYLES)}",
+            details={"style": style},
+        ) from None
+    result = converter(name)
+    return result or name
+
+
+def unique_name(base: str, taken: Iterable[str], *, separator: str = "_") -> str:
+    """Return ``base`` or ``base_2``, ``base_3``... whichever is not taken."""
+    existing = set(taken)
+    if base not in existing:
+        return base
+    counter = 2
+    while f"{base}{separator}{counter}" in existing:
+        counter += 1
+    return f"{base}{separator}{counter}"
+
+
+def dedupe_names(names: Iterable[str], *, separator: str = "_") -> list[str]:
+    """Make every name unique by suffixing repeats, keeping order."""
+    result: list[str] = []
+    seen: set[str] = set()
+    for name in names:
+        candidate = unique_name(name, seen, separator=separator)
+        seen.add(candidate)
+        result.append(candidate)
+    return result
+
+
+def sanitize(name: str, *, replacement: str = "_") -> str:
+    """Turn arbitrary text (e.g. a pivot value) into a safe column name."""
+    text = _strip_accents(str(name)).strip()
+    text = re.sub(r"[^0-9A-Za-z_]+", replacement, text)
+    text = re.sub(re.escape(replacement) + "{2,}", replacement, text) if replacement else text
+    text = text.strip(replacement) if replacement else text
+    if not text:
+        return "column"
+    if text[0].isdigit():
+        text = f"{replacement or '_'}{text}"
+    return text
