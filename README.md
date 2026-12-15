@@ -198,3 +198,7 @@ python scripts/gen_reference.py   # regenerate docs/reference.md
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and conventions.
+
+## License
+
+MIT
