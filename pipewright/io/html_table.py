@@ -190,3 +190,11 @@ def _finish(table: _Building) -> HtmlTable:
     width = max((c for _, c in grid), default=-1) + 1
     rows = [[grid.get((r, c), "") for c in range(width)] for r in range(height)]
     return HtmlTable(rows, header_rows, _clean(table.caption) if table.caption else "", table.attrs, table.index)
+
+
+def parse_tables(markup: str) -> list[HtmlTable]:
+    """All tables in ``markup`` in document order."""
+    parser = TableParser()
+    parser.feed(markup)
+    parser.close()
+    return parser.tables
