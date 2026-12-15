@@ -93,3 +93,80 @@ class Token:
         if self.type is TokenType.PARAM:
             return "parameter ?" if self.value is None else f"parameter :{self.value}"
         return repr(str(self.value))
+
+
+def tokenize(sql: str) -> list[Token]:
+    """Split ``sql`` into tokens, ending with a single ``EOF`` token."""
+    if not isinstance(sql, str):
+        raise QueryError(f"SQL text must be a string, got {type(sql).__name__}")
+    tokens: list[Token] = []
+    pos = 0
+    length = len(sql)
+    while pos < length:
+        char = sql[pos]
+        if char.isspace():
+            pos += 1
+            continue
+        if sql.startswith("--", pos):
+            newline = sql.find("\n", pos)
+            pos = length if newline == -1 else newline + 1
+            continue
+        if sql.startswith("/*", pos):
+            close = sql.find("*/", pos + 2)
+            if close == -1:
+                raise QueryError("unterminated block comment", source=sql, position=pos)
+            pos = close + 2
+            continue
+        if char == "'":
+            value, end = _read_quoted(sql, pos, "'", "string literal")
+            tokens.append(Token(TokenType.STRING, value, pos, end))
+            pos = end
+            continue
+        if char in "\"`":
+            value, end = _read_quoted(sql, pos, char, "quoted identifier")
+            if not value:
+                raise QueryError("empty quoted identifier", source=sql, position=pos)
+            tokens.append(Token(TokenType.IDENT, value, pos, end, quoted=True))
+            pos = end
+            continue
+        if char.isdigit() or (char == "." and pos + 1 < length and sql[pos + 1].isdigit()):
+            match = _NUMBER_RE.match(sql, pos)
+            assert match is not None
+            text = match.group()
+            end = match.end()
+            if end < length and (sql[end].isalpha() or sql[end] == "_"):
+                raise QueryError(f"invalid number {sql[pos:end + 1]!r}", source=sql, position=pos)
+            number: int | float = int(text) if text.isdigit() else float(text)
+            tokens.append(Token(TokenType.NUMBER, number, pos, end))
+            pos = end
+            continue
+        if char == "?":
+            tokens.append(Token(TokenType.PARAM, None, pos, pos + 1))
+            pos += 1
+            continue
+        if char == ":" and not sql.startswith("::", pos):
+            match = _IDENT_RE.match(sql, pos + 1)
+            if match is None:
+                raise QueryError("expected a parameter name after ':'", source=sql, position=pos)
+            tokens.append(Token(TokenType.PARAM, match.group(), pos, match.end()))
+            pos = match.end()
+            continue
+        match = _IDENT_RE.match(sql, pos)
+        if match is not None:
+            word = match.group()
+            upper = word.upper()
+            if upper in KEYWORDS:
+                tokens.append(Token(TokenType.KEYWORD, upper, pos, match.end()))
+            else:
+                tokens.append(Token(TokenType.IDENT, word, pos, match.end()))
+            pos = match.end()
+            continue
+        for op in _OPERATORS:
+            if sql.startswith(op, pos):
+                tokens.append(Token(TokenType.OP, op, pos, pos + len(op)))
+                pos += len(op)
+                break
+        else:
+            raise QueryError(f"unexpected character {char!r}", source=sql, position=pos)
+    tokens.append(Token(TokenType.EOF, None, length, length))
+    return tokens
