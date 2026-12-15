@@ -46,3 +46,47 @@ from .windows import WindowEvaluator
 __all__ = ["ExecutionContext", "Operator", "build_operator", "execute_plan", "rows_to_table"]
 
 Row = tuple[Any, ...]
+
+
+class ExecutionContext:
+    """State shared by the operators of one query execution.
+
+    ``tables`` maps the real table names used by :class:`Scan` nodes to
+    tables; ``outer`` is the stack of enclosing rows for correlated
+    subqueries; ``run_context`` (a :class:`~pipewright.core.RunContext`)
+    enables cooperative cancellation.
+    """
+
+    def __init__(self, tables: Mapping[str, Table] | None = None, *, run_context: Any = None) -> None:
+        self.tables = tables or {}
+        self.outer: list[Row] = []
+        self.run_context = run_context
+
+    def table(self, name: str) -> Table:
+        try:
+            return self.tables[name]
+        except KeyError:
+            raise QueryError(f"table {name!r} disappeared while the query was running") from None
+
+    def prepare(self, plan: PlanNode) -> Callable[[], list[Row]]:
+        """Build the operator tree for ``plan`` and return its row producer."""
+        return build_operator(plan, self).rows
+
+    def check_cancelled(self) -> None:
+        if self.run_context is not None:
+            self.run_context.check_cancelled()
+
+
+class Operator(abc.ABC):
+    """Physical counterpart of a plan node."""
+
+    def __init__(self, plan: PlanNode, ctx: ExecutionContext) -> None:
+        self.plan = plan
+        self.ctx = ctx
+
+    def compile(self, expr: Any) -> Compiled:
+        return compile_expr(expr, self.ctx)
+
+    @abc.abstractmethod
+    def rows(self) -> list[Row]:
+        """Produce all output rows."""
