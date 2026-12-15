@@ -93,3 +93,33 @@ def create_app(
     runs = RunManager(settings, catalog, hub, max_concurrent=max_concurrent_runs)
     api = Api(settings, catalog, runs, hub, pipelines_dir=directory.resolve(), jobs_path=Path(jobs_path) if jobs_path else None)
     return Service(api, token=token, cors_origins=cors_origins, title=title, owns_catalog=owns_catalog)
+
+
+def serve(
+    host: str = "127.0.0.1",
+    port: int = 8750,
+    *,
+    app: Service | None = None,
+    settings: Settings | None = None,
+    ready: Callable[[str], None] | None = None,
+    **options: Any,
+) -> None:
+    """Serve ``app`` (by default ``create_app(settings, **options)``) until interrupted.
+
+    ``ready`` is called with the server URL once the socket is listening.
+    The application is closed on the way out.
+    """
+    app = app or create_app(settings, **options)
+    try:
+        server = AppServer(app, host, port)
+    except BaseException:
+        app.close()
+        raise
+    if ready is not None:
+        ready(server.url)
+    log.info("serving on %s", server.url)
+    try:
+        server.serve_forever(poll_interval=0.25)
+    finally:
+        server.server_close()
+        app.close()
