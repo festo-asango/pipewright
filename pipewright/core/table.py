@@ -159,3 +159,59 @@ class Table:
 
     def slice(self, start: int, stop: int | None = None) -> "Table":
         return Table(self._schema, self._rows[start:stop], validate=False)
+
+    def take(self, indices: Iterable[int]) -> "Table":
+        return Table(self._schema, [self._rows[i] for i in indices], validate=False)
+
+    def batches(self, size: int) -> Iterator["Table"]:
+        if size <= 0:
+            raise ValueError("batch size must be positive")
+        for start in range(0, len(self._rows), size):
+            yield self.slice(start, start + size)
+
+    # -- column operations --------------------------------------------------
+
+    def select(self, names: Sequence[str]) -> "Table":
+        schema = self._schema.select(names)
+        return Table(schema, [{n: row[n] for n in names} for row in self._rows], validate=False)
+
+    def drop(self, names: Iterable[str]) -> "Table":
+        schema = self._schema.drop(names)
+        keep = schema.names
+        return Table(schema, [{n: row[n] for n in keep} for row in self._rows], validate=False)
+
+    def rename(self, mapping: Mapping[str, str]) -> "Table":
+        schema = self._schema.rename(mapping)
+        pairs = [(old, mapping.get(old, old)) for old in self.columns]
+        return Table(schema, [{new: row[old] for old, new in pairs} for row in self._rows], validate=False)
+
+    def with_column(
+        self,
+        name: str,
+        values: Sequence[Any] | Callable[[Row], Any],
+        dtype: DataType | str | None = None,
+    ) -> "Table":
+        """Add or replace a column from a sequence or a per-row function."""
+        if callable(values):
+            computed = [values(row) for row in self._rows]
+        else:
+            computed = list(values)
+            if len(computed) != len(self._rows):
+                raise SchemaError(
+                    f"column {name!r} has {len(computed)} values for {len(self._rows)} rows",
+                    details={"column": name},
+                )
+        resolved = DataType.parse(dtype) if dtype is not None else _infer_or_any(computed)
+        existing = self._schema.get(name)
+        field = existing.with_type(resolved) if existing else Field(name, resolved)
+        schema = self._schema.replace(field)
+        rows = []
+        for row, value in zip(self._rows, computed):
+            new_row = dict(row)
+            new_row[name] = value
+            rows.append(new_row)
+        if existing is None:
+            return Table(schema, rows, validate=False)
+        # keep column order consistent with the schema
+        names = schema.names
+        return Table(schema, [{n: r[n] for n in names} for r in rows], validate=False)
