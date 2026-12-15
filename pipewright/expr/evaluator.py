@@ -78,3 +78,62 @@ class Evaluator(NodeVisitor[Any]):
         return function
 
     # -- leaves ----------------------------------------------------------------------
+
+    def visit_Literal(self, node: Literal, row: Row) -> Any:
+        value = node.value
+        # Containers are copied so callers cannot mutate the tree's constants.
+        if isinstance(value, list):
+            return list(value)
+        if isinstance(value, dict):
+            return dict(value)
+        return value
+
+    def visit_Column(self, node: Column, row: Row) -> Any:
+        try:
+            return row[node.name]
+        except (KeyError, IndexError):
+            raise self._locate(runtime.missing_column(node.name, row), node) from None
+        except TypeError:
+            raise ExpressionError(f"rows must be mappings, not {type(row).__name__}") from None
+
+    def visit_Parameter(self, node: Parameter, row: Row) -> Any:
+        raise make_error(f"parameter ${node.name} has no value", self.source, node.pos if node.pos >= 0 else None)
+
+    # -- operators -------------------------------------------------------------------
+
+    def visit_Unary(self, node: Unary, row: Row) -> Any:
+        value = self.visit(node.operand, row)
+        try:
+            return runtime.UNARY[node.op](value)
+        except ExpressionError as exc:
+            raise self._locate(exc, node) from None
+
+    def visit_Not(self, node: Not, row: Row) -> Any:
+        return runtime.logical_not(self.visit(node.operand, row))
+
+    def visit_BoolOp(self, node: BoolOp, row: Row) -> Any:
+        if node.op == "and":
+            result: bool | None = True
+            for operand in node.operands:
+                value = runtime.truth(self.visit(operand, row))
+                if value is False:
+                    return False
+                if value is None:
+                    result = None
+            return result
+        result = False
+        for operand in node.operands:
+            value = runtime.truth(self.visit(operand, row))
+            if value is True:
+                return True
+            if value is None:
+                result = None
+        return result
+
+    def visit_BinaryOp(self, node: BinaryOp, row: Row) -> Any:
+        left = self.visit(node.left, row)
+        right = self.visit(node.right, row)
+        try:
+            return runtime.ARITHMETIC[node.op](left, right)
+        except ExpressionError as exc:
+            raise self._locate(exc, node) from None
