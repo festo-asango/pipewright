@@ -164,3 +164,49 @@ class PipelineStats:
         lines = [head]
         lines.extend("  " + "  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip() for row in rows)
         return "\n".join(lines)
+
+
+class RunHistory:
+    """Reads run manifests from a :class:`RunStore` and aggregates them."""
+
+    def __init__(self, store: RunStore | str) -> None:
+        self.store = store if isinstance(store, RunStore) else RunStore(store)
+
+    def attempts(self, pipeline: str, *, last: int | None = 20) -> list[tuple[str, str, list[StepResult]]]:
+        """``(run_id, status, step results)`` per finished attempt, newest run first."""
+        records: list[tuple[str, str, list[StepResult]]] = []
+        manifests = self.store.list_runs(pipeline)
+        for manifest in manifests[:last] if last is not None else manifests:
+            for attempt in reversed(manifest.get("history", [])):
+                results = [StepResult.from_dict(data) for data in attempt.get("steps", [])]
+                records.append((manifest["run_id"], attempt.get("status", "unknown"), results))
+        return records
+
+    def stats(self, pipeline: str, *, last: int | None = 20) -> PipelineStats:
+        """Aggregate the ``last`` runs of ``pipeline`` (all attempts of each run count)."""
+        stats = PipelineStats(pipeline)
+        for index, (run_id, status, results) in enumerate(self.attempts(pipeline, last=last)):
+            if index == 0:
+                stats.last_run_id, stats.last_status = run_id, status
+            stats.runs += 1
+            stats.statuses[status] = stats.statuses.get(status, 0) + 1
+            total = 0.0
+            for result in results:
+                stats.steps.setdefault(result.step_id, StepStats(result.step_id)).add(result)
+                total += result.duration
+            stats.durations.append(total)
+        return stats
+
+    def expected_durations(self, pipeline: str, *, last: int | None = 20) -> dict[str, float]:
+        """Median observed duration per step, for scheduling."""
+        return {name: s.median_duration for name, s in self.stats(pipeline, last=last).steps.items() if s.durations}
+
+    def pipelines(self) -> list[str]:
+        """Names of all pipelines with stored runs."""
+        return sorted({m.get("pipeline", "") for m in self.store.list_runs()} - {""})
+
+    def summary(self, pipelines: Iterable[str] | None = None, *, last: int | None = 20) -> str:
+        names = list(pipelines) if pipelines is not None else self.pipelines()
+        if not names:
+            return "no recorded runs"
+        return "\n\n".join(self.stats(name, last=last).format() for name in names)
