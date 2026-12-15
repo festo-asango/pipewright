@@ -129,3 +129,77 @@ class Literal(Expr):
 def literal(value: Any, dtype: DataType | None = None, *, pos: int = -1) -> Literal:
     """Build a :class:`Literal`, inferring its type from the Python value."""
     return Literal(value, dtype if dtype is not None else type_of(value), pos=pos)
+
+
+@dataclasses.dataclass(frozen=True)
+class Parameter(Expr):
+    """A query parameter: ``:name`` (``name`` set) or ``?`` (``index`` set)."""
+
+    name: str | None = None
+    index: int | None = None
+
+    def to_sql(self) -> str:
+        return f":{self.name}" if self.name is not None else "?"
+
+
+@dataclasses.dataclass(frozen=True)
+class ColumnRef(Expr):
+    """A possibly qualified column name such as ``t.amount``."""
+
+    parts: tuple[str, ...]
+
+    @property
+    def name(self) -> str:
+        return self.parts[-1]
+
+    @property
+    def qualifier(self) -> str | None:
+        return self.parts[-2] if len(self.parts) > 1 else None
+
+    def to_sql(self) -> str:
+        return ".".join(quote_identifier(p) for p in self.parts)
+
+
+@dataclasses.dataclass(frozen=True)
+class Star(Expr):
+    """``*`` or ``table.*`` in a select list."""
+
+    qualifier: str | None = None
+
+    def to_sql(self) -> str:
+        return f"{quote_identifier(self.qualifier)}.*" if self.qualifier else "*"
+
+
+@dataclasses.dataclass(frozen=True)
+class UnaryOp(Expr):
+    """Prefix operator: ``NOT``, ``-`` or ``+``."""
+
+    op: str
+    operand: Expr
+
+    @property
+    def precedence(self) -> int:
+        return _PRECEDENCE["NOT"] if self.op == "NOT" else _PRECEDENCE["*"] + 1
+
+    def to_sql(self) -> str:
+        if self.op == "NOT":
+            return f"NOT {_wrap(self.operand, self.precedence)}"
+        return f"{self.op}{_wrap(self.operand, self.precedence + 1)}"
+
+
+@dataclasses.dataclass(frozen=True)
+class BinaryOp(Expr):
+    """Infix operator: arithmetic, comparison, ``||``, ``AND`` or ``OR``."""
+
+    op: str
+    left: Expr
+    right: Expr
+
+    @property
+    def precedence(self) -> int:
+        return _PRECEDENCE[self.op]
+
+    def to_sql(self) -> str:
+        prec = self.precedence
+        # Left-associative: the right operand needs parentheses at equal precedence.
+        return f"{_wrap(self.left, prec)} {self.op} {_wrap(self.right, prec + 1)}"
