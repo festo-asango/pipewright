@@ -139,3 +139,60 @@ def _wrap(name: str, origin: str, exc: BaseException) -> PluginError:
     error = PluginError(f"cannot load plugin {name!r} ({origin}): {reason}", details={"plugin": name, "origin": origin})
     error.__cause__ = exc
     return error
+
+
+def load_path_plugins(specs: Iterable[str], *, base_dir: Path | None = None) -> list[Plugin]:
+    """Load plugins listed in ``settings.plugin_paths``."""
+    loaded = []
+    for spec in specs:
+        spec = str(spec).strip()
+        if not spec:
+            continue
+        try:
+            module = import_plugin_module(spec, base_dir=base_dir)
+            loaded.append(_activate(spec, "plugin_paths", module))
+        except Exception as exc:  # noqa: BLE001 - every failure is reported as a PluginError
+            raise _wrap(spec, "plugin_paths", exc) from exc
+    return loaded
+
+
+def entry_points(group: str = ENTRY_POINT_GROUP) -> list[importlib.metadata.EntryPoint]:
+    """Installed entry points of ``group``, de-duplicated by name."""
+    seen: dict[str, importlib.metadata.EntryPoint] = {}
+    for entry in importlib.metadata.entry_points(group=group):
+        seen.setdefault(entry.name, entry)
+    return [seen[name] for name in sorted(seen)]
+
+
+def load_entry_point_plugins(group: str = ENTRY_POINT_GROUP, *, skip: Sequence[str] = ()) -> list[Plugin]:
+    """Load every installed plugin advertised in the entry point ``group``."""
+    loaded = []
+    for entry in entry_points(group):
+        if entry.name in skip:
+            continue
+        origin = f"entry point {entry.value}"
+        try:
+            loaded.append(_activate(entry.name, "entry_point", entry.load()))
+        except Exception as exc:  # noqa: BLE001 - every failure is reported as a PluginError
+            raise _wrap(entry.name, origin, exc) from exc
+    return loaded
+
+
+def load_plugins(
+    paths: Iterable[str] = (),
+    *,
+    base_dir: Path | None = None,
+    use_entry_points: bool = True,
+    disabled: Sequence[str] = (),
+) -> list[Plugin]:
+    """Load configured plugin paths, then entry point plugins not in ``disabled``."""
+    plugins = load_path_plugins(paths, base_dir=base_dir)
+    if use_entry_points:
+        plugins.extend(load_entry_point_plugins(skip=disabled))
+    return plugins
+
+
+def loaded_plugins() -> list[Plugin]:
+    """Plugins activated so far in this process."""
+    with _lock:
+        return sorted(_activated.values(), key=lambda p: (p.origin, p.name))
