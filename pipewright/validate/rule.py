@@ -519,3 +519,22 @@ def bind_schema(expression: str, schema: Schema | None, option: str, rule: str) 
         return compile_expr(expression, schema)
     except ExpressionError as exc:
         raise ConfigError(f"{rule}: invalid {option} expression: {exc}", details={option: expression}) from exc
+
+
+def _same(value: Any, default: Any) -> bool:
+    try:
+        return bool(value == default)
+    except Exception:  # noqa: BLE001 - incomparable option values are simply "different"
+        return False
+
+
+def _config_value(value: Any) -> Any:
+    if isinstance(value, tuple):
+        return [_config_value(v) for v in value]
+    if isinstance(value, Schema):
+        return value.to_dict()
+    if isinstance(value, Table):
+        return value.to_dicts()
+    if isinstance(value, enum.Enum):
+        return value.value
+    return value
