@@ -62,3 +62,66 @@ def test_fail_on_policies(table, suite, policy, raises):
         assert info.value.details["fail_on"] == policy
     else:
         assert not validator.validate(table).passed
+
+
+def test_policies_only_count_matching_severities(table):
+    soft = Suite([{"type": "range", "column": "amount", "min": 0, "severity": "warning"}])
+    report = Validator(soft, fail_on="error").validate(table)
+    assert report.passed and not report.clean
+    assert report.passes("error") and not report.passes("warning")
+    with pytest.raises(ValidationFailed, match="range:amount"):
+        Validator(soft, fail_on="warning").validate(table)
+
+
+def test_invalid_policy():
+    with pytest.raises(ConfigError, match="fail_on"):
+        check_policy("sometimes")
+    assert check_policy("WARN") == "warning"
+
+
+def test_fail_fast_stops_after_first_error(table):
+    suite = Suite([
+        {"type": "unique", "column": "id"},
+        {"type": "not_null", "column": "id"},
+    ])
+    report = Validator(suite, fail_fast=True).run(table)
+    assert len(report) == 1 and report.stopped_early
+
+
+def test_failing_rows_by_severity(table, suite):
+    report = Validator(suite).run(table)
+    assert report.failing_rows() == {1: ["unique:id"], 2: ["unique:id"]}
+    assert report.failing_rows("info") == {
+        1: ["unique:id", "range:amount"],
+        2: ["unique:id", "allowed_values:status"],
+    }
+    assert report.invalid_row_count("warning") == 2
+
+
+def test_report_serialisation(table, suite):
+    report = Validator(suite, dataset="orders").run(table)
+    data = json.loads(report.to_json())
+    assert data["dataset"] == "orders" and data["passed"] is False
+    assert len(data["results"]) == 4
+    assert len(report.to_dict(include_passed=False)["results"]) == 3
+    assert data["results"][1]["failing_indices"] == [1, 2]
+
+
+def test_text_rendering(table):
+    report = Validator([{"type": "not_null", "column": "id"}], dataset="orders").run(table)
+    text = report.to_text()
+    assert text.startswith("Validation PASSED: suite 'suite' on orders (3 rows")
+    assert "rules: 1  passed: 1  failed: 0" in text
+
+
+def test_missing_columns_are_failures_not_exceptions(table):
+    report = validate(table, [{"type": "not_null", "column": "nope"}])
+    assert not report.passed
+    assert report.errored[0].rule_id == "not_null:nope"
+    assert report.summary()["errored"] == 1
+
+
+def test_helpers(table):
+    assert check(table, {"type": "unique", "column": "id"}).failing_indices == [1, 2]
+    with pytest.raises(ValidationFailed):
+        validate(table, [{"type": "unique", "column": "id"}], fail_on="error")
