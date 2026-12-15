@@ -58,3 +58,88 @@ class RunProgress:
         self._bar: ProgressBar | None = None
         self._lock = threading.RLock()
         self._subs: list[Subscription] = [bus.subscribe("run.*", self.handle), bus.subscribe("step.*", self.handle)]
+
+    @classmethod
+    def for_output(cls, bus: EventBus, output: Output, *, verbose: bool = False) -> "RunProgress":
+        return cls(bus, output.stderr, color=output.error_color, verbose=verbose)
+
+    # Rendering
+
+    def _paint(self, text: str, fg: str, **attributes: bool) -> str:
+        return style(text, fg, enabled=self.color, **attributes)
+
+    def _line(self, text: str) -> None:
+        """Print a line, keeping a live bar (if any) below it."""
+        if self._bar is not None and self.interactive:
+            self.stream.write("\r\x1b[K" + text + "\n")
+            self.stream.write("\r" + self._bar.render())
+        else:
+            self.stream.write(text + "\n")
+        self.stream.flush()
+
+    def _label(self) -> str:
+        if not self._running:
+            return ""
+        shown = ", ".join(self._running[:3])
+        return shown + (f" +{len(self._running) - 3}" if len(self._running) > 3 else "")
+
+    def _advance(self) -> None:
+        self.finished += 1
+        if self._bar is not None:
+            self._bar.label = self._label()
+            self._bar.set(self.finished)
+
+    # Events
+
+    def handle(self, event: Event) -> None:
+        """Update the display for one run or step event."""
+        with self._lock:
+            handler = getattr(self, "_on_" + event.kind.replace(".", "_"), None)
+            if handler is not None:
+                handler(event.payload)
+
+    def _on_run_started(self, p: dict[str, Any]) -> None:
+        self.total = len(p.get("steps") or [])
+        steps = f"{self.total} step{'s' if self.total != 1 else ''}"
+        self._line(f"{self._paint('run', 'cyan', bold=True)} {p.get('run_id')}: {p.get('pipeline')} ({steps}, {p.get('executor')})")
+        if self.interactive and self.total:
+            self._bar = ProgressBar(self.total, unit="steps", stream=self.stream, interactive=True, color=self.color)
+
+    def _on_step_started(self, p: dict[str, Any]) -> None:
+        self._running.append(str(p.get("step")))
+        if self._bar is not None:
+            self._bar.label = self._label()
+            self._bar.set(self.finished)
+        elif self.verbose:
+            self._line(f"  {self._paint('>', 'cyan')} {p.get('step')} ({p.get('kind')}: {p.get('component')})")
+
+    def _done(self, step: Any) -> None:
+        if step in self._running:
+            self._running.remove(step)
+
+    def _on_step_finished(self, p: dict[str, Any]) -> None:
+        self._done(p.get("step"))
+        flag = " [cached]" if p.get("cached") else (" [restored]" if p.get("restored") else "")
+        if not self.interactive or self.verbose:
+            self._line(f"  {self._paint('ok', 'green', bold=True)} {p.get('step')} in {p.get('duration', 0):.3f}s{_rows(p)}{flag}")
+        for warning in p.get("warnings") or ():
+            self._line(f"  {self._paint('warning', 'yellow')} {p.get('step')}: {warning}")
+        self._advance()
+
+    def _on_step_failed(self, p: dict[str, Any]) -> None:
+        self._done(p.get("step"))
+        self.failures.append(str(p.get("step")))
+        attempts = p.get("attempts") or 1
+        tries = f" after {attempts} attempts" if attempts > 1 else ""
+        self._line(f"  {self._paint('FAILED', 'red', bold=True)} {p.get('step')}{tries}: {p.get('error')}")
+        self._advance()
+
+    def _on_step_skipped(self, p: dict[str, Any]) -> None:
+        if self.verbose:
+            self._line(f"  {self._paint('-', 'yellow')} {p.get('step')} {p.get('status', 'skipped')}: {p.get('reason')}")
+        if self.total:
+            self._advance()
+
+    def _on_step_retry(self, p: dict[str, Any]) -> None:
+        delay = p.get("delay") or 0
+        self._line(f"  {self._paint('retry', 'yellow')} {p.get('step')} attempt {p.get('attempt')} failed ({p.get('error')}); retrying in {delay:g}s")
