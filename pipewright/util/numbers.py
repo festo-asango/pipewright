@@ -177,3 +177,55 @@ def format_percent(value: Number, *, precision: int = 1, ratio: bool = True, sig
     number = float(value) * (100 if ratio else 1)
     sign = "+" if signed and number > 0 else ""
     return f"{sign}{_fixed(number, precision, strip_zeros)}%"
+
+
+def _quantize(value: Number, ndigits: int, rounding: str) -> decimal.Decimal:
+    number = value if isinstance(value, decimal.Decimal) else decimal.Decimal(repr(value) if isinstance(value, float) else value)
+    exponent = decimal.Decimal(1).scaleb(-ndigits)
+    return number.quantize(exponent, rounding=rounding)
+
+
+def _restore_type(original: Number, rounded: decimal.Decimal) -> Number:
+    if isinstance(original, decimal.Decimal):
+        return rounded
+    if isinstance(original, int):
+        return int(rounded)
+    return float(rounded)
+
+
+def round_half_up(value: Number, ndigits: int = 0) -> Number:
+    """Round with ties away from zero, using the shortest decimal repr of floats.
+
+    ``round_half_up(0.5) == 1.0``, ``round_half_up(-2.5) == -3.0`` and
+    ``round_half_up(2.675, 2) == 2.68``.  Negative ``ndigits`` round to tens,
+    hundreds and so on.  The result has the input's type.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return value
+    return _restore_type(value, _quantize(value, ndigits, decimal.ROUND_HALF_UP))
+
+
+def round_half_even(value: Number, ndigits: int = 0) -> Number:
+    """Banker's rounding (ties to even) on the decimal value: ``2.5 -> 2.0``, ``3.5 -> 4.0``."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return value
+    return _restore_type(value, _quantize(value, ndigits, decimal.ROUND_HALF_EVEN))
+
+
+def safe_round(value: Number | None, ndigits: int = 0, *, mode: str = "half_even") -> Number | None:
+    """Round ``value`` with the named ``mode`` (``"half_even"`` or ``"half_up"``); ``None`` passes through."""
+    if value is None:
+        return None
+    if mode == "half_even":
+        return round_half_even(value, ndigits)
+    if mode == "half_up":
+        return round_half_up(value, ndigits)
+    raise ConfigError(f"unknown rounding mode {mode!r}; expected 'half_even' or 'half_up'", details={"mode": mode})
+
+
+def ordinal_suffix(n: int) -> str:
+    """English ordinal suffix: ``1 -> "st"``, ``12 -> "th"``, ``23 -> "rd"``."""
+    n = abs(int(n))
+    if 11 <= n % 100 <= 13:
+        return "th"
+    return {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
