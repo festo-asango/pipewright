@@ -203,3 +203,68 @@ class BinaryOp(Expr):
         prec = self.precedence
         # Left-associative: the right operand needs parentheses at equal precedence.
         return f"{_wrap(self.left, prec)} {self.op} {_wrap(self.right, prec + 1)}"
+
+
+@dataclasses.dataclass(frozen=True)
+class SortItem(Node):
+    """An ``ORDER BY`` key.  ``nulls_first=None`` means the default placement."""
+
+    expr: Expr
+    descending: bool = False
+    nulls_first: bool | None = None
+
+    @property
+    def effective_nulls_first(self) -> bool:
+        """Nulls sort as the largest value: last ascending, first descending."""
+        return self.descending if self.nulls_first is None else self.nulls_first
+
+    def to_sql(self) -> str:
+        text = self.expr.to_sql()
+        if self.descending:
+            text += " DESC"
+        if self.nulls_first is not None:
+            text += " NULLS FIRST" if self.nulls_first else " NULLS LAST"
+        return text
+
+
+@dataclasses.dataclass(frozen=True)
+class WindowSpec(Node):
+    """The ``OVER (...)`` clause of a window function call."""
+
+    partition_by: tuple[Expr, ...] = ()
+    order_by: tuple[SortItem, ...] = ()
+
+    def to_sql(self) -> str:
+        parts = []
+        if self.partition_by:
+            parts.append("PARTITION BY " + ", ".join(e.to_sql() for e in self.partition_by))
+        if self.order_by:
+            parts.append("ORDER BY " + ", ".join(s.to_sql() for s in self.order_by))
+        return " ".join(parts)
+
+
+@dataclasses.dataclass(frozen=True)
+class FunctionCall(Expr):
+    """A scalar, aggregate or window function call.
+
+    ``star`` marks ``COUNT(*)``; ``distinct`` marks ``f(DISTINCT x)`` and
+    ``window`` holds the ``OVER`` clause.  Names are stored in lower case.
+    """
+
+    name: str
+    args: tuple[Expr, ...] = ()
+    distinct: bool = False
+    star: bool = False
+    window: WindowSpec | None = None
+
+    def to_sql(self) -> str:
+        if self.star:
+            inner = "*"
+        else:
+            inner = ", ".join(a.to_sql() for a in self.args)
+            if self.distinct:
+                inner = "DISTINCT " + inner
+        text = f"{self.name}({inner})"
+        if self.window is not None:
+            text += f" OVER ({self.window.to_sql()})"
+        return text
