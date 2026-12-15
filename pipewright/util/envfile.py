@@ -132,3 +132,24 @@ def parse_env(text: str, *, environ: Mapping[str, str] | None = None, expand: bo
             line += 1
         result[key] = value
     return result
+
+
+def _check_trailing(trailing: str, line: int, origin: str) -> None:
+    trailing = trailing.strip()
+    if trailing and not trailing.startswith("#"):
+        raise EnvFileError(f"unexpected text after closing quote: {trailing!r}", line=line, origin=origin)
+
+
+def find_env_file(start: str | os.PathLike[str] = ".", name: str = ".env", *, max_levels: int = 32) -> Path | None:
+    """Search ``start`` and its parents for ``name``; returns the first match or ``None``."""
+    current = Path(start).resolve()
+    if current.is_file():
+        current = current.parent
+    for _ in range(max_levels):
+        candidate = current / name
+        if candidate.is_file():
+            return candidate
+        if current.parent == current:
+            return None
+        current = current.parent
+    return None
