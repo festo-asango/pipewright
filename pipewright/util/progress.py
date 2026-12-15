@@ -130,3 +130,43 @@ class ProgressBar:
         percent = f"{fraction * 100:3.0f}%"
         available = (self.width or min(terminal_width(), 100)) - visible_width(prefix + percent + stats) - 3
         return f"{prefix}{percent} |{self._bar(fraction, max(10, available))}|{stats}"
+
+    def _bar(self, fraction: float, width: int) -> str:
+        eighths = "▏▎▍▌▋▊▉"
+        filled = fraction * width
+        full = int(filled)
+        partial = int((filled - full) * 8)
+        bar = "█" * full + (eighths[partial - 1] if partial and full < width else "")
+        bar = pad(bar, width)
+        if self._color:
+            done = Style(fg="green" if fraction >= 1 else "cyan")
+            return done.apply(bar[: len(bar.rstrip())], enabled=True) + bar[len(bar.rstrip()) :]
+        return bar
+
+    def close(self) -> None:
+        """Draw the final state and move to a new line."""
+        with self._lock:
+            if self._closed:
+                return
+            if self.interactive:
+                self._maybe_render(self._clock(), force=True)
+                self._write("\n")
+            elif not self.total or self._last_decile < 10:
+                self._maybe_render(self._clock(), force=True)
+            self._closed = True
+
+    def __enter__(self) -> "ProgressBar":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+
+def track(iterable: Iterable[T], total: int | None = None, **options: Any) -> Iterator[T]:
+    """Iterate while displaying a :class:`ProgressBar`; ``total`` defaults to ``len(iterable)``."""
+    if total is None and hasattr(iterable, "__len__"):
+        total = len(iterable)  # type: ignore[arg-type]
+    with ProgressBar(total, **options) as bar:
+        for item in iterable:
+            yield item
+            bar.update()
