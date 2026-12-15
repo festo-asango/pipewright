@@ -26,3 +26,21 @@ contracts between subsystems. In short:
   `declare_components` and re-exports names with `lazy_exports`. When you add
   a component, add its name to the declaration as well; the consistency test
   in `tests/core/test_lazy.py` fails otherwise.
+
+## Workflow
+
+1. Branch from `main` using `<area>/<short-description>`, e.g.
+   `transforms/rolling-windows`.
+2. Keep pull requests focused (roughly 200-800 lines) and prefix titles with
+   the area: `io: add fixed-width sink`.
+3. Add tests under `tests/<area>/` for behaviour you add or change.
+4. Run `make test` before opening the pull request.
+5. Pull requests are merged with merge commits so the branch history stays
+   visible.
+
+## Style
+
+* Type hints on public functions and classes.
+* Docstrings explaining behaviour and edge cases, not restating the code.
+* Raise subclasses of `pipewright.core.errors.PipewrightError` with messages
+  that name the offending column, option or step.
