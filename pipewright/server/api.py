@@ -215,3 +215,42 @@ class Api:
         else:
             records = self.catalog.datasets.list(tag=request.arg("tag"), owner=request.arg("owner"))
         return Response.json({"datasets": [r.to_dict() for r in records]})
+
+    def show_dataset(self, request: Request) -> Response:
+        return Response.json(self.catalog.describe_dataset(request.params["name"]))
+
+    def _read_dataset(self, name: str, limit: int | None = None) -> Any:
+        record = self.catalog.datasets.get(name)
+        if not record.location:
+            raise ConfigError(f"dataset {name!r} has no location to read from", details={"dataset": name})
+        return read_input(record.location, record.format or None, limit=limit)
+
+    def preview_dataset(self, request: Request) -> Response:
+        rows = min(max(request.arg("rows", 20, int), 1), MAX_ROWS)
+        table = self._read_dataset(request.params["name"], limit=rows)
+        return Response.json({"dataset": request.params["name"], **_table_payload(table, rows)})
+
+    def lineage(self, request: Request) -> Response:
+        name = request.params["name"]
+        direction = request.arg("direction", "both")
+        if direction not in ("both", "upstream", "downstream"):
+            raise HTTPError(400, "direction must be both, upstream or downstream", code="bad_parameter")
+        depth = request.arg("depth", None, int)
+        graph = self.catalog.lineage.graph()
+        if name not in graph:
+            self.catalog.datasets.get(name)
+            return Response.json({"dataset": name, "upstream": {}, "downstream": {}, "producers": [], "consumers": [], "edges": []})
+        upstream = graph.upstream(name, depth=depth) if direction != "downstream" else {}
+        downstream = graph.downstream(name, depth=depth) if direction != "upstream" else {}
+        keep = {name, *upstream, *downstream}
+        edges = [e.to_dict() for e in graph.edges if e.source in keep and e.target in keep]
+        return Response.json(
+            {
+                "dataset": name,
+                "upstream": upstream,
+                "downstream": downstream,
+                "producers": graph.producers(name),
+                "consumers": graph.consumers(name),
+                "edges": edges,
+            }
+        )
