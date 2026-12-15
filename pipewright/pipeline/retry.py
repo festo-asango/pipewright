@@ -264,3 +264,74 @@ def exception_names(exc: BaseException) -> set[str]:
 
 
 NO_RETRY = RetryPolicy()
+
+
+class RetryExhausted(PipelineError):
+    """Raised by :func:`call_with_retry` when the last allowed attempt failed."""
+
+    code = "retry_exhausted"
+
+    def __init__(self, last_error: BaseException, attempts: int, history: list["AttemptRecord"]) -> None:
+        super().__init__(
+            f"gave up after {attempts} attempt(s): {last_error}",
+            details={"attempts": attempts, "error_type": type(last_error).__name__},
+        )
+        self.last_error = last_error
+        self.attempts = attempts
+        self.history = history
+
+
+@dataclasses.dataclass(frozen=True)
+class AttemptRecord:
+    """One failed attempt: its number, the error and the delay that followed."""
+
+    attempt: int
+    error: BaseException
+    delay: float
+    duration: float
+
+
+RetryCallback = Callable[[int, BaseException, float], None]
+
+
+def call_with_retry(
+    fn: Callable[[int], T],
+    policy: RetryPolicy | None,
+    *,
+    on_retry: RetryCallback | None = None,
+    cancel_token: CancelToken | None = None,
+    rng: random.Random | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> tuple[T, int]:
+    """Call ``fn(attempt)`` until it succeeds or the policy gives up.
+
+    Returns ``(result, attempts)``.  Before each retry ``on_retry(attempt,
+    error, delay)`` is called.  Waiting honours ``cancel_token``: a
+    cancellation during backoff raises :class:`Cancelled`.  When no further
+    attempt is allowed, :class:`RetryExhausted` wraps the last error; errors
+    the policy does not match propagate unchanged after one attempt.
+    """
+    policy = policy or NO_RETRY
+    history: list[AttemptRecord] = []
+    attempt = 0
+    while True:
+        attempt += 1
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+        started = time.perf_counter()
+        try:
+            return fn(attempt), attempt
+        except Cancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - policy decides what to retry
+            elapsed = time.perf_counter() - started
+            if not policy.should_retry(exc, attempt):
+                if attempt == 1 and not policy.matches(exc):
+                    raise
+                history.append(AttemptRecord(attempt, exc, 0.0, elapsed))
+                raise RetryExhausted(exc, attempt, history) from exc
+            delay = policy.compute_delay(attempt, rng)
+            history.append(AttemptRecord(attempt, exc, delay, elapsed))
+            if on_retry is not None:
+                on_retry(attempt, exc, delay)
+            _wait(delay, cancel_token, sleep)
