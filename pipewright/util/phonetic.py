@@ -132,3 +132,12 @@ def metaphone(word: str, max_length: int | None = None) -> str:
             out.append(_DIRECT.get(ch, ch))
     key = "".join(out)
     return key[:max_length] if max_length is not None else key
+
+
+def phonetic_key(word: str, algorithm: str = "soundex") -> str:
+    """Encode ``word`` with the named algorithm (``"soundex"`` or ``"metaphone"``)."""
+    if algorithm == "soundex":
+        return soundex(word)
+    if algorithm == "metaphone":
+        return metaphone(word)
+    raise ConfigError(f"unknown phonetic algorithm {algorithm!r}; expected 'soundex' or 'metaphone'", details={"algorithm": algorithm})
