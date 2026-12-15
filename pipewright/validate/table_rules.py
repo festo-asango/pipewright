@@ -170,3 +170,63 @@ class SchemaRule(Rule):
             if nulls:
                 counts[field.name] = nulls
         return counts
+
+
+@register_rule("expression", aliases=("expr", "check"))
+class ExpressionRule(RowRule):
+    """Each row satisfies a boolean expression, e.g. ``"end_date >= start_date"``.
+
+    SQL ``CHECK`` constraints treat an unknown (null) outcome as success;
+    here ``null_result`` decides (``"fail"`` by default, or ``"pass"``).
+    Rows whose evaluation raises an error fail and the first error message is
+    kept in the result details.
+    """
+
+    name = "expression"
+
+    def __init__(self, expression: str, *, null_result: str = "fail", **common: Any) -> None:
+        if not isinstance(expression, str) or not expression.strip():
+            raise ConfigError("expression: 'expression' must be a non-empty string")
+        if null_result not in ("fail", "pass"):
+            raise ConfigError(f"expression: null_result must be 'fail' or 'pass', got {null_result!r}")
+        self.expression = expression
+        self.null_result = null_result
+        self._compiled: CompiledExpr = bind_schema(expression, None, "expression", self.name)
+        self._first_error: str | None = None
+        super().__init__(**common)
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        return tuple(sorted(self._compiled.columns))
+
+    @property
+    def rule_id(self) -> str:
+        return self.id or f"{self.name}:{self.expression}"
+
+    def row_passes(self, row: Row) -> bool:
+        try:
+            outcome = self._compiled.evaluate(row)
+        except (ExpressionError, TypeError, ValueError, ArithmeticError) as exc:
+            if self._first_error is None:
+                self._first_error = str(exc)
+            return False
+        if outcome is None:
+            return self.null_result == "pass"
+        return bool(outcome)
+
+    def offending_value(self, row: Row) -> Any:
+        return {name: row[name] for name in self.columns}
+
+    def describe_failure(self, failing: int, checked: int) -> str:
+        return f"{failing} of {checked} rows violate {self.expression!r}"
+
+    def describe_success(self, checked: int) -> str:
+        return f"all {checked} rows satisfy {self.expression!r}"
+
+    def evaluate(self, table: Table, indices: Sequence[int]) -> CheckResult:
+        self._first_error = None
+        result = super().evaluate(table, indices)
+        result.expected = self.expression
+        if self._first_error is not None:
+            result.details["first_error"] = self._first_error
+        return result
