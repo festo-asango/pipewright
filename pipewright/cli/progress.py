@@ -143,3 +143,29 @@ class RunProgress:
     def _on_step_retry(self, p: dict[str, Any]) -> None:
         delay = p.get("delay") or 0
         self._line(f"  {self._paint('retry', 'yellow')} {p.get('step')} attempt {p.get('attempt')} failed ({p.get('error')}); retrying in {delay:g}s")
+
+    def _on_run_finished(self, p: dict[str, Any]) -> None:
+        if self._bar is not None:
+            self._bar.label = ""
+            self._bar.close()
+            self._bar = None
+        status = str(p.get("status", ""))
+        color = "green" if status == "succeeded" else ("red" if status == "failed" else "yellow")
+        counts = ", ".join(f"{n} {s}" for s, n in sorted((p.get("counts") or {}).items()))
+        self._line(f"{self._paint(status.upper(), color, bold=True)} in {p.get('duration', 0):.3f}s ({counts})")
+
+    def close(self) -> None:
+        """Stop listening and finish a bar left open by an interrupted run."""
+        with self._lock:
+            for sub in self._subs:
+                sub.cancel()
+            self._subs.clear()
+            if self._bar is not None:
+                self._bar.close()
+                self._bar = None
+
+    def __enter__(self) -> "RunProgress":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
