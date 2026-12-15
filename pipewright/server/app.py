@@ -185,3 +185,11 @@ class RunningServer:
 
     def __exit__(self, *exc: object) -> None:
         self.stop()
+
+
+def start_in_thread(app: App, host: str = "127.0.0.1", port: int = 0) -> RunningServer:
+    """Serve ``app`` from a daemon thread; port 0 picks a free port."""
+    server = AppServer(app, host, port)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, name="pipewright-server", daemon=True)
+    thread.start()
+    return RunningServer(server, thread)
