@@ -78,3 +78,64 @@ def _import_file(path: Path) -> types.ModuleType:
         sys.modules.pop(module_name, None)
         raise
     return module
+
+
+def _import_directory(path: Path) -> types.ModuleType:
+    """Import a package directory by putting its parent on ``sys.path``."""
+    if not (path / "__init__.py").is_file():
+        raise PluginError(f"plugin directory {path} is not a Python package (no __init__.py)", details={"plugin": str(path)})
+    parent = str(path.parent)
+    if parent not in sys.path:
+        sys.path.insert(0, parent)
+    return importlib.import_module(path.name)
+
+
+def import_plugin_module(spec: str, *, base_dir: Path | None = None) -> types.ModuleType:
+    """Import the module named or located by ``spec``."""
+    if _is_path(spec):
+        path = Path(spec).expanduser()
+        if not path.is_absolute() and base_dir is not None:
+            path = base_dir / path
+        path = path.resolve()
+        if not path.exists():
+            raise PluginError(f"plugin path {spec!r} does not exist (looked at {path})", details={"plugin": spec})
+        return _import_directory(path) if path.is_dir() else _import_file(path)
+    return importlib.import_module(spec)
+
+
+def _activate(name: str, origin: str, target: Any) -> Plugin:
+    """Run the plugin's CLI hook (once per process) and describe it."""
+    key = f"{origin}:{name}"
+    with _lock:
+        if key in _activated:
+            return _activated[key]
+    before = set(COMMANDS.names())
+    if isinstance(target, types.ModuleType):
+        hook = getattr(target, CLI_HOOK, None)
+        if hook is not None:
+            if not callable(hook):
+                raise PluginError(f"plugin {name!r}: {CLI_HOOK} must be callable", details={"plugin": name})
+            hook(COMMANDS)
+        module = target.__name__
+    elif callable(target):
+        target()
+        module = getattr(target, "__module__", "") or ""
+    else:
+        raise PluginError(
+            f"plugin {name!r} must be a module or a callable, not {type(target).__name__}",
+            details={"plugin": name, "origin": origin},
+        )
+    plugin = Plugin(name, origin, module, tuple(sorted(set(COMMANDS.names()) - before)))
+    with _lock:
+        _activated[key] = plugin
+    log.debug("loaded plugin %s from %s (commands: %s)", name, origin, ", ".join(plugin.commands) or "none")
+    return plugin
+
+
+def _wrap(name: str, origin: str, exc: BaseException) -> PluginError:
+    if isinstance(exc, PluginError):
+        return exc
+    reason = exc.message if isinstance(exc, PipewrightError) else f"{type(exc).__name__}: {exc}"
+    error = PluginError(f"cannot load plugin {name!r} ({origin}): {reason}", details={"plugin": name, "origin": origin})
+    error.__cause__ = exc
+    return error
