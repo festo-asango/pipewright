@@ -174,3 +174,63 @@ def check_ratio_option(value: Any, option: str, rule: str) -> float | None:
             details={"rule": rule, "option": option},
         )
     return number
+
+
+def check_number_option(value: Any, option: str, rule: str) -> float | None:
+    """Validate an optional numeric option."""
+    if value is None:
+        return None
+    number = as_float(value)
+    if number is None:
+        raise ConfigError(f"{rule}: option {option!r} must be a number, got {value!r}", details={"rule": rule, "option": option})
+    return number
+
+
+def format_value(value: Any, max_length: int = 60) -> str:
+    """Short human-readable rendering used in messages and text reports."""
+    if value is None:
+        return "null"
+    if isinstance(value, float) and math.isnan(value):
+        return "NaN"
+    if isinstance(value, str):
+        text = repr(value)
+    elif isinstance(value, (_dt.date, _dt.time)):
+        text = value.isoformat()
+    elif isinstance(value, _dt.timedelta):
+        text = str(value)
+    elif isinstance(value, float):
+        text = f"{value:.6g}"
+    else:
+        text = repr(value) if isinstance(value, (bytes, tuple, list, dict)) else str(value)
+    if len(text) > max_length:
+        text = text[: max_length - 3] + "..."
+    return text
+
+
+def jsonable(value: Any) -> Any:
+    """Convert ``value`` into something :func:`json.dumps` accepts losslessly enough."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        if math.isnan(value):
+            return None
+        if math.isinf(value):
+            return "inf" if value > 0 else "-inf"
+        return value
+    if isinstance(value, decimal.Decimal):
+        return str(value)
+    if isinstance(value, (_dt.date, _dt.time)):
+        return value.isoformat()
+    if isinstance(value, _dt.timedelta):
+        return value.total_seconds()
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).hex()
+    if isinstance(value, Mapping):
+        return {str(k): jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [jsonable(v) for v in value]
+    if hasattr(value, "to_dict"):
+        return jsonable(value.to_dict())
+    if hasattr(value, "value") and isinstance(getattr(value, "value"), str):
+        return value.value
+    return repr(value)
