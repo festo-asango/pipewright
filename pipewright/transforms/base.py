@@ -159,3 +159,33 @@ class MultiTableTransform(_Describable, MultiInputTransform):
 
 
 # -- option validation -------------------------------------------------------
+
+
+def as_list(value: Any, option: str, *, allow_empty: bool = True) -> list[str]:
+    """Normalise a column-name option given as a string or a sequence of strings."""
+    if value is None:
+        items: list[str] = []
+    elif isinstance(value, str):
+        items = [value]
+    elif isinstance(value, Iterable) and not isinstance(value, Mapping):
+        items = list(value)
+    else:
+        raise TransformError(f"option {option!r} must be a column name or a list of names", details={option: value})
+    for item in items:
+        if not isinstance(item, str) or not item:
+            raise TransformError(f"option {option!r} must contain non-empty strings", details={option: value})
+    if not allow_empty and not items:
+        raise TransformError(f"option {option!r} must name at least one column")
+    return items
+
+
+def check_choice(value: Any, choices: Iterable[str], option: str) -> str:
+    """Validate an enumerated option (case-insensitive) and return it lower-cased."""
+    allowed = list(choices)
+    normalised = str(value).strip().lower() if value is not None else ""
+    if normalised not in allowed:
+        raise TransformError(
+            f"option {option!r} must be one of {', '.join(allowed)}; got {value!r}",
+            details={option: value, "allowed": allowed},
+        )
+    return normalised
