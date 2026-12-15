@@ -194,3 +194,67 @@ class EasterRule(HolidayRule):
 
     def to_dict(self) -> dict[str, Any]:
         return {"rule": "easter", "offset": self.offset, "name": self.name}
+
+
+def rule_from_dict(data: Mapping[str, Any]) -> HolidayRule:
+    kind = data.get("rule")
+    if kind == "fixed":
+        return FixedDateRule(data["month"], data["day"], data.get("name", ""), observance=data.get("observance", "none"))
+    if kind == "nth_weekday":
+        return NthWeekdayRule(data["month"], data["weekday"], data["n"], data.get("name", ""))
+    if kind == "easter":
+        return EasterRule(data.get("offset", 0), data.get("name", ""))
+    raise SchedulerError(f"unknown holiday rule {kind!r}; expected fixed, nth_weekday or easter")
+
+
+class HolidayCalendar(Calendar):
+    """Explicit holiday dates plus yearly rules."""
+
+    kind = "holidays"
+
+    def __init__(
+        self,
+        name: str = "holidays",
+        dates: Mapping[_dt.date | str, str] | Iterable[_dt.date | str] = (),
+        rules: Iterable[HolidayRule] = (),
+    ) -> None:
+        super().__init__(name)
+        self._dates: dict[_dt.date, str] = {}
+        self._rules: list[HolidayRule] = list(rules)
+        self._year_cache: dict[int, dict[_dt.date, str]] = {}
+        items = dates.items() if isinstance(dates, Mapping) else ((d, "") for d in dates)
+        for day, label in items:
+            self.add(day, label)
+
+    def add(self, day: _dt.date | str, name: str = "") -> None:
+        self._dates[_as_date(day)] = name or "holiday"
+        self._year_cache.clear()
+
+    def add_rule(self, rule: HolidayRule) -> None:
+        self._rules.append(rule)
+        self._year_cache.clear()
+
+    def holidays(self, year: int) -> dict[_dt.date, str]:
+        """All holidays falling in ``year``, sorted by date."""
+        cached = self._year_cache.get(year)
+        if cached is None:
+            found = {d: n for d, n in self._dates.items() if d.year == year}
+            for candidate_year in (year - 1, year, year + 1):  # observance can cross a year boundary
+                for rule in self._rules:
+                    for day in rule.dates(candidate_year):
+                        if day.year == year:
+                            found.setdefault(day, rule.name)
+            cached = dict(sorted(found.items()))
+            self._year_cache[year] = cached
+        return cached
+
+    def is_excluded(self, day: _dt.date) -> bool:
+        return day in self.holidays(day.year)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "type": self.kind,
+            "name": self.name,
+            "dates": {d.isoformat(): n for d, n in sorted(self._dates.items())},
+            "rules": [rule.to_dict() for rule in self._rules],
+        }
