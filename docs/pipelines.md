@@ -143,3 +143,9 @@ The runner publishes `run.started`, `step.started`, `step.finished`,
 `step.failed`, `step.skipped`, `step.retry` and `run.finished` on the run
 context's event bus. The catalog's `CatalogRecorder` subscribes to these to
 record runs, step metrics and lineage; the CLI uses them for progress output.
+
+## Planning without running
+
+`pipewright plan pipeline.toml` prints the execution order, the parallel
+levels and the steps that would be skipped, and can export the graph as
+Graphviz DOT or Mermaid.
