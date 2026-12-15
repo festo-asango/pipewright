@@ -54,3 +54,81 @@ _NOT = 30
 _BOOL_PRECEDENCE = {"and": 20, "or": 10}
 _DUMP_ATTRIBUTES = ("op", "name", "negated", "case_insensitive", "safe")
 _ESCAPES = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\t": "\\t", "\r": "\\r", "\0": "\\0"}
+
+
+def precedence(node: Node) -> int:
+    """Binding strength of the operator at the root of ``node``."""
+    if isinstance(node, BoolOp):
+        return _BOOL_PRECEDENCE[node.op]
+    if isinstance(node, Not):
+        return _NOT
+    if isinstance(node, (IsNull, IsBool, IsDistinct)):
+        return _IS
+    if isinstance(node, Comparison):
+        return _COMPARE
+    if isinstance(node, (InList, Between, Like, RegexMatch)):
+        return _PREDICATE
+    if isinstance(node, BinaryOp):
+        return _BINARY_PRECEDENCE[node.op]
+    if isinstance(node, Unary):
+        return UNARY
+    if isinstance(node, Literal) and _is_negative_number(node.value):
+        return UNARY
+    if isinstance(node, (Member, Index)):
+        return POSTFIX
+    return ATOM
+
+
+def _is_negative_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float, decimal.Decimal)):
+        return False
+    return value < 0 or (isinstance(value, float) and math.copysign(1.0, value) < 0 and value == 0)
+
+
+def quote_string(text: str) -> str:
+    """Single-quote ``text`` using escapes the lexer understands."""
+    out = []
+    for ch in text:
+        if ch in _ESCAPES:
+            out.append(_ESCAPES[ch])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\x{ord(ch):02x}")
+        else:
+            out.append(ch)
+    return "'" + "".join(out) + "'"
+
+
+def quote_identifier(name: str) -> str:
+    """Return ``name`` bare if it lexes as a plain identifier, else back-ticked."""
+    if name.isidentifier() and name.lower() not in KEYWORDS:
+        return name
+    return "`" + name.replace("`", "``") + "`"
+
+
+def format_literal(value: Any) -> str:
+    """Source text for a constant value.
+
+    Raises :class:`ExpressionError` for values without a literal syntax
+    (maps and arbitrary objects).
+    """
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if math.isfinite(value):
+            return repr(value)
+        return f"cast({quote_string(repr(value))} as float)"
+    if isinstance(value, decimal.Decimal):
+        return f"cast({quote_string(str(value))} as decimal)"
+    if isinstance(value, str):
+        return quote_string(value)
+    if isinstance(value, (_dt.date, _dt.time, _dt.timedelta)):
+        return f"{literal_prefix(value)} {quote_string(temporal_text(value))}"
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(format_literal(item) for item in value) + "]"
+    if isinstance(value, (bytes, bytearray)):
+        return f"cast({quote_string('0x' + bytes(value).hex())} as bytes)"
+    raise ExpressionError(f"cannot render a {type(value).__name__} value as an expression literal")
