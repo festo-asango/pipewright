@@ -147,3 +147,107 @@ def end_of(value: D, unit: str, *, week_start: int = 0) -> D:
     months = {"month": 1, "quarter": 3, "year": 12}.get(unit, 0)
     following = add_months(start, months) + dt.timedelta(days=7 if unit == "week" else 1 if unit == "day" else 0)
     return following - (dt.timedelta(microseconds=1) if isinstance(value, dt.datetime) else dt.timedelta(days=1))
+
+
+def iso_week(value: dt.date) -> tuple[int, int]:
+    """``(iso_year, week_number)``; note that Jan 1 may belong to the previous ISO year."""
+    year, week, _ = value.isocalendar()
+    return year, week
+
+
+def iso_week_range(year: int, week: int) -> tuple[dt.date, dt.date]:
+    """Monday and Sunday of ISO ``week`` of ``year``."""
+    try:
+        monday = dt.date.fromisocalendar(year, week, 1)
+    except ValueError as exc:
+        raise ConfigError(f"invalid ISO week {year}-W{week:02d}: {exc}", details={"year": year, "week": week}) from None
+    return monday, monday + dt.timedelta(days=6)
+
+
+def quarter(value: dt.date) -> int:
+    """Calendar quarter (1-4) of ``value``."""
+    return (value.month - 1) // 3 + 1
+
+
+def quarter_range(year: int, q: int) -> tuple[dt.date, dt.date]:
+    """First and last day of calendar quarter ``q`` of ``year``."""
+    if not 1 <= q <= 4:
+        raise ConfigError("quarter must be between 1 and 4", details={"quarter": q})
+    first = dt.date(year, 3 * (q - 1) + 1, 1)
+    return first, add_months(first, 3) - dt.timedelta(days=1)
+
+
+@dataclasses.dataclass(frozen=True)
+class FiscalPeriod:
+    """Fiscal year, quarter (1-4) and month (1-12) of a date; ``start``/``end`` bound the fiscal year."""
+
+    year: int
+    quarter: int
+    month: int
+    start: dt.date
+    end: dt.date
+
+    @property
+    def label(self) -> str:
+        """``"FY2027-Q2"`` style label."""
+        return f"FY{self.year}-Q{self.quarter}"
+
+
+@dataclasses.dataclass(frozen=True)
+class FiscalCalendar:
+    """Fiscal years starting on ``start_month``/``start_day``.
+
+    A fiscal year is named after the calendar year in which it *ends* when
+    ``name_by_end`` is true (the US federal convention: FY2027 runs from
+    October 2026 to September 2027), otherwise after the year in which it
+    starts.
+    """
+
+    start_month: int = 1
+    start_day: int = 1
+    name_by_end: bool = True
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.start_month <= 12:
+            raise ConfigError("fiscal start_month must be 1-12", details={"start_month": self.start_month})
+        if not 1 <= self.start_day <= 28:
+            raise ConfigError("fiscal start_day must be 1-28 so that every month contains it", details={"start_day": self.start_day})
+
+    def _year_start(self, value: dt.date) -> dt.date:
+        candidate = dt.date(value.year, self.start_month, self.start_day)
+        return candidate if candidate <= value else candidate.replace(year=value.year - 1)
+
+    def year_bounds(self, fiscal_year: int) -> tuple[dt.date, dt.date]:
+        """First and last day of the named fiscal year."""
+        start_year = fiscal_year - 1 if self.name_by_end and not self._is_calendar_aligned() else fiscal_year
+        start = dt.date(start_year, self.start_month, self.start_day)
+        return start, add_months(start, 12) - dt.timedelta(days=1)
+
+    def _is_calendar_aligned(self) -> bool:
+        return self.start_month == 1 and self.start_day == 1
+
+    def fiscal_year(self, value: dt.date) -> int:
+        """Name of the fiscal year containing ``value``."""
+        start = self._year_start(as_date(value))
+        if self.name_by_end and not self._is_calendar_aligned():
+            return start.year + 1
+        return start.year
+
+    def period(self, value: dt.date) -> FiscalPeriod:
+        """Fiscal year, quarter and month containing ``value``."""
+        day = as_date(value)
+        start = self._year_start(day)
+        months = (day.year - start.year) * 12 + day.month - start.month
+        if day.day < self.start_day:
+            months -= 1
+        fiscal_year = self.fiscal_year(day)
+        _, end = self.year_bounds(fiscal_year)
+        return FiscalPeriod(fiscal_year, months // 3 + 1, months + 1, start, end)
+
+    def quarter_bounds(self, fiscal_year: int, q: int) -> tuple[dt.date, dt.date]:
+        """First and last day of fiscal quarter ``q`` of ``fiscal_year``."""
+        if not 1 <= q <= 4:
+            raise ConfigError("quarter must be between 1 and 4", details={"quarter": q})
+        start, _ = self.year_bounds(fiscal_year)
+        first = add_months(start, 3 * (q - 1))
+        return first, add_months(first, 3) - dt.timedelta(days=1)
