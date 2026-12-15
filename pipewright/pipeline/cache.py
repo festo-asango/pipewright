@@ -194,3 +194,56 @@ class StepCache:
             if self.max_entries is not None or self.max_age is not None:
                 self.prune()
             return self._entry_from_meta(meta, entry_dir)
+
+    @staticmethod
+    def _entry_from_meta(meta: Mapping[str, Any], path: Path) -> CacheEntry:
+        return CacheEntry(
+            key=meta["key"],
+            step=meta.get("step", ""),
+            created_at=float(meta.get("created_at", 0.0)),
+            accessed_at=float(meta.get("accessed_at", meta.get("created_at", 0.0))),
+            rows=int(meta.get("rows", 0)),
+            size_bytes=int(meta.get("size_bytes", 0)),
+            path=path,
+        )
+
+    def entries(self) -> list[CacheEntry]:
+        """All readable entries, most recently used first."""
+        result: list[CacheEntry] = []
+        if not self.directory.exists():
+            return result
+        for meta_path in self.directory.glob(f"*/*/{META_FILE}"):
+            try:
+                meta = read_json(meta_path)
+                result.append(self._entry_from_meta(meta, meta_path.parent))
+            except (PipelineError, KeyError, TypeError, ValueError):
+                self.stats.errors += 1
+        result.sort(key=lambda e: e.accessed_at, reverse=True)
+        return result
+
+    def _remove(self, entries: Iterable[CacheEntry]) -> int:
+        count = 0
+        for entry in entries:
+            shutil.rmtree(entry.path, ignore_errors=True)
+            count += 1
+        self.stats.invalidations += count
+        return count
+
+    def invalidate(self, key: str | None = None, *, step: str | None = None) -> int:
+        """Drop the entry for ``key`` or every entry produced by ``step``."""
+        with self._lock:
+            if key is not None:
+                entry_dir = self._entry_dir(key)
+                if not entry_dir.exists():
+                    return 0
+                shutil.rmtree(entry_dir, ignore_errors=True)
+                self.stats.invalidations += 1
+                return 1
+            if step is None:
+                raise PipelineError("invalidate() needs a key or a step id")
+            return self._remove(e for e in self.entries() if e.step == step)
+
+    def clear(self) -> int:
+        """Remove every entry; returns how many were removed."""
+        with self._lock:
+            return self._remove(self.entries())
