@@ -298,3 +298,79 @@ def _refs(exprs: Iterable[Node]) -> set[int]:
     for expr in exprs:
         out |= input_indices(expr)
     return out
+
+
+def _prune(node: PlanNode, required: set[int]) -> tuple[PlanNode, dict[int, int]]:
+    """Prune ``node`` so it produces at least ``required``; return the index mapping."""
+    if isinstance(node, Scan):
+        keep = sorted(required)
+        base = node.projection if node.projection is not None else tuple(range(len(node.source_columns)))
+        projection = tuple(base[i] for i in keep)
+        return dataclasses.replace(node, projection=projection), {old: new for new, old in enumerate(keep)}
+    if isinstance(node, Values):
+        keep = sorted(required)
+        rows = tuple(tuple(row[i] for i in keep) for row in node.rows)
+        output = tuple(node.output[i] for i in keep)
+        return Values(rows, output), {old: new for new, old in enumerate(keep)}
+    if isinstance(node, Filter):
+        need = set(range(node.input.width)) if _correlated([node.predicate]) else required | input_indices(node.predicate)
+        child, mapping = _prune(node.input, need)
+        return Filter(child, remap_inputs(node.predicate, mapping)), mapping
+    if isinstance(node, Project):
+        keep = sorted(required)
+        exprs = [node.exprs[i] for i in keep]
+        need = set(range(node.input.width)) if _correlated(exprs) else _refs(exprs)
+        child, mapping = _prune(node.input, need)
+        project = Project(child, tuple(remap_inputs(e, mapping) for e in exprs), tuple(node.names[i] for i in keep))
+        return project, {old: new for new, old in enumerate(keep)}
+    if isinstance(node, Join):
+        width = node.left.width
+        condition = [node.condition] if node.condition is not None else []
+        if _correlated(condition):
+            need = set(range(node.width))
+        else:
+            need = required | _refs(condition)
+        left, left_map = _prune(node.left, {i for i in need if i < width})
+        right, right_map = _prune(node.right, {i - width for i in need if i >= width})
+        mapping = dict(left_map)
+        mapping.update({width + old: left.width + new for old, new in right_map.items()})
+        new_condition = remap_inputs(node.condition, mapping) if node.condition is not None else None
+        return Join(left, right, node.kind, new_condition), mapping
+    if isinstance(node, Aggregate):
+        keys = len(node.group_by)
+        kept = [j for j in range(len(node.aggregates)) if keys + j in required]
+        calls = [node.aggregates[j] for j in kept]
+        exprs = list(node.group_by) + calls
+        need = set(range(node.input.width)) if _correlated(exprs) else _refs(exprs)
+        child, child_map = _prune(node.input, need)
+        aggregate = Aggregate(
+            child,
+            tuple(remap_inputs(e, child_map) for e in node.group_by),
+            tuple(remap_inputs(c, child_map) for c in calls),
+        )
+        mapping = {i: i for i in range(keys)}
+        mapping.update({keys + old: keys + new for new, old in enumerate(kept)})
+        return aggregate, mapping
+    if isinstance(node, Window):
+        width = node.input.width
+        kept = [k for k in range(len(node.functions)) if width + k in required]
+        calls = [node.functions[k] for k in kept]
+        need = set(range(width)) if _correlated(calls) else {i for i in required if i < width} | _refs(calls)
+        child, child_map = _prune(node.input, need)
+        window = Window(child, tuple(remap_inputs(c, child_map) for c in calls))
+        mapping = dict(child_map)
+        mapping.update({width + old: child.width + new for new, old in enumerate(kept)})
+        if not kept:
+            return child, mapping
+        return window, mapping
+    if isinstance(node, Sort):
+        need = set(range(node.input.width)) if _correlated(node.keys) else required | _refs(node.keys)
+        child, mapping = _prune(node.input, need)
+        return Sort(child, tuple(remap_inputs(k, mapping) for k in node.keys)), mapping
+    if isinstance(node, Limit):
+        child, mapping = _prune(node.input, required)
+        return dataclasses.replace(node, input=child), mapping
+    if isinstance(node, (Distinct, SetOperation)):
+        children = [_prune(child, set(range(child.width)))[0] for child in node.inputs()]
+        return node.with_inputs(*children), {i: i for i in range(node.width)}
+    raise QueryError(f"cannot optimize plan node {type(node).__name__}")
