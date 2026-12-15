@@ -231,3 +231,64 @@ def scalar(
 
 
 _ADAPTED: dict[int, tuple[Any, ScalarFunction]] = {}
+
+
+def from_callable(name: str, obj: Callable[..., Any]) -> ScalarFunction:
+    """Wrap a plain callable registered by a plugin.
+
+    Arity comes from :func:`inspect.signature` when available.  Such
+    functions are treated as non-deterministic, return ``any`` and receive
+    nulls unchanged.
+    """
+    cached = _ADAPTED.get(id(obj))
+    if cached is not None and cached[0] is obj:
+        return cached[1]
+    params: list[Param] = []
+    try:
+        signature = inspect.signature(obj)
+    except (TypeError, ValueError):
+        params = [Param("args", variadic=True)]
+    else:
+        for parameter in signature.parameters.values():
+            if parameter.kind is parameter.VAR_POSITIONAL:
+                params.append(Param(parameter.name, variadic=True))
+            elif parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD):
+                params.append(Param(parameter.name, optional=parameter.default is not parameter.empty))
+    function = ScalarFunction(
+        name=name,
+        impl=obj,
+        params=tuple(params),
+        returns=DataType.ANY,
+        category="plugin",
+        deterministic=False,
+        propagate_nulls=False,
+        description=(inspect.getdoc(obj) or "").split("\n", 1)[0],
+    )
+    _ADAPTED[id(obj)] = (obj, function)
+    return function
+
+
+def resolve(name: str) -> ScalarFunction | None:
+    """Look up a function by name or alias; ``None`` if it is not registered."""
+    entry = FUNCTIONS.find(name)
+    if entry is None:
+        return None
+    if isinstance(entry, ScalarFunction):
+        return entry
+    if callable(entry):
+        return from_callable(FUNCTIONS.canonical_name(name), entry)
+    raise ExpressionError(f"function registry entry {name!r} is not callable")
+
+
+# -- return type rules ----------------------------------------------------------------
+
+
+def same_as_first(arg_types: Sequence[DataType]) -> DataType:
+    """Result has the type of the first argument (``abs``, ``round`` ...)."""
+    if not arg_types:
+        return DataType.ANY
+    first = arg_types[0]
+    return DataType.INT if first is DataType.BOOL else first
+
+
+_NUMERIC_TYPES = frozenset({DataType.BOOL, DataType.INT, DataType.DECIMAL, DataType.FLOAT})
