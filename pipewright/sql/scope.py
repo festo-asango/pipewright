@@ -84,3 +84,68 @@ class Scope:
             if column.table is not None and column.table not in seen:
                 seen.append(column.table)
         return seen
+
+    def ref(self, index: int) -> InputRef:
+        column = self.columns[index]
+        return InputRef(index, column.name, column.dtype, column.table)
+
+    def with_parent(self, parent: "Scope | None") -> "Scope":
+        return Scope(self.columns, parent, using=self.using, source=self.source)
+
+    # -- resolution -----------------------------------------------------------
+
+    def resolve(self, ref: ColumnRef) -> Expr:
+        """Bind ``ref`` to an :class:`InputRef` or :class:`OuterRef`."""
+        if len(ref.parts) > 2:
+            raise QueryError(
+                f"column reference {ref.to_sql()} has too many parts",
+                source=self.source,
+                position=ref.pos,
+            )
+        scope: Scope | None = self
+        depth = 0
+        while scope is not None:
+            found = scope._resolve_local(ref)
+            if found is not None:
+                return found if depth == 0 else _to_outer(found, depth)
+            scope = scope.parent
+            depth += 1
+        raise self._unknown(ref)
+
+    def _resolve_local(self, ref: ColumnRef) -> Expr | None:
+        name = ref.name
+        qualifier = ref.qualifier
+        if qualifier is None:
+            for exact in (True, False):
+                using = [key for key in self.using if _matches(key, name, exact)]
+                if len(using) == 1:
+                    return self.using[using[0]]
+                matches = [i for i, c in enumerate(self.columns) if not c.hidden and _matches(c.name, name, exact)]
+                if len(matches) == 1:
+                    return self.ref(matches[0])
+                if len(matches) > 1:
+                    tables = sorted({self.columns[i].table or "?" for i in matches})
+                    raise QueryError(
+                        f"column reference {name!r} is ambiguous; qualify it with one of: {', '.join(tables)}",
+                        source=self.source,
+                        position=ref.pos,
+                    )
+            return None
+        for exact in (True, False):
+            owners = [i for i, c in enumerate(self.columns) if _matches(c.table, qualifier, exact)]
+            if not owners:
+                continue
+            for name_exact in (True, False):
+                matches = [i for i in owners if _matches(self.columns[i].name, name, name_exact)]
+                if len(matches) == 1:
+                    return self.ref(matches[0])
+                if len(matches) > 1:
+                    raise QueryError(
+                        f"column reference {ref.to_sql()} is ambiguous",
+                        source=self.source,
+                        position=ref.pos,
+                    )
+            hint = suggest(name, [self.columns[i].name for i in owners])
+            message = with_hint(f"table {qualifier!r} has no column {name!r}", hint and f"{qualifier}.{hint}")
+            raise QueryError(message, source=self.source, position=ref.pos)
+        return None
