@@ -243,3 +243,36 @@ class LineageGraph:
             route[:0] = [dataset, step]
             node = previous[dataset]
         return route
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "datasets": self.datasets(),
+            "steps": self.steps(),
+            "edges": [e.to_dict() for e in self.edges],
+        }
+
+    def to_dot(self, *, highlight: Iterable[str] = (), rankdir: str = "LR", title: str | None = None) -> str:
+        """Graphviz DOT text: datasets as boxes, steps as ellipses."""
+        if rankdir not in ("LR", "RL", "TB", "BT"):
+            raise CatalogError(f"invalid rankdir {rankdir!r}; use LR, RL, TB or BT")
+        marked = set(highlight)
+        lines = ["digraph lineage {", f"  rankdir={rankdir};", '  node [fontname="Helvetica"];']
+        if title:
+            lines.append(f"  label={_quote(title)};")
+            lines.append("  labelloc=t;")
+        for dataset in self.datasets():
+            style = ', style=filled, fillcolor="#ffe08a"' if dataset in marked else ""
+            lines.append(f"  {_quote('d:' + dataset)} [label={_quote(dataset)}, shape=box{style}];")
+        for step in self.steps():
+            lines.append(f"  {_quote('s:' + step)} [label={_quote(step)}, shape=ellipse];")
+        for step in self.steps():
+            for dataset in sorted(self._step_inputs[step]):
+                lines.append(f"  {_quote('d:' + dataset)} -> {_quote('s:' + step)};")
+            for dataset in sorted(self._step_outputs[step]):
+                lines.append(f"  {_quote('s:' + step)} -> {_quote('d:' + dataset)};")
+        lines.append("}")
+        return "\n".join(lines) + "\n"
+
+
+def _quote(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
