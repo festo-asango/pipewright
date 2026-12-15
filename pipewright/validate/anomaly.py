@@ -271,3 +271,73 @@ class MetricHistory:
             return cls(json.loads(source.read_text(encoding="utf-8")))
         except (json.JSONDecodeError, TypeError, ValueError) as exc:
             raise ConfigError(f"invalid metric history in {source}: {exc}") from exc
+
+
+@register_rule("anomaly", aliases=("metric_anomaly", "outlier"))
+class AnomalyRule(Rule):
+    """A column statistic (or the row count) is not anomalous given its history.
+
+    ``history`` is a list of earlier values of the same metric.  Without
+    ``column`` the metric is the number of selected rows.  Too short a
+    history passes with a note, so the rule can be deployed before enough
+    runs have accumulated.
+    """
+
+    name = "anomaly"
+    scope = "table"
+
+    def __init__(
+        self,
+        column: str | None = None,
+        *,
+        history: Sequence[float],
+        stat: str = "sum",
+        method: str = "zscore",
+        threshold: float | None = None,
+        window: int | None = None,
+        min_history: int = 5,
+        **common: Any,
+    ) -> None:
+        if isinstance(history, (str, bytes)) or not isinstance(history, Sequence):
+            raise ConfigError("anomaly: 'history' must be a list of numbers")
+        if column is not None and stat not in AGGREGATES:
+            raise ConfigError(f"anomaly: unknown statistic {stat!r}", details={"stat": stat})
+        self._columns = resolve_columns(column, None, rule=self.name, required=False)
+        self.history = list(history)
+        self.stat = stat
+        self.method = method
+        self.threshold = threshold
+        self.window = window
+        self.min_history = min_history
+        self._detector = AnomalyDetector(method, threshold, window=window, min_history=min_history)
+        super().__init__(**common)
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        return self._columns
+
+    def measure(self, table: Table, indices: Sequence[int]) -> float | None:
+        if not self._columns:
+            return float(len(indices))
+        accumulator = make_accumulator(self.stat)
+        rows = table.rows
+        for index in indices:
+            accumulator.add(rows[index][self._columns[0]])
+        return as_float(accumulator.result())
+
+    def evaluate(self, table: Table, indices: Sequence[int]) -> CheckResult:
+        label = f"{self.stat} of {self._columns[0]}" if self._columns else "row count"
+        value = self.measure(table, indices)
+        band = self._detector.baseline(self.history)
+        if value is None:
+            return self.make_result(False, f"{label} is undefined", checked_count=len(indices))
+        if band is None:
+            return self.make_result(True, f"{label} is {value:g}; history too short to judge ({len(self.history)} values)",
+                                    observed=value, checked_count=len(indices))
+        expected = f"[{band.lower:.6g}, {band.upper:.6g}]"
+        passed = band.contains(value)
+        score = band.score(value)
+        message = f"{label} is {value:g}, {'within' if passed else 'outside'} the {self.method} band {expected}"
+        return self.make_result(passed, message, observed=value, expected=expected, checked_count=len(indices),
+                                failing_count=0 if passed else 1,
+                                details={"score": score if math.isfinite(score) else str(score), "history": band.n})
