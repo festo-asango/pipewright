@@ -299,3 +299,72 @@ class Compiler:
             return op(value, pattern(row), negated, insensitive)
 
         return dynamic_pattern
+
+    def _like(self, node: Like) -> RowFn:
+        regex = self._constant_pattern(node.pattern, lambda text: runtime.like_pattern(text, node.case_insensitive))
+        return self._matcher(node, regex, runtime.like)
+
+    def _regex(self, node: RegexMatch) -> RowFn:
+        regex = self._constant_pattern(node.pattern, lambda text: runtime.compile_regex(text, node.case_insensitive))
+        return self._matcher(node, regex, runtime.regex_match)
+
+    # -- structured access -----------------------------------------------------------
+
+    def _member(self, node: Member) -> RowFn:
+        operand = self.compile(node.operand)
+        name = node.name
+        op = self._guard(node, runtime.get_member)
+        return lambda row: op(operand(row), name)
+
+    def _index(self, node: Index) -> RowFn:
+        operand = self.compile(node.operand)
+        index = self.compile(node.index)
+        op = self._guard(node, runtime.get_index)
+
+        def subscript(row: Row) -> Any:
+            container = operand(row)
+            return op(container, index(row))
+
+        return subscript
+
+    def _list(self, node: ListExpr) -> RowFn:
+        items = tuple(self.compile(item) for item in node.items)
+        return lambda row: [item(row) for item in items]
+
+    # -- calls, case, cast -----------------------------------------------------------------
+
+    def _failing(self, node: Node, message: str) -> RowFn:
+        source, pos = self.source, node.pos if node.pos >= 0 else None
+
+        def fail(row: Row) -> Any:
+            raise make_error(message, source, pos)
+
+        return fail
+
+    def _call(self, node: Call) -> RowFn:
+        function = resolve(node.name)
+        if function is None:
+            return self._failing(node, f"unknown function {node.name!r}")
+        problem = function.arity_error(len(node.args))
+        if problem:
+            return self._failing(node, problem)
+        args = tuple(self.compile(arg) for arg in node.args)
+        if function.lazy:
+            call_lazy = self._guard(node, function.call_lazy)
+            partial = functools.partial
+            return lambda row: call_lazy([partial(arg, row) for arg in args])
+        call = self._guard(node, function.call)
+        if not args:
+            return lambda row: call(())
+        if len(args) == 1:
+            (first,) = args
+            return lambda row: call((first(row),))
+        if len(args) == 2:
+            first, second = args
+
+            def call2(row: Row) -> Any:
+                a = first(row)
+                return call((a, second(row)))
+
+            return call2
+        return lambda row: call([arg(row) for arg in args])
