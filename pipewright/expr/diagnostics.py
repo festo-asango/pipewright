@@ -77,3 +77,17 @@ def render(error: ExpressionError) -> str:
     if hint:
         lines.append(f"hint: {hint}")
     return "\n".join(lines)
+
+
+def locate(error: ExpressionError, source: str | None, position: int | None, end: int | None = None) -> ExpressionError:
+    """Give a position to an error raised without one (e.g. by a runtime helper).
+
+    Errors that already carry a position are returned unchanged, so the
+    innermost failing sub-expression wins.
+    """
+    if error.position is not None or position is None or position < 0:
+        return error
+    located = make_error(error.message, source, position, end=end if end is not None and end >= 0 else None)
+    for key, value in error.details.items():
+        located.details.setdefault(key, value)
+    return located
