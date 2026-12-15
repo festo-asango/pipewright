@@ -273,3 +273,44 @@ class CronExpression:
                 continue
             return _dt.datetime(year, month, day, hour, minute, found_second)
         return None
+
+    def _previous_wall(self, start: _dt.datetime) -> _dt.datetime | None:
+        """Largest matching naive wall time ``<= start``."""
+        year, month, day = start.year, start.month, start.day
+        hour, minute, second = start.hour, start.minute, start.second
+        limit = year - _SEARCH_YEARS
+        while year >= limit:
+            if month < 1:
+                year, month, day, hour, minute, second = year - 1, 12, 31, 23, 59, 59
+                continue
+            found_month = self.months.previous_value(month)
+            if found_month is None:
+                year, month, day, hour, minute, second = year - 1, 12, 31, 23, 59, 59
+                continue
+            if found_month != month:
+                month, day, hour, minute, second = found_month, 31, 23, 59, 59
+            days = self._month_days(year, month)
+            index = bisect.bisect_right(days, day) - 1
+            if index < 0:
+                month, day, hour, minute, second = month - 1, 31, 23, 59, 59
+                continue
+            if days[index] != day:
+                day, hour, minute, second = days[index], 23, 59, 59
+            found_hour = self.hours.previous_value(hour)
+            if found_hour is None:
+                day, hour, minute, second = day - 1, 23, 59, 59
+                continue
+            if found_hour != hour:
+                hour, minute, second = found_hour, 59, 59
+            found_minute = self.minutes.previous_value(minute)
+            if found_minute is None:
+                hour, minute, second = hour - 1, 59, 59
+                continue
+            if found_minute != minute:
+                minute, second = found_minute, 59
+            found_second = self.seconds.previous_value(second)
+            if found_second is None:
+                minute, second = minute - 1, 59
+                continue
+            return _dt.datetime(year, month, day, hour, minute, found_second)
+        return None
