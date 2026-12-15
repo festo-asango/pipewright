@@ -418,3 +418,56 @@ class Planner:
             if bound not in out:
                 out.append(bound)
         return out
+
+    def _post_scope(self, group_exprs: list[Expr], from_scope: Scope) -> Scope:
+        """Scope seen by subqueries evaluated after grouping: the group keys."""
+        columns = []
+        for expr in group_exprs:
+            if isinstance(expr, InputRef):
+                columns.append(ScopeColumn(expr.name, expr.table, expr.dtype))
+            else:
+                columns.append(ScopeColumn(expr.to_sql(), None, infer_type(expr), hidden=True))
+        return Scope(columns, from_scope.parent, source=self.sql)
+
+    def _order_keys(
+        self,
+        order_by: Sequence[SortItem],
+        items: list[tuple[Expr, str]],
+        bound_items: list[tuple[Expr, str]],
+        binder: Binder,
+        distinct: bool,
+    ) -> list[SortItem]:
+        keys = []
+        for item in order_by:
+            expr = item.expr
+            position = self._ordinal(expr, len(items), "ORDER BY")
+            if position is None and isinstance(expr, ColumnRef) and len(expr.parts) == 1:
+                position = self._output_position(expr, bound_items)
+            if position is not None:
+                bound = bound_items[position][0]
+            else:
+                bound = binder.bind(expr)
+                matches = [i for i, (candidate, _) in enumerate(bound_items) if candidate == bound]
+                position = matches[0] if matches else None
+            if distinct:
+                if position is None:
+                    raise self.error("for SELECT DISTINCT, ORDER BY expressions must appear in the select list", expr)
+                name = bound_items[position][1]
+                bound = InputRef(position, name, infer_type(bound_items[position][0]))
+            keys.append(SortItem(bound, item.descending, item.nulls_first, pos=item.pos))
+        return keys
+
+    def _output_position(self, ref: ColumnRef, bound_items: list[tuple[Expr, str]]) -> int | None:
+        """Select-list position whose output name is ``ref`` (aliases win over inputs)."""
+        for exact in (True, False):
+            named = [
+                i for i, (_, name) in enumerate(bound_items)
+                if (name == ref.name if exact else name.lower() == ref.name.lower())
+            ]
+            if not named:
+                continue
+            first = bound_items[named[0]][0]
+            if any(bound_items[i][0] != first for i in named[1:]):
+                raise self.error(f"ORDER BY {ref.name!r} is ambiguous", ref)
+            return named[0]
+        return None
