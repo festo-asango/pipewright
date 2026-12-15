@@ -77,3 +77,105 @@ def atomic_write(path: PathLike, mode: str = "w", *, encoding: str | None = "utf
         with contextlib.suppress(FileNotFoundError):
             os.unlink(temp_name)
         raise
+
+
+@contextlib.contextmanager
+def temp_directory(prefix: str = "pipewright-", *, cleanup: bool = True) -> Iterator[Path]:
+    """Create a temporary directory and remove it recursively afterwards (unless ``cleanup=False``)."""
+    path = Path(tempfile.mkdtemp(prefix=prefix))
+    try:
+        yield path
+    finally:
+        if cleanup:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+class FileLock:
+    """Advisory inter-process lock tied to ``path``, re-entrant within one object.
+
+    With ``fcntl`` the lock file is ``flock``-ed and the operating system
+    releases it if the process dies.  Otherwise the lock is the existence of
+    the file, created with ``O_EXCL``; ``stale_after`` seconds lets a later
+    process break a lock left behind by a crashed one.
+    """
+
+    def __init__(self, path: PathLike, *, timeout: float | None = None, poll_interval: float = 0.05,
+                 stale_after: float | None = None, use_fcntl: bool | None = None) -> None:
+        self.path = Path(path)
+        self.timeout = timeout
+        self.poll_interval = poll_interval
+        self.stale_after = stale_after
+        self.use_fcntl = (fcntl is not None) if use_fcntl is None else use_fcntl
+        if self.use_fcntl and fcntl is None:
+            raise ConfigError("fcntl locking is not available on this platform")
+        self._fd: int | None = None
+        self._depth = 0
+        self._guard = threading.Lock()
+
+    @property
+    def locked(self) -> bool:
+        """True while this object holds the lock."""
+        return self._depth > 0
+
+    def acquire(self, timeout: float | None = None) -> "FileLock":
+        """Acquire the lock, waiting up to ``timeout`` seconds (``None`` waits forever)."""
+        timeout = self.timeout if timeout is None else timeout
+        with self._guard:
+            if self._depth:
+                self._depth += 1
+                return self
+        deadline = None if timeout is None else time.monotonic() + timeout
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        while not self._try_acquire():
+            if deadline is not None and time.monotonic() >= deadline:
+                raise LockTimeout(str(self.path), float(timeout or 0))
+            time.sleep(self.poll_interval)
+        with self._guard:
+            self._depth = 1
+        return self
+
+    def _try_acquire(self) -> bool:
+        if self.use_fcntl:
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except (BlockingIOError, PermissionError):
+                os.close(fd)
+                return False
+            os.ftruncate(fd, 0)
+            os.write(fd, str(os.getpid()).encode())
+            self._fd = fd
+            return True
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            if self.stale_after is not None:
+                with contextlib.suppress(FileNotFoundError):
+                    if time.time() - self.path.stat().st_mtime > self.stale_after:
+                        self.path.unlink()
+            return False
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        return True
+
+    def release(self) -> None:
+        """Release one level of the lock; the file lock is dropped at depth zero."""
+        with self._guard:
+            if self._depth == 0:
+                raise ConfigError(f"lock {str(self.path)!r} is not held")
+            self._depth -= 1
+            if self._depth:
+                return
+        if not self.use_fcntl:
+            with contextlib.suppress(FileNotFoundError):
+                self.path.unlink()
+        elif self._fd is not None:
+            fcntl.flock(self._fd, fcntl.LOCK_UN)
+            os.close(self._fd)
+            self._fd = None
+
+    def __enter__(self) -> "FileLock":
+        return self.acquire()
+
+    def __exit__(self, *exc: Any) -> None:
+        self.release()
