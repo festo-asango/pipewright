@@ -83,3 +83,92 @@ class RegexRule(RowRule):
     def describe_success(self, checked: int) -> str:
         verb = "avoid" if self.invert else "match"
         return f"all values of {self._columns[0]} {verb} /{self.pattern}/"
+
+
+@register_rule("length", aliases=("string_length", "str_length"))
+class LengthRule(RowRule):
+    """The length of each value lies within bounds.
+
+    Strings, bytes and lists are measured with ``len``; other values are
+    measured on their ``str()`` form.  ``equals`` requires an exact length.
+    ``strip`` ignores surrounding whitespace in strings.
+    """
+
+    name = "length"
+
+    def __init__(
+        self,
+        column: str,
+        *,
+        min: int | None = None,
+        max: int | None = None,
+        equals: int | None = None,
+        strip: bool = False,
+        allow_null: bool = True,
+        **common: Any,
+    ) -> None:
+        for option, value in (("min", min), ("max", max), ("equals", equals)):
+            if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0):
+                raise ConfigError(f"length: {option!r} must be a non-negative integer, got {value!r}", details={option: value})
+        if min is None and max is None and equals is None:
+            raise ConfigError("length requires 'min', 'max' or 'equals'", details={"column": column})
+        if equals is not None and (min is not None or max is not None):
+            raise ConfigError("length: 'equals' cannot be combined with 'min' or 'max'")
+        if min is not None and max is not None and min > max:
+            raise ConfigError(f"length: min {min} is greater than max {max}")
+        self._columns = resolve_columns(column, None, rule=self.name)
+        self.min = min
+        self.max = max
+        self.equals = equals
+        self.strip = bool(strip)
+        self.allow_null = bool(allow_null)
+        super().__init__(**common)
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        return self._columns
+
+    def measure(self, value: Any) -> int:
+        if isinstance(value, str):
+            return len(value.strip() if self.strip else value)
+        if isinstance(value, (bytes, bytearray, list, tuple, dict, set)):
+            return len(value)
+        return len(str(value))
+
+    def row_passes(self, row: Row) -> bool:
+        value = row[self._columns[0]]
+        if is_null(value):
+            return self.allow_null
+        size = self.measure(value)
+        if self.equals is not None:
+            return size == self.equals
+        if self.min is not None and size < self.min:
+            return False
+        return self.max is None or size <= self.max
+
+    def offending_value(self, row: Row) -> Any:
+        value = row[self._columns[0]]
+        return value if is_null(value) else (value, self.measure(value))
+
+    def expected_text(self) -> str:
+        if self.equals is not None:
+            return f"exactly {self.equals}"
+        if self.min is not None and self.max is not None:
+            return f"between {self.min} and {self.max}"
+        if self.min is not None:
+            return f"at least {self.min}"
+        return f"at most {self.max}"
+
+    def describe_failure(self, failing: int, checked: int) -> str:
+        return f"{failing} of {checked} values of {self._columns[0]} have a length not {self.expected_text()}"
+
+    def describe_success(self, checked: int) -> str:
+        return f"all lengths of {self._columns[0]} are {self.expected_text()}"
+
+    def examples_in_message(self) -> bool:
+        return True
+
+    def evaluate(self, table: Table, indices: Sequence[int]) -> CheckResult:
+        result = super().evaluate(table, indices)
+        result.expected = self.expected_text()
+        return result
