@@ -140,3 +140,90 @@ class Lookup(TableTransform):
             dtype = DataType.ANY
         field = existing.with_type(dtype).with_nullable(True) if existing else Field(target, dtype)
         return input_schema.replace(field)
+
+
+@TRANSFORMS.register("lookup_table", aliases=("enrich",))
+class TableLookup(MultiTableTransform):
+    """Add columns from a reference table keyed by one column.
+
+    Inputs are ``left`` (the data) and ``lookup`` (the reference table).
+    Unlike a left join this never multiplies rows: duplicate keys in the
+    reference table are an error unless ``duplicates="first"`` or ``"last"``.
+
+    Options:
+        column: key column in the ``left`` input.
+        key: key column in the ``lookup`` input (default: same as ``column``).
+        values: reference column(s) to copy (default: every non-key column).
+        output: output name(s) for ``values`` (default: the same names).
+        default / on_missing / ignore_case: as for :class:`Lookup`.
+        duplicates: ``error`` (default), ``first`` or ``last``.
+    """
+
+    name = "lookup_table"
+    inputs = ("left", "lookup")
+
+    def __init__(
+        self,
+        column: str,
+        key: str | None = None,
+        values: str | Sequence[str] | None = None,
+        output: str | Sequence[str] | None = None,
+        default: Any = None,
+        on_missing: str = "default",
+        ignore_case: bool = False,
+        duplicates: str = "error",
+    ) -> None:
+        self.column = column
+        self.key = key or column
+        self.values = as_list(values, "values")
+        self.output = as_list(output, "output")
+        if self.output and self.values and len(self.output) != len(self.values):
+            raise TransformError("lookup_table 'output' must name one column per entry in 'values'")
+        self.default = default
+        self.on_missing = on_missing
+        self.ignore_case = ignore_case
+        self.duplicates = check_choice(duplicates, ("error", "first", "last"), "duplicates")
+        self._core = _LookupCore(column, default, on_missing, ignore_case)
+
+    def _layout(self, reference: Schema) -> tuple[list[str], list[str]]:
+        reference.field(self.key)
+        values = self.values or [n for n in reference.names if n != self.key]
+        reference.require(values)
+        outputs = self.output or values
+        if len(outputs) != len(values):
+            raise TransformError("lookup_table 'output' must name one column per value column")
+        return values, outputs
+
+    def process_many(self, tables: Mapping[str, Table], ctx: Any = None) -> Table:
+        left, reference = tables["left"], tables["lookup"]
+        values, outputs = self._layout(reference.schema)
+        index: dict[Any, tuple] = {}
+        for row in reference.rows:
+            key_value = row[self.key]
+            if is_null(key_value):
+                continue
+            key = self._core.normalise_key(key_value)
+            if key in index:
+                if self.duplicates == "error":
+                    raise TransformError(
+                        f"lookup_table: key {key_value!r} occurs more than once in the lookup input",
+                        details={"key": self.key, "value": key_value},
+                    )
+                if self.duplicates == "first":
+                    continue
+            index[key] = tuple(row[v] for v in values)
+        types = [reference.schema.field(v).dtype for v in values]
+        return self._core.apply_mapping(left, index, outputs, types, ctx, self.label)
+
+    def output_schema_many(self, schemas: Mapping[str, Schema]) -> Schema | None:
+        if "left" not in schemas or "lookup" not in schemas:
+            return None
+        left, reference = schemas["left"], schemas["lookup"]
+        left.field(self.column)
+        values, outputs = self._layout(reference)
+        schema = left
+        for value, output in zip(values, outputs):
+            dtype = reference.field(value).dtype
+            existing = schema.get(output)
+            schema = schema.replace(existing.with_type(dtype).with_nullable(True) if existing else Field(output, dtype))
+        return schema
