@@ -293,3 +293,84 @@ def _evaluate(fn: WindowFunction, rows: Sequence[Row], keys: Sequence[tuple]) ->
         return out
     total = fn.new_accumulator().add_many(values).result()
     return [total] * n
+
+
+@TRANSFORMS.register("window", aliases=("window_functions",))
+class Window(TableTransform):
+    """Compute window functions over partitions (see module docstring).
+
+    Options:
+        functions: mapping of output column -> function spec.
+        partition_by: column(s) defining partitions (default: whole table).
+        order_by: sort keys inside each partition (``"ts"``, ``"ts desc"``...).
+        descending: default direction for ``order_by`` keys.
+        nulls: null placement for ``order_by`` (``auto``, ``first``, ``last``).
+    """
+
+    name = "window"
+
+    def __init__(
+        self,
+        functions: Mapping[str, Any],
+        partition_by: str | Sequence[str] | None = None,
+        order_by: Any = None,
+        descending: bool | Sequence[bool] = False,
+        nulls: str = "auto",
+    ) -> None:
+        if not isinstance(functions, Mapping) or not functions:
+            raise TransformError("window needs a non-empty mapping of output -> function")
+        self.functions = dict(functions)
+        self.parsed = [parse_window_function(output, spec) for output, spec in functions.items()]
+        self.partition_by = as_list(partition_by, "partition_by")
+        self.order_by = order_by
+        self.descending = descending
+        self.nulls = check_choice(nulls, ("auto", "first", "last"), "nulls")
+        self.sort_keys: list[SortSpec] = parse_sort_keys(order_by, descending, self.nulls)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        input_schema.require(self.partition_by)
+        for key in self.sort_keys:
+            key.bind(input_schema)
+        schema = input_schema
+        for fn in self.parsed:
+            bound = fn.bind(input_schema)
+            existing = schema.get(fn.output)
+            dtype = bound.output_type(input_schema)
+            field = existing.with_type(dtype).with_nullable(True) if existing else Field(fn.output, dtype)
+            schema = schema.replace(field)
+        return schema
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = self.output_schema(table.schema)
+        functions = [fn.bind(table.schema) for fn in self.parsed]
+        keys = [key.bind(table.schema) for key in self.sort_keys]
+        sort_key = sort_key_function(keys) if keys else None
+        order_getters = [key.value_getter() for key in keys]
+        rows = table.rows
+        partitions: dict[tuple, list[int]] = {}
+        for index, row in enumerate(rows):
+            partitions.setdefault(tuple(hashable(row[c]) for c in self.partition_by), []).append(index)
+        results: list[list[Any]] = [[None] * len(rows) for _ in functions]
+        for indices in partitions.values():
+            if sort_key is not None:
+                indices = sorted(indices, key=lambda i: sort_key(rows[i]))
+            members = [rows[i] for i in indices]
+            peer_keys = [tuple(hashable(get(row)) for get in order_getters) for row in members]
+            for column, fn in zip(results, functions):
+                for i, value in zip(indices, _evaluate(fn, members, peer_keys)):
+                    column[i] = value
+        output_rows = []
+        for index, row in enumerate(rows):
+            new_row = dict(row)
+            for fn, column in zip(functions, results):
+                new_row[fn.output] = column[index]
+            output_rows.append(new_row)
+        fields = []
+        produced = {fn.output: column for fn, column in zip(functions, results)}
+        for field in schema:
+            if field.name in produced and field.dtype is DataType.ANY:
+                field = field.with_type(infer_dtype(produced[field.name]))
+            fields.append(field)
+        schema = Schema(fields)
+        order = schema.names
+        return Table(schema, [{n: r[n] for n in order} for r in output_rows], validate=False)
