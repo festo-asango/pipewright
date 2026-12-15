@@ -301,3 +301,55 @@ def walk_plan(plan: PlanNode) -> Iterator[PlanNode]:
     yield plan
     for child in plan.inputs():
         yield from walk_plan(child)
+
+
+def _map_value(value: Any, fn: Callable[[Node], Node]) -> Any:
+    if isinstance(value, Node):
+        return fn(value)
+    if isinstance(value, tuple):
+        return tuple(_map_value(v, fn) for v in value)
+    return value
+
+
+def map_expressions(node: PlanNode, fn: Callable[[Node], Node]) -> PlanNode:
+    """Return ``node`` with ``fn`` applied to each top-level expression."""
+    changes = {}
+    for field in dataclasses.fields(node):
+        value = getattr(node, field.name)
+        if isinstance(value, PlanNode):
+            continue
+        mapped = _map_value(value, fn)
+        if any(a is not b for a, b in zip(_flatten(mapped), _flatten(value))):
+            changes[field.name] = mapped
+    return dataclasses.replace(node, **changes) if changes else node
+
+
+def _flatten(value: Any) -> list[Any]:
+    if isinstance(value, tuple):
+        out: list[Any] = []
+        for item in value:
+            out.extend(_flatten(item))
+        return out
+    return [value]
+
+
+def max_escape_depth(plan: PlanNode, level: int = 0) -> int:
+    """How far ``plan``'s outer references reach beyond its own level.
+
+    A result above zero means the plan reads rows of enclosing queries and
+    must be re-evaluated for each of them.
+    """
+    deepest = 0
+    for node in walk_plan(plan):
+        for expr in node.expressions():
+            for sub in expr.walk():
+                if isinstance(sub, OuterRef):
+                    deepest = max(deepest, sub.depth - level)
+                elif isinstance(sub, SubqueryExpr):
+                    deepest = max(deepest, max_escape_depth(sub.plan, level + 1))
+    return deepest
+
+
+def is_correlated(plan: PlanNode) -> bool:
+    """True when ``plan`` references columns of an enclosing query."""
+    return max_escape_depth(plan) > 0
