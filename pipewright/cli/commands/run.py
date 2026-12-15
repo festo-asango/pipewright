@@ -74,3 +74,59 @@ def _resume_id(app: "CliApp", pipeline: "Pipeline", requested: str) -> str:
     if latest is None:
         raise UsageError(f"no failed run of pipeline {pipeline.name!r} to resume", details={"pipeline": pipeline.name})
     return latest.run_id
+
+
+def run_pipeline_command(args: argparse.Namespace, app: "CliApp") -> int:
+    """Run the pipeline and report the result; failed runs exit with status 1."""
+    from ...core.context import RunContext
+    from ...pipeline import plan_run, run_pipeline
+    from ..progress import RunProgress
+
+    pipeline = _load(app, args.pipeline)
+    params = _params(args)
+    if args.dry_run:
+        if args.resume:
+            raise UsageError("--dry-run cannot be combined with --resume")
+        plan = plan_run(pipeline, params, select=args.select, exclude=args.exclude)
+        app.output.emit(plan.to_dict(), plan.describe)
+        return ExitCode.OK
+    settings = app.settings
+    settings.ensure_dirs()
+    resume = _resume_id(app, pipeline, args.resume) if args.resume else None
+    workdir = Path(pipeline.source_path).parent if pipeline.source_path else app.cwd
+    ctx = RunContext(workdir=workdir, **({"run_id": resume} if resume else {}))
+    recorder = None
+    if not args.no_catalog:
+        from ...catalog import CatalogRecorder
+
+        if resume:
+            _reopen_catalog_run(app, resume)
+        recorder = CatalogRecorder(app.catalog, ctx.events, default_pipeline=pipeline.name)
+    progress = None
+    if not (args.no_progress or app.output.json_mode):
+        progress = RunProgress.for_output(ctx.events, app.output, verbose=args.verbose)
+    try:
+        result = run_pipeline(
+            pipeline,
+            # A resumed run reuses the parameters of the original run unless new ones are given.
+            params if (params or not resume) else None,
+            executor=args.executor,
+            max_workers=args.workers or settings.max_workers,
+            cache_dir=None if args.no_cache else settings.cache_dir,
+            run_dir=settings.runs_dir,
+            select=args.select,
+            exclude=args.exclude,
+            ctx=ctx,
+            fail_fast=args.fail_fast,
+            resume=resume,
+        )
+    finally:
+        if progress is not None:
+            progress.close()
+        if recorder is not None:
+            recorder.detach()
+    if recorder is not None and recorder.errors:
+        for kind, message in recorder.errors[:3]:
+            app.output.warn(f"could not record {kind} in the catalog: {message}")
+    _report(app, args, result)
+    return ExitCode.OK if result.ok else ExitCode.FAILURE
