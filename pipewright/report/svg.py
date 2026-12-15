@@ -239,3 +239,61 @@ def axis_line(frame: Frame, position: float, *, vertical: bool = False) -> Eleme
     if vertical:
         return Element("line", class_="pw-axis", x1=position, x2=position, y1=frame.top, y2=frame.bottom)
     return Element("line", class_="pw-axis", x1=frame.left, x2=frame.right, y1=position, y2=position)
+
+
+def axis_titles(frame: Frame, x_label: str, y_label: str, *, height: int, x_offset: float = 0.0) -> list[Element]:
+    """Axis titles: x centred below the plot, y rotated along the left edge."""
+    out = []
+    if x_label:
+        out.append(Element("text", x_label, x=frame.left + frame.width / 2, y=height - 8 - x_offset, text_anchor="middle"))
+    if y_label:
+        y = frame.top + frame.height / 2
+        out.append(Element("text", y_label, x=14, y=y, text_anchor="middle", transform=f"rotate(-90 14 {fmt(y)})"))
+    return out
+
+
+def legend_height(names: Sequence[str], width: float) -> float:
+    """Vertical space a legend for ``names`` needs when wrapped to ``width``."""
+    rows, used = 1, 0.0
+    for name in names:
+        item = 18 + estimate_width(name) + 16
+        if used and used + item > width:
+            rows, used = rows + 1, 0.0
+        used += item
+    return rows * 18.0
+
+
+def legend(names: Sequence[str], colours: Sequence[str | None], x: float, y: float, width: float) -> Element:
+    """Horizontal legend of swatches and names, wrapping to ``width``."""
+    group = Element("g", class_="pw-legend")
+    cx, cy = x, y
+    for index, (name, colour) in enumerate(zip(names, colours)):
+        item = 18 + estimate_width(name) + 16
+        if cx > x and cx + item > x + width:
+            cx, cy = x, cy + 18
+        group.add(Element("rect", x=cx, y=cy - 9, width=12, height=12, rx=2, **mark("swatch", index, colour)))
+        group.add(Element("text", name, x=cx + 18, y=cy - 3, dominant_baseline="middle"))
+        cx += item
+    return group
+
+
+def rounded_bar(x: float, y: float, width: float, height: float, *, radius: float = 4.0, end: str = "top") -> str:
+    """Path data for a bar with rounded corners only at its data end.
+
+    ``end`` is ``top``, ``bottom``, ``right`` or ``left`` - the side away
+    from the baseline.
+    """
+    if width <= 0 or height <= 0:
+        return f"M{fmt(x)},{fmt(y)}"
+    r = min(radius, width / 2, height / 2)
+    x2, y2 = x + width, y + height
+    f = fmt
+    if end == "top":
+        return f"M{f(x)},{f(y2)}V{f(y + r)}Q{f(x)},{f(y)} {f(x + r)},{f(y)}H{f(x2 - r)}Q{f(x2)},{f(y)} {f(x2)},{f(y + r)}V{f(y2)}Z"
+    if end == "bottom":
+        return f"M{f(x)},{f(y)}V{f(y2 - r)}Q{f(x)},{f(y2)} {f(x + r)},{f(y2)}H{f(x2 - r)}Q{f(x2)},{f(y2)} {f(x2)},{f(y2 - r)}V{f(y)}Z"
+    if end == "right":
+        return f"M{f(x)},{f(y)}H{f(x2 - r)}Q{f(x2)},{f(y)} {f(x2)},{f(y + r)}V{f(y2 - r)}Q{f(x2)},{f(y2)} {f(x2 - r)},{f(y2)}H{f(x)}Z"
+    if end == "left":
+        return f"M{f(x2)},{f(y)}H{f(x + r)}Q{f(x)},{f(y)} {f(x)},{f(y + r)}V{f(y2 - r)}Q{f(x)},{f(y2)} {f(x + r)},{f(y2)}H{f(x2)}Z"
+    raise ConfigError(f"unknown bar end {end!r}")
