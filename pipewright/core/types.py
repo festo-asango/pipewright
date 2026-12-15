@@ -639,3 +639,57 @@ _STRING_INFERENCE_ORDER: tuple[tuple[DataType, Callable[[str], Any]], ...] = (
     (DataType.DATETIME, lambda s: _dt.datetime.fromisoformat(s.strip().replace("Z", "+00:00"))),
     (DataType.TIME, lambda s: _dt.time.fromisoformat(s.strip())),
 )
+
+
+def infer_string_type(text: str) -> DataType:
+    """Guess the most specific logical type for a raw string."""
+    if is_null_string(text):
+        return DataType.NULL
+    for dtype, parser in _STRING_INFERENCE_ORDER:
+        try:
+            result = parser(text)
+        except (ValueError, TypeError, TypeCoercionError):
+            continue
+        if result is None or result is False and dtype in (DataType.INT, DataType.FLOAT):
+            continue
+        return dtype
+    return DataType.STRING
+
+
+def infer_type(values: Iterable[Any], *, parse_strings: bool = False) -> DataType:
+    """Infer the narrowest type able to represent every non-null value."""
+    result = DataType.NULL
+    for value in values:
+        if isinstance(value, str) and parse_strings:
+            dtype = infer_string_type(value)
+        else:
+            dtype = type_of(value)
+        result = common_supertype(result, dtype)
+        if result in (DataType.STRING, DataType.ANY) and not parse_strings:
+            break
+    return result
+
+
+_NUMERIC_RANK = {DataType.BOOL: 0, DataType.INT: 1, DataType.DECIMAL: 2, DataType.FLOAT: 3}
+
+
+def common_supertype(a: DataType, b: DataType) -> DataType:
+    """Smallest type both ``a`` and ``b`` can be widened to."""
+    if a is b:
+        return a
+    if a is DataType.NULL:
+        return b
+    if b is DataType.NULL:
+        return a
+    if DataType.ANY in (a, b):
+        return DataType.ANY
+    if a in _NUMERIC_RANK and b in _NUMERIC_RANK:
+        if DataType.BOOL in (a, b):
+            # bool mixed with numbers widens to the numeric type.
+            return b if a is DataType.BOOL else a
+        if {a, b} == {DataType.DECIMAL, DataType.FLOAT}:
+            return DataType.FLOAT
+        return a if _NUMERIC_RANK[a] > _NUMERIC_RANK[b] else b
+    if {a, b} == {DataType.DATE, DataType.DATETIME}:
+        return DataType.DATETIME
+    return DataType.STRING if DataType.LIST not in (a, b) and DataType.MAP not in (a, b) else DataType.ANY
