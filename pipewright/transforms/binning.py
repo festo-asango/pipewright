@@ -33,3 +33,79 @@ def quantile_edges(values: Sequence[float], bins: int) -> list[float]:
         if edge is not None and (not unique or edge > unique[-1]):
             unique.append(edge)
     return unique if len(unique) > 1 else [min(values), max(values)]
+
+
+def _format_edge(value: float, precision: int) -> str:
+    if math.isinf(value):
+        return "inf" if value > 0 else "-inf"
+    rounded = round(value, precision)
+    return str(int(rounded)) if float(rounded).is_integer() else f"{rounded:.{precision}f}".rstrip("0")
+
+
+@TRANSFORMS.register("bin", aliases=("cut", "bucketize"))
+class Bin(TableTransform):
+    """Assign each value of a numeric column to a bin.
+
+    Methods:
+
+    * ``equal_width``: ``bins`` intervals of equal width between min and max;
+    * ``quantile``: ``bins`` intervals holding roughly equal numbers of rows;
+    * ``edges``: explicit, increasing ``edges`` (``-inf``/``inf`` allowed).
+
+    Intervals are right-closed (``(a, b]``) by default; ``right=false``
+    makes them left-closed (``[a, b)``).  The outermost edge is always
+    inclusive so the minimum and maximum fall inside a bin.  Values outside
+    every bin become null, or are clamped into the first/last bin with
+    ``clamp``.
+
+    Options:
+        column: numeric column to bin.
+        output: result column (default ``<column>_bin``).
+        method / bins / edges: see above.
+        labels: one label per bin; default labels are interval strings such
+            as ``"(10, 20]"``, or bin indexes with ``labels="index"``.
+        right: right-closed intervals.
+        clamp: put out-of-range values in the nearest bin.
+        precision: decimals used in automatic interval labels.
+    """
+
+    name = "bin"
+
+    def __init__(
+        self,
+        column: str,
+        method: str = "equal_width",
+        bins: int | None = None,
+        edges: Sequence[float] | None = None,
+        labels: Sequence[Any] | str | None = None,
+        output: str | None = None,
+        right: bool = True,
+        clamp: bool = False,
+        precision: int = 3,
+    ) -> None:
+        self.column = column
+        self.method = check_choice(method, ("equal_width", "quantile", "edges"), "method")
+        self.bins = check_int(bins, "bins", minimum=1, allow_none=True)
+        if self.method == "edges":
+            if not edges or len(edges) < 2:
+                raise TransformError("bin method 'edges' needs at least two edges")
+            parsed = [float(e) for e in edges]
+            if any(b <= a for a, b in zip(parsed, parsed[1:])):
+                raise TransformError("bin edges must be strictly increasing", details={"edges": list(edges)})
+            self.edges: list[float] | None = parsed
+        else:
+            if self.bins is None:
+                raise TransformError(f"bin method {self.method!r} needs 'bins'")
+            if edges is not None:
+                raise TransformError("bin 'edges' only applies to method 'edges'")
+            self.edges = None
+        self.labels = labels
+        if isinstance(labels, str) and labels != "index":
+            raise TransformError("bin 'labels' must be a list or the string 'index'")
+        expected = len(self.edges) - 1 if self.edges else self.bins
+        if isinstance(labels, (list, tuple)) and self.method != "quantile" and len(labels) != expected:
+            raise TransformError(f"bin needs {expected} labels, got {len(labels)}")
+        self.output = output or f"{column}_bin"
+        self.right = bool(right)
+        self.clamp = bool(clamp)
+        self.precision = check_int(precision, "precision", minimum=0) or 0
