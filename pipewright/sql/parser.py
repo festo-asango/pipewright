@@ -212,3 +212,93 @@ class Parser(ExpressionParser):
         expr = self.parse_expr()
         alias = self._parse_alias()
         return SelectItem(expr, alias, pos=token.pos)
+
+    def _parse_alias(self) -> str | None:
+        if self.accept_keyword("AS"):
+            if self.current.type is TokenType.STRING:
+                return self.advance().value
+            return self.expect_identifier("an alias")
+        if self.current.type is TokenType.IDENT:
+            return self.advance().value
+        return None
+
+    def _parse_name_list(self) -> tuple[str, ...]:
+        self.expect_op("(")
+        names = [self.expect_identifier("a column name")]
+        while self.accept_op(","):
+            names.append(self.expect_identifier("a column name"))
+        self.expect_op(")")
+        return tuple(names)
+
+    # -- FROM clause ----------------------------------------------------------
+
+    def _parse_from_list(self) -> FromItem:
+        item = self._parse_joined_item()
+        while token := self.accept_op(","):
+            item = JoinRef(item, self._parse_joined_item(), "cross", pos=token.pos)
+        return item
+
+    def _parse_joined_item(self) -> FromItem:
+        left = self._parse_table_primary()
+        while self.at_keyword(*_JOIN_START):
+            left = self._parse_join(left)
+        return left
+
+    def _parse_join(self, left: FromItem) -> FromItem:
+        start = self.current
+        kind = "inner"
+        if self.accept_keyword("CROSS"):
+            kind = "cross"
+        elif token := self.accept_keyword("LEFT", "RIGHT", "FULL"):
+            kind = token.value.lower()
+            self.accept_keyword("OUTER")
+        else:
+            self.accept_keyword("INNER")
+        self.expect_keyword("JOIN")
+        right = self._parse_table_primary()
+        if kind == "cross":
+            if self.at_keyword("ON", "USING"):
+                self.error("CROSS JOIN cannot have an ON or USING clause")
+            return JoinRef(left, right, kind, pos=start.pos)
+        if self.accept_keyword("ON"):
+            return JoinRef(left, right, kind, condition=self.parse_expr(), pos=start.pos)
+        if self.accept_keyword("USING"):
+            return JoinRef(left, right, kind, using=self._parse_name_list(), pos=start.pos)
+        self.unexpected("ON or USING after JOIN")
+
+    def _parse_table_primary(self) -> FromItem:
+        token = self.current
+        if self.at_op("("):
+            if self.at_query_start(1) or self.peek().is_op("("):
+                self.advance()
+                query = self.parse_query()
+                self.expect_op(")")
+                alias = self._parse_alias()
+                columns: tuple[str, ...] = ()
+                if alias is not None and self.at_op("("):
+                    columns = self._parse_name_list()
+                return SubqueryRef(query, alias, columns, pos=token.pos)
+            self.advance()
+            item = self._parse_from_list()
+            self.expect_op(")")
+            return item
+        name = self.expect_identifier("a table name")
+        if self.at_op("."):
+            self.error("schema-qualified table names are not supported")
+        return TableRef(name, self._parse_alias(), pos=token.pos)
+
+    # -- data manipulation ------------------------------------------------------
+
+    def _parse_insert(self) -> Insert:
+        start = self.expect_keyword("INSERT")
+        self.expect_keyword("INTO")
+        table = self.expect_identifier("a table name")
+        columns: tuple[str, ...] = ()
+        if self.at_op("(") and not self.at_query_start(1):
+            columns = self._parse_name_list()
+        if not (self.at_query_start() or self.at_op("(")):
+            self.unexpected("VALUES or a query")
+        source = self.parse_query()
+        if not isinstance(source, Query):
+            source = Query(source)
+        return Insert(table, source, columns, pos=start.pos)
