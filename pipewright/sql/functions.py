@@ -314,3 +314,62 @@ def _sqrt(value: Any) -> float:
     if number < 0:
         raise QueryError(f"cannot take the square root of a negative number ({value!r})")
     return math.sqrt(number)
+
+
+@sql_function("power", "pow", returns=DataType.FLOAT)
+def _power(base: Any, exponent: Any) -> float:
+    try:
+        return math.pow(float(_number(base, "power")), float(_number(exponent, "power")))
+    except (ValueError, OverflowError) as exc:
+        raise QueryError(f"power({base!r}, {exponent!r}) is undefined: {exc}") from None
+
+
+@sql_function("mod")
+def _mod(a: Any, b: Any) -> Any:
+    return modulo(_number(a, "mod"), _number(b, "mod"))
+
+
+@sql_function("random", deterministic=False, returns=DataType.FLOAT)
+def _random() -> float:
+    return random.random()
+
+
+def _extreme(values: Sequence[Any], direction: int) -> Any:
+    best: Any = None
+    for value in values:
+        if is_null(value):
+            continue
+        if best is None or (compare(value, best) or 0) * direction > 0:
+            best = value
+    return best
+
+
+@sql_function("greatest", strict=False, returns=_common, min_args=1)
+def _greatest(*values: Any) -> Any:
+    return _extreme(values, 1)
+
+
+@sql_function("least", strict=False, returns=_common, min_args=1)
+def _least(*values: Any) -> Any:
+    return _extreme(values, -1)
+
+
+# -- NULL handling and conditionals ------------------------------------------
+
+
+@sql_function("coalesce", strict=False, returns=_common, min_args=1)
+def _coalesce(*values: Any) -> Any:
+    for value in values:
+        if not is_null(value):
+            return value
+    return None
+
+
+@sql_function("ifnull", "nvl", strict=False, returns=_common)
+def _ifnull(value: Any, fallback: Any) -> Any:
+    return fallback if is_null(value) else value
+
+
+@sql_function("nullif", strict=False)
+def _nullif(value: Any, other: Any) -> Any:
+    return None if equals(value, other) is True else value
