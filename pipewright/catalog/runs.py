@@ -342,3 +342,18 @@ class RunStore:
             params.append(keep_last)
         cursor = self.db.execute(f"DELETE FROM runs{where}", params)
         return cursor.rowcount
+
+    def mark_abandoned(self, *, older_than: _dt.timedelta) -> int:
+        """Fail runs still ``running`` after ``older_than`` (crashed writers)."""
+        cutoff = to_timestamp(self.clock() - older_than)
+        cursor = self.db.execute(
+            "UPDATE runs SET status = ?, error = ?, finished_at = ? WHERE status = ? AND started_at < ?",
+            (
+                RunStatus.FAILED.value,
+                "abandoned: no finish was recorded",
+                to_timestamp(self.clock()),
+                RunStatus.RUNNING.value,
+                cutoff,
+            ),
+        )
+        return cursor.rowcount
