@@ -265,3 +265,75 @@ class Step:
             return self.type
         fn = self.function
         return getattr(fn, "name", None) or getattr(fn, "__qualname__", None) or repr(fn)
+
+    @property
+    def label(self) -> str:
+        return f"{self.id} ({self.kind.value}: {self.component})"
+
+    def has_tag(self, *tags: str) -> bool:
+        """True if the step carries any of ``tags``."""
+        return any(t in self.tags for t in tags)
+
+    def evolve(self, **changes: Any) -> "Step":
+        """Copy with some fields replaced (and re-validated)."""
+        unknown = [k for k in changes if k not in _FIELD_NAMES]
+        if unknown:
+            hint = suggest(unknown[0], _FIELD_NAMES)
+            message = f"step {self.id!r} has no field {unknown[0]!r}"
+            if hint:
+                message += f"; did you mean {hint!r}?"
+            raise ConfigError(message, details={"step": self.id, "option": unknown[0]})
+        return dataclasses.replace(self, **changes)
+
+    def with_options(self, **options: Any) -> "Step":
+        """Copy with ``options`` merged over the current options."""
+        merged = dict(self.options)
+        merged.update(options)
+        return dataclasses.replace(self, options=merged)
+
+    def without_options(self, *names: str) -> "Step":
+        return dataclasses.replace(self, options={k: v for k, v in self.options.items() if k not in names})
+
+    def with_inputs(self, inputs: InputSpec) -> "Step":
+        return dataclasses.replace(self, inputs=inputs)  # type: ignore[arg-type]
+
+    def renamed_input(self, old: str, new: str) -> "Step":
+        """Copy whose references to step ``old`` point to ``new``."""
+        if not self.depends_on(old):
+            return self
+        inputs = tuple(StepInput(new if i.step == old else i.step, i.name) for i in self.inputs)
+        return dataclasses.replace(self, inputs=inputs)
+
+    def inputs_config(self) -> str | list[str] | dict[str, str] | None:
+        """Inputs in the most compact configuration notation."""
+        if not self.inputs:
+            return None
+        if self.has_named_inputs:
+            return self.named_inputs
+        if len(self.inputs) == 1:
+            return self.inputs[0].step
+        return [i.step for i in self.inputs]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Canonical dictionary form; options are kept in an ``options`` table."""
+        data: dict[str, Any] = {"id": self.id, "kind": self.kind.value, "type": self.component}
+        inputs = self.inputs_config()
+        if inputs is not None:
+            data["inputs"] = inputs
+        if self.options:
+            data["options"] = dict(self.options)
+        if self.retry is not None:
+            data["retry"] = self.retry.to_dict()
+        if self.timeout is not None:
+            data["timeout"] = self.timeout
+        if self.cache is not None:
+            data["cache"] = self.cache
+        if self.condition:
+            data["condition"] = self.condition
+        if self.tags:
+            data["tags"] = list(self.tags)
+        if self.description:
+            data["description"] = self.description
+        if not self.enabled:
+            data["enabled"] = False
+        return data
