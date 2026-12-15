@@ -135,3 +135,75 @@ class ParamSpec:
                 f"{what} {value!r} of parameter {self.name!r} does not match pattern {self.pattern!r}",
                 details={"param": self.name, "value": value},
             )
+
+    def resolve(self, value: Any = None, *, supplied: bool = False) -> Any:
+        """Final value for a run: the coerced ``value`` or the default."""
+        if supplied and value is not None:
+            return self.coerce(value)
+        if self.required:
+            raise ConfigError(f"missing required parameter {self.name!r}", details={"param": self.name})
+        return self.default
+
+    def display(self, value: Any) -> Any:
+        """Value as it may appear in logs and summaries."""
+        return SECRET_MASK if self.secret and value is not None else value
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"type": self.type.value}
+        if self.default is not None:
+            data["default"] = _plain(self.default)
+        if self.required:
+            data["required"] = True
+        if self.choices is not None:
+            data["choices"] = [_plain(c) for c in self.choices]
+        if self.description:
+            data["description"] = self.description
+        if self.minimum is not None:
+            data["min"] = _plain(self.minimum)
+        if self.maximum is not None:
+            data["max"] = _plain(self.maximum)
+        if self.pattern is not None:
+            data["pattern"] = self.pattern
+        if self.secret:
+            data["secret"] = True
+        return data
+
+    @classmethod
+    def from_config(cls, name: str, value: Any) -> "ParamSpec":
+        """Build a spec from a config entry.
+
+        A table gives the full declaration (``{type = "int", default = 3}``);
+        any other value is a default whose type is inferred from it.
+        """
+        if isinstance(value, ParamSpec):
+            return dataclasses.replace(value, name=name)
+        if not isinstance(value, Mapping):
+            inferred = type_of(value)
+            if inferred in (DataType.NULL, DataType.ANY):
+                inferred = DataType.STRING
+            return cls(name=name, type=inferred, default=value)
+        unknown = [k for k in value if k not in _SPEC_KEYS]
+        if unknown:
+            key = unknown[0]
+            hint = suggest(key, _SPEC_KEYS)
+            message = f"parameter {name!r} has unknown setting {key!r}"
+            if hint:
+                message += f"; did you mean {hint!r}?"
+            raise ConfigError(message, details={"param": name, "setting": key})
+        type_name = value.get("type")
+        if type_name is None:
+            default = value.get("default")
+            type_name = type_of(default).value if default is not None else DataType.STRING.value
+        choices = value.get("choices")
+        return cls(
+            name=name,
+            type=type_name,
+            default=value.get("default"),
+            required=bool(value.get("required", False)),
+            choices=tuple(choices) if isinstance(choices, (list, tuple)) else choices,
+            description=str(value.get("description", "")),
+            minimum=value.get("min"),
+            maximum=value.get("max"),
+            pattern=value.get("pattern"),
+            secret=bool(value.get("secret", False)),
+        )
