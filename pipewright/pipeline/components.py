@@ -196,3 +196,64 @@ class RuleAdapter:
                 f"step {self.step!r}: rule {self.name!r} failed", failures, details={"step": self.step, "rule": self.name}
             )
         return table
+
+
+def _accepts_two(fn: Callable[..., Any]) -> bool:
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    positional = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    return len(positional) >= 2 or any(p.kind is p.VAR_POSITIONAL for p in params)
+
+
+def interpret_check(result: Any) -> tuple[bool, list[Any]]:
+    """Normalise a rule's return value to ``(passed, failures)``."""
+    if result is None:
+        return True, []
+    if isinstance(result, bool):
+        return result, []
+    for attr in ("passed", "ok", "success", "valid"):
+        if hasattr(result, attr):
+            failures = list(getattr(result, "failures", None) or [])
+            return bool(getattr(result, attr)), failures
+    if isinstance(result, (list, tuple)):
+        return not result, list(result)
+    return bool(result), []
+
+
+@dataclasses.dataclass
+class BuiltComponent:
+    """A constructed component plus how to drive it."""
+
+    step: Step
+    instance: Any
+    on_failure: str = "fail"
+    options: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+
+def build_component(step: Step, options: Mapping[str, Any]) -> BuiltComponent:
+    """Instantiate the component for ``step`` from already-resolved ``options``."""
+    cls = resolve_component_class(step)
+    if step.kind is StepKind.CUSTOM:
+        return BuiltComponent(step, cls, options=dict(options))
+    on_failure = "fail"
+    component_options = dict(options)
+    if step.kind is StepKind.VALIDATE:
+        component_options, on_failure = split_validate_options(options, step=step.id)
+    try:
+        if isinstance(cls, type) and issubclass(cls, Configurable):
+            instance = cls.from_options(component_options)
+        else:
+            instance = cls(**component_options)
+    except ConfigError as exc:
+        raise ConfigError(
+            f"step {step.id!r} ({step.kind.value} {step.type!r}): {exc.message}",
+            details={"step": step.id, **exc.details},
+        ) from exc
+    except TypeError as exc:
+        raise ConfigError(f"step {step.id!r}: invalid options for {step.type!r}: {exc}", details={"step": step.id}) from exc
+    if step.kind is StepKind.VALIDATE and is_rule(cls):
+        instance = RuleAdapter(instance, step=step.id)
+    _check_kind(step, instance)
+    return BuiltComponent(step, instance, on_failure=on_failure, options=component_options)
