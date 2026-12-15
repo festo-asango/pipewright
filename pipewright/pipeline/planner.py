@@ -84,3 +84,84 @@ class PlannedStep:
         if self.tags:
             data["tags"] = list(self.tags)
         return data
+
+
+@dataclasses.dataclass
+class ExecutionPlan:
+    """Ordered decisions for every step of a pipeline run."""
+
+    pipeline: Pipeline
+    params: dict[str, Any]
+    order: list[str]
+    levels: list[list[str]]
+    steps: dict[str, PlannedStep]
+    selection: Selection
+    dag: DAG
+
+    def __getitem__(self, step_id: str) -> PlannedStep:
+        return self.steps[step_id]
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        return (self.steps[sid] for sid in self.order)
+
+    @property
+    def to_run(self) -> list[str]:
+        return [sid for sid in self.order if self.steps[sid].will_run]
+
+    @property
+    def reused(self) -> list[str]:
+        return [sid for sid in self.order if self.steps[sid].reused]
+
+    @property
+    def skipped(self) -> dict[str, str]:
+        return {sid: self.steps[sid].reason or "" for sid in self.order if self.steps[sid].skipped}
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.to_run
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "pipeline": self.pipeline.name,
+            "params": {k: str(v) if v is not None else None for k, v in mask_params(self.params, self.pipeline.params).items()},
+            "order": list(self.order),
+            "levels": [list(level) for level in self.levels],
+            "steps": [self.steps[sid].to_dict() for sid in self.order],
+        }
+
+    def describe(self) -> str:
+        """Dry-run description: parameters, levels of steps to run, and skipped steps."""
+        counts = f"{len(self.to_run)} to run"
+        if self.reused:
+            counts += f", {len(self.reused)} reused"
+        if self.skipped:
+            counts += f", {len(self.skipped)} skipped"
+        lines = [f"plan for pipeline {self.pipeline.name!r} ({len(self.order)} steps: {counts})"]
+        shown = mask_params(self.params, self.pipeline.params)
+        if shown:
+            lines.append("parameters: " + ", ".join(f"{k}={v!r}" for k, v in shown.items()))
+        width = max((len(sid) for sid in self.order), default=0)
+        for number, level in enumerate(self.levels, start=1):
+            lines.append(f"level {number}:")
+            for sid in level:
+                planned = self.steps[sid]
+                notes = []
+                if planned.reused:
+                    notes.append(f"reuse: {planned.reason}")
+                if planned.cache:
+                    notes.append("cached")
+                if planned.retry is not None and planned.retry.enabled:
+                    notes.append(planned.retry.describe())
+                if planned.timeout is not None:
+                    notes.append(f"timeout {planned.timeout:g}s")
+                if planned.upstream:
+                    notes.append("after " + ", ".join(planned.upstream))
+                suffix = f"  ({'; '.join(notes)})" if notes else ""
+                lines.append(f"  {sid.ljust(width)}  {planned.kind} {planned.component}{suffix}")
+        if self.skipped:
+            lines.append("skipped:")
+            for sid, reason in self.skipped.items():
+                lines.append(f"  {sid.ljust(width)}  {reason}")
+        if self.is_empty:
+            lines.append("nothing to run")
+        return "\n".join(lines)
