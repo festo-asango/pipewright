@@ -73,3 +73,92 @@ def zone_name(tz: _dt.tzinfo) -> str:
     sign = "-" if total < 0 else "+"
     hours, minutes = divmod(abs(total) // 60, 60)
     return f"{sign}{hours:02d}:{minutes:02d}"
+
+
+def to_utc(moment: _dt.datetime, tz: _dt.tzinfo = UTC) -> _dt.datetime:
+    """Convert ``moment`` to an aware UTC datetime.
+
+    Naive datetimes are interpreted as wall-clock time in ``tz`` (first
+    occurrence when ambiguous).
+    """
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        moment = moment.replace(tzinfo=tz)
+    return moment.astimezone(UTC)
+
+
+def local_wall(instant: _dt.datetime, tz: _dt.tzinfo) -> tuple[_dt.datetime, int]:
+    """Return the naive wall-clock time of ``instant`` in ``tz`` and its fold."""
+    local = to_utc(instant).astimezone(tz)
+    return local.replace(tzinfo=None), local.fold
+
+
+def classify_wall(wall: _dt.datetime, tz: _dt.tzinfo) -> WallKind:
+    """Tell whether a naive wall time is normal, skipped (gap) or repeated."""
+    first = wall.replace(tzinfo=tz, fold=0)
+    second = wall.replace(tzinfo=tz, fold=1)
+    if first.utcoffset() == second.utcoffset():
+        return WallKind.NORMAL
+    roundtrip = first.astimezone(UTC).astimezone(tz).replace(tzinfo=None)
+    return WallKind.GAP if roundtrip != wall else WallKind.OVERLAP
+
+
+def gap_end(wall: _dt.datetime, tz: _dt.tzinfo) -> _dt.datetime:
+    """Return the UTC instant at which the gap containing ``wall`` ends.
+
+    That is the transition instant itself: the first moment whose local time
+    lies after the skipped interval.  Found by bisection over whole seconds
+    between the two candidate interpretations of ``wall``.
+    """
+    a = wall.replace(tzinfo=tz, fold=0).astimezone(UTC)
+    b = wall.replace(tzinfo=tz, fold=1).astimezone(UTC)
+    lo, hi = min(a, b), max(a, b)
+    after_offset = hi.astimezone(tz).utcoffset()
+    while (hi - lo) > _dt.timedelta(seconds=1):
+        mid = lo + _dt.timedelta(seconds=((hi - lo).total_seconds() // 2))
+        if mid.astimezone(tz).utcoffset() == after_offset:
+            hi = mid
+        else:
+            lo = mid
+    return hi
+
+
+def overlap_shift(wall: _dt.datetime, tz: _dt.tzinfo) -> _dt.timedelta:
+    """Length of the repeated interval that contains ``wall`` (zero if none)."""
+    first = wall.replace(tzinfo=tz, fold=0).utcoffset()
+    second = wall.replace(tzinfo=tz, fold=1).utcoffset()
+    if first is None or second is None:
+        return _dt.timedelta(0)
+    return max(first - second, _dt.timedelta(0))
+
+
+def resolve_wall(
+    wall: _dt.datetime,
+    tz: _dt.tzinfo,
+    *,
+    in_gap: str = "shift",
+    in_overlap: str = "first",
+) -> list[_dt.datetime]:
+    """Map a naive wall time to the UTC instants at which it should fire.
+
+    ``in_gap``: ``"shift"`` fires at the end of the gap, ``"skip"`` drops the
+    time.  ``in_overlap``: ``"first"`` fires on the first occurrence only,
+    ``"both"`` on both occurrences, ``"last"`` on the second only.
+    """
+    kind = classify_wall(wall, tz)
+    if kind is WallKind.NORMAL:
+        return [wall.replace(tzinfo=tz).astimezone(UTC)]
+    if kind is WallKind.GAP:
+        if in_gap == "skip":
+            return []
+        if in_gap != "shift":
+            raise SchedulerError(f"unknown gap policy {in_gap!r}; expected 'shift' or 'skip'")
+        return [gap_end(wall, tz)]
+    first = wall.replace(tzinfo=tz, fold=0).astimezone(UTC)
+    second = wall.replace(tzinfo=tz, fold=1).astimezone(UTC)
+    if in_overlap == "first":
+        return [first]
+    if in_overlap == "last":
+        return [second]
+    if in_overlap == "both":
+        return sorted({first, second})
+    raise SchedulerError(f"unknown overlap policy {in_overlap!r}; expected 'first', 'last' or 'both'")
