@@ -76,3 +76,84 @@ class PlanNode(abc.ABC):
                         yield item
                     elif isinstance(item, tuple):
                         yield from (v for v in item if isinstance(v, Node))
+
+
+def _exprs(items: tuple[Node, ...]) -> str:
+    return ", ".join(item.to_sql() for item in items)
+
+
+@dataclasses.dataclass(frozen=True)
+class Scan(PlanNode):
+    """Read a table; ``projection`` lists the source positions to keep."""
+
+    table: str
+    source_columns: tuple[PlanColumn, ...]
+    alias: str | None = None
+    projection: tuple[int, ...] | None = None
+
+    @property
+    def columns(self) -> tuple[PlanColumn, ...]:
+        if self.projection is None:
+            return self.source_columns
+        return tuple(self.source_columns[i] for i in self.projection)
+
+    def describe(self) -> str:
+        name = quote_identifier(self.table)
+        if self.alias and self.alias != self.table:
+            name += f" AS {quote_identifier(self.alias)}"
+        return f"Scan {name} [{', '.join(quote_identifier(c.name) for c in self.columns)}]"
+
+
+@dataclasses.dataclass(frozen=True)
+class Values(PlanNode):
+    """Literal rows; every row has one expression per column."""
+
+    rows: tuple[tuple[Expr, ...], ...]
+    output: tuple[PlanColumn, ...]
+
+    @property
+    def columns(self) -> tuple[PlanColumn, ...]:
+        return self.output
+
+    def describe(self) -> str:
+        names = ", ".join(quote_identifier(c.name) for c in self.output)
+        return f"Values {len(self.rows)} row(s) [{names}]"
+
+
+@dataclasses.dataclass(frozen=True)
+class Filter(PlanNode):
+    """Keep the rows for which ``predicate`` evaluates to TRUE."""
+
+    input: PlanNode
+    predicate: Expr
+
+    @property
+    def columns(self) -> tuple[PlanColumn, ...]:
+        return self.input.columns
+
+    def describe(self) -> str:
+        return f"Filter {self.predicate.to_sql()}"
+
+
+@dataclasses.dataclass(frozen=True)
+class Project(PlanNode):
+    """Compute one output column per expression."""
+
+    input: PlanNode
+    exprs: tuple[Expr, ...]
+    names: tuple[str, ...]
+
+    @property
+    def columns(self) -> tuple[PlanColumn, ...]:
+        out = []
+        for expr, name in zip(self.exprs, self.names):
+            table = expr.table if isinstance(expr, (InputRef, OuterRef)) and expr.name == name else None
+            out.append(PlanColumn(name, infer_type(expr), table))
+        return tuple(out)
+
+    def describe(self) -> str:
+        parts = []
+        for expr, name in zip(self.exprs, self.names):
+            text = expr.to_sql()
+            parts.append(text if text == quote_identifier(name) or text.endswith("." + quote_identifier(name)) else f"{text} AS {quote_identifier(name)}")
+        return f"Project [{', '.join(parts)}]"
