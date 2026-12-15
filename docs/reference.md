@@ -279,3 +279,34 @@ Usable in `aggregate` transforms (`sum(amount)`) and SQL `GROUP BY`.
 | `sum` |  | Incremental aggregate state. |
 | `var_pop` |  | Sample variance using Welford's online algorithm (mergeable). |
 | `variance` | `var`, `var_samp` | Sample variance using Welford's online algorithm (mergeable). |
+
+## Validation rules (24)
+
+Use in rule lists as `{ type = "<name>", ... }`.
+
+| Name | Aliases | Options | Description |
+|---|---|---|---|
+| `allowed_values` | `accepted_values`, `enum`, `in_set` | `column`, `values`, `case_sensitive`?, `strip`?, `allow_null`? | Values belong to a fixed set. |
+| `anomaly` | `metric_anomaly`, `outlier` | `column`?, `history`, `stat`?, `method`?, `threshold`?, `window`?, `min_history`? | A column statistic (or the row count) is not anomalous given its history. |
+| `completeness` | `fill_rate`, `not_null_ratio` | `column`?, `columns`?, `min_ratio`?, `blank_is_null`? | Share of non-null values in a column is at least ``min_ratio``. |
+| `custom` | `callable`, `python` | `func`, `level`?, `column`?, `columns`?, `message`? | Delegate the check to a Python callable. |
+| `expression` | `check`, `expr` | `expression`, `null_result`? | Each row satisfies a boolean expression, e.g. ``"end_date >= start_date"``. |
+| `forbidden_values` | `disallowed_values`, `not_in` | `column`, `values`, `case_sensitive`?, `strip`?, `allow_null`? | Values must not belong to a fixed set (e.g. placeholder values like ``"N/A"``). |
+| `freshness` | `max_age`, `recency` | `column`, `max_age`, `clock`?, `timezone`?, `future_tolerance`?, `allow_empty`? | The newest value of a timestamp column is recent enough. |
+| `length` | `str_length`, `string_length` | `column`, `min`?, `max`?, `equals`?, `strip`?, `allow_null`? | The length of each value lies within bounds. |
+| `mean` | `avg`, `mean_between` | `column`, `stat`?, `min`?, `max`?, `equals`?, `tolerance`?, `rel_tolerance`?, `q`?, `allow_empty`? | The mean of a column lies within bounds. |
+| `monotonic` | `increasing`, `sorted` | `column`, `direction`?, `strict`?, `ignore_nulls`? | Values never decrease (or never increase) from one row to the next. |
+| `not_null` | `not_empty`, `required` | `column`?, `columns`?, `blank_is_null`? | Every selected row has a value in each of the given columns. |
+| `null_ratio` | `max_null_ratio`, `null_rate` | `column`, `max_ratio`?, `min_ratio`? | The share of null values in a column stays below ``max_ratio`` (and above ``min_ratio``). |
+| `numeric_precision` | `decimal_places` | `column`, `max_decimals` | Numbers have at most ``max_decimals`` digits after the decimal point. |
+| `range` | `between`, `value_range` | `column`, `min`?, `max`?, `inclusive`? | Values lie between ``min`` and ``max``. |
+| `reference` | `foreign_key`, `in_reference`, `referential_integrity` | `column`?, `columns`?, `values`?, `table`?, `reference_column`?, `reference_columns`?, `case_sensitive`?, `ignore_nulls`?, `coverage`? | Every (non-null) key of the checked rows exists in the reference. |
+| `regex` | `matches`, `pattern` | `column`, `pattern`, `full_match`?, `invert`?, `flags`?, `strings_only`?, `allow_null`? | Values match a regular expression. |
+| `row_count` | `count`, `rows` | `min`?, `max`?, `equals`? | The number of (selected) rows lies within bounds or equals a value. |
+| `schema` | `columns_match`, `schema_conformance` | `schema`, `strict`?, `check_types`?, `check_order`?, `check_nullable`?, `ignore_columns`? | The table's schema conforms to an expected `Schema`. |
+| `statistic` | `aggregate`, `stat` | `column`, `stat`?, `min`?, `max`?, `equals`?, `tolerance`?, `rel_tolerance`?, `q`?, `allow_empty`? | An aggregate of a column lies within ``[min, max]`` or near ``equals``. |
+| `stddev` | `std`, `stddev_between` | `column`, `stat`?, `min`?, `max`?, `equals`?, `tolerance`?, `rel_tolerance`?, `q`?, `allow_empty`? | The sample standard deviation of a column lies within bounds. |
+| `sum` | `sum_between`, `total` | `column`, `stat`?, `min`?, `max`?, `equals`?, `tolerance`?, `rel_tolerance`?, `q`?, `allow_empty`? | The sum of a column lies within bounds. |
+| `type` | `coercible`, `dtype`, `type_check` | `column`, `dtype`, `strict`?, `exact`? | Values are of, or convertible to, a `DataType`. |
+| `unique` | `primary_key`, `unique_key` | `column`?, `columns`?, `ignore_nulls`?, `case_sensitive`?, `flag`? | No two selected rows share the same values in the given columns. |
+| `uniqueness_ratio` | `cardinality_ratio`, `distinct_ratio` | `column`?, `columns`?, `min_ratio`?, `max_ratio`?, `basis`?, `case_sensitive`? | Share of distinct keys among the checked values lies within bounds. |
