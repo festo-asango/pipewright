@@ -101,3 +101,62 @@ def _arithmetic_type(op: str, left: DataType, right: DataType) -> DataType:
     if op in ("*", "/") and left is DataType.DURATION and right.is_numeric:
         return DataType.DURATION
     return DataType.ANY
+
+
+def _window_type(call: WindowCall) -> DataType:
+    if call.name in _RANKING_TYPES:
+        return _RANKING_TYPES[call.name]
+    arg_type = infer_type(call.args[0]) if call.args else DataType.ANY
+    if call.aggregate is not None:
+        try:
+            return aggregate_output_type(call.aggregate, arg_type)
+        except NotFoundError:
+            return DataType.ANY
+    return arg_type
+
+
+def infer_type(expr: Node) -> DataType:
+    """Best-effort static type of a bound expression."""
+    if isinstance(expr, Literal):
+        return expr.dtype
+    if isinstance(expr, (InputRef, OuterRef)):
+        return expr.dtype
+    if isinstance(expr, Cast):
+        return expr.dtype
+    if isinstance(expr, UnaryOp):
+        return DataType.BOOL if expr.op == "NOT" else infer_type(expr.operand)
+    if isinstance(expr, BinaryOp):
+        if expr.op == "||":
+            return DataType.STRING
+        if expr.op in ARITHMETIC_OPS:
+            return _arithmetic_type(expr.op, infer_type(expr.left), infer_type(expr.right))
+        return DataType.BOOL
+    if isinstance(expr, Case):
+        results = [infer_type(w.result) for w in expr.whens]
+        if expr.default is not None:
+            results.append(infer_type(expr.default))
+        result = common_type(results)
+        return DataType.ANY if result is DataType.NULL else result
+    if isinstance(expr, SubqueryExpr):
+        if expr.kind == "scalar":
+            columns = expr.plan.columns
+            return columns[0].dtype if columns else DataType.ANY
+        return DataType.BOOL
+    if isinstance(expr, FunctionCall):
+        function = lookup_function(expr.name)
+        if function is None:
+            return DataType.ANY
+        return function.result_type([infer_type(a) for a in expr.args])
+    if isinstance(expr, AggregateCall):
+        if expr.name == "count_all":
+            return DataType.INT
+        arg_type = infer_type(expr.args[0]) if expr.args else DataType.ANY
+        try:
+            return aggregate_output_type(expr.name, arg_type)
+        except NotFoundError:
+            return DataType.ANY
+    if isinstance(expr, WindowCall):
+        return _window_type(expr)
+    if isinstance(expr, (Between, InList, IsNull, Like)):
+        return DataType.BOOL
+    return DataType.ANY
