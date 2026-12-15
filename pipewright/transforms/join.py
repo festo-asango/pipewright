@@ -209,3 +209,47 @@ class Join(MultiTableTransform):
         if self.how == "full":
             out_pairs.extend((None, r_row) for j, r_row in enumerate(right.rows) if j not in matched_right)
         return self._materialise(plan, out_pairs)
+
+    def _key(self, row: Row, columns: Sequence[str]) -> tuple | None:
+        values = tuple(hashable(row[c]) for c in columns)
+        if not self.null_equal and any(is_null(v) for v in values):
+            return None
+        return values
+
+    def _materialise(self, plan: JoinPlan, pairs: Iterable[tuple[Row | None, Row | None]]) -> Table:
+        layout = [(c.name, c.side == "left", c.source, c.fallback) for c in plan.columns]
+        indicator = self.indicator
+        rows: list[Row] = []
+        for l_row, r_row in pairs:
+            out: Row = {}
+            for name, from_left, source, fallback in layout:
+                if from_left:
+                    if l_row is not None:
+                        out[name] = l_row[source]
+                    else:
+                        out[name] = r_row[fallback] if fallback is not None and r_row is not None else None
+                else:
+                    out[name] = r_row[source] if r_row is not None else None
+            if indicator:
+                out[indicator] = "both" if l_row is not None and r_row is not None else (
+                    "left_only" if l_row is not None else "right_only"
+                )
+            rows.append(out)
+        return Table(plan.schema, rows, validate=False)
+
+    def _check_cardinality(self, left_keys: list[tuple | None], right_keys: list[tuple | None]) -> None:
+        assert self.validate is not None
+        checks = []
+        if self.validate in ("one_to_one", "one_to_many"):
+            checks.append(("left", left_keys))
+        if self.validate in ("one_to_one", "many_to_one"):
+            checks.append(("right", right_keys))
+        for side, keys in checks:
+            duplicates = _duplicate_keys(keys)
+            if duplicates:
+                shown = [k[0] if len(k) == 1 else list(k) for k in duplicates[:5]]
+                raise TransformError(
+                    f"join validation {self.validate!r} failed: {len(duplicates)} duplicate key(s) on the {side} "
+                    f"side, e.g. {shown}",
+                    details={"validate": self.validate, "side": side, "examples": shown},
+                )
