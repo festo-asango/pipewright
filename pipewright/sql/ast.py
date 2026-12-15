@@ -488,3 +488,46 @@ class SubqueryExpr(Expr):
             assert self.operand is not None
             return f"{_wrap(self.operand, 5)} {'NOT IN' if self.negated else 'IN'} {body}"
         return body
+
+
+@dataclasses.dataclass(frozen=True)
+class AggregateCall(Node):
+    """An aggregate computed by an ``Aggregate`` plan node.
+
+    ``name`` is the accumulator name in the aggregate registry (``count_all``
+    for ``COUNT(*)``); ``options`` are constructor arguments taken from
+    constant extra arguments such as the separator of ``string_agg``.
+    """
+
+    name: str
+    args: tuple[Expr, ...] = ()
+    distinct: bool = False
+    options: tuple[tuple[str, Any], ...] = ()
+    display: str = dataclasses.field(default="", compare=False)
+
+    def to_sql(self) -> str:
+        if self.display:
+            return self.display
+        inner = ", ".join(a.to_sql() for a in self.args) or "*"
+        return f"{self.name}({'DISTINCT ' if self.distinct else ''}{inner})"
+
+
+@dataclasses.dataclass(frozen=True)
+class WindowCall(Node):
+    """A window function evaluated by a ``Window`` plan node."""
+
+    name: str
+    args: tuple[Expr, ...]
+    partition_by: tuple[Expr, ...] = ()
+    order_by: tuple[SortItem, ...] = ()
+    aggregate: str | None = None
+
+    def to_sql(self) -> str:
+        spec = WindowSpec(self.partition_by, self.order_by).to_sql()
+        args = ", ".join(a.to_sql() for a in self.args)
+        return f"{self.name}({args}) OVER ({spec})"
+
+
+# ---------------------------------------------------------------------------
+# Tree utilities
+# ---------------------------------------------------------------------------
