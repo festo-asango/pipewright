@@ -259,3 +259,44 @@ class ColumnFormat:
             formatter = parse_format(fmt) if isinstance(fmt, str) else fmt
             return cls(formatter=formatter, **options)
         raise ConfigError(f"cannot use {type(spec).__name__} as a column format")
+
+
+def _from_metadata(field: Field) -> ColumnFormat:
+    meta = field.metadata or {}
+    spec = meta.get("format")
+    header = None
+    unit = meta.get("unit")
+    if unit:
+        header = f"{field.name} ({unit})"
+    return ColumnFormat(
+        formatter=parse_format(spec) if isinstance(spec, str) else None,
+        align=Alignment.parse(meta["align"]) if meta.get("align") else None,
+        header=header,
+    )
+
+
+def resolve_formats(
+    schema: Schema,
+    overrides: Mapping[str, Any] | None = None,
+    rows: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, ColumnFormat]:
+    """Fully resolved :class:`ColumnFormat` (formatter and alignment set) per column.
+
+    ``rows`` (a sample of the data) lets float columns pick a shared
+    number of decimals.  Overrides for unknown columns raise
+    :class:`~pipewright.core.errors.ColumnNotFoundError`.
+    """
+    overrides = dict(overrides or {})
+    for name in overrides:
+        if name not in schema:
+            raise ColumnNotFoundError(name, schema.names)
+    resolved: dict[str, ColumnFormat] = {}
+    for field in schema:
+        dtype = field.dtype
+        if dtype in (DataType.ANY, DataType.NULL) and rows:
+            dtype = _sniff_type(row.get(field.name) for row in rows)
+        sample = [row.get(field.name) for row in rows] if rows is not None else None
+        base = ColumnFormat(formatter=infer_formatter(dtype, sample), align=default_alignment(dtype))
+        fmt = base.merged(_from_metadata(field)).merged(ColumnFormat.coerce(overrides.get(field.name)))
+        resolved[field.name] = fmt
+    return resolved
