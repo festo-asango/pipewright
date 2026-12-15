@@ -102,3 +102,75 @@ class SqliteSource(InheritedOptions, Source):
             )
         declared = table_schema(connection, self.table)
         return declared.select(self.columns) if self.columns else declared
+
+    def schema(self) -> Schema | None:
+        if self.explicit_schema is not None or self.table is None:
+            return self.explicit_schema
+        try:
+            with connect(self.path, must_exist=True, timeout=self.timeout) as connection:
+                return self._declared_schema(connection)
+        except (ConnectorError, sqlite3.Error):
+            return None
+
+    def _execute(self, connection: sqlite3.Connection) -> sqlite3.Cursor:
+        statement, params = self.sql()
+        try:
+            return connection.execute(statement, params)
+        except sqlite3.Error as exc:
+            raise ConnectorError(f"query failed: {exc}", details={"sql": statement, "path": str(self.path)}) from exc
+
+    def _result_schema(self, names: list[str], rows: list[tuple], declared: Schema | None) -> Schema:
+        if declared is not None and declared.names == names:
+            return declared
+        fields = []
+        for index, name in enumerate(names):
+            known = declared.get(name) if declared is not None else None
+            if known is not None:
+                fields.append(known)
+            else:
+                fields.append(Field(name, infer_column_type([row[index] for row in rows])))
+        return Schema(fields)
+
+    @staticmethod
+    def _convert(rows: list[tuple], names: list[str], schema: Schema) -> list[dict[str, Any]]:
+        types = [schema.field(name).dtype if name in schema else DataType.ANY for name in names]
+        converted = []
+        for row in rows:
+            converted.append({name: from_sqlite(value, dtype) for name, value, dtype in zip(names, row, types)})
+        return converted
+
+    def read(self, ctx: Any = None) -> Table:
+        with connect(self.path, ctx, must_exist=True, timeout=self.timeout) as connection:
+            declared = self._declared_schema(connection)
+            cursor = self._execute(connection)
+            names = unique_names(d[0] for d in cursor.description or ())
+            try:
+                rows = cursor.fetchall()
+            except sqlite3.Error as exc:
+                raise ConnectorError(f"reading query results failed: {exc}") from exc
+        schema = self._result_schema(names, rows, declared)
+        table = Table(schema, self._convert(rows, names, schema), validate=False)
+        record_read(ctx, self.name, len(table))
+        return table
+
+    def iter_batches(self, batch_size: int = 10_000, ctx: Any = None) -> Iterator[Table]:
+        if batch_size <= 0:
+            raise ConfigError("batch_size must be positive")
+        with connect(self.path, ctx, must_exist=True, timeout=self.timeout) as connection:
+            declared = self._declared_schema(connection)
+            cursor = self._execute(connection)
+            names = unique_names(d[0] for d in cursor.description or ())
+            schema: Schema | None = None
+            emitted = False
+            while True:
+                check_cancelled(ctx)
+                rows = cursor.fetchmany(batch_size)
+                if not rows:
+                    break
+                if schema is None:
+                    schema = self._result_schema(names, rows, declared)
+                emitted = True
+                record_read(ctx, self.name, len(rows))
+                yield Table(schema, self._convert(rows, names, schema), validate=False)
+            if not emitted:
+                yield Table.empty(self._result_schema(names, [], declared))
