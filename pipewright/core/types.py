@@ -158,3 +158,72 @@ def is_null(value: Any) -> bool:
     if value is None:
         return True
     return isinstance(value, float) and math.isnan(value)
+
+
+def is_null_string(value: str) -> bool:
+    return value.strip().lower() in NULL_STRINGS
+
+
+# ---------------------------------------------------------------------------
+# Parsing helpers
+# ---------------------------------------------------------------------------
+
+_INT_RE = re.compile(r"^[+-]?\d+$")
+_FLOAT_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+_THOUSANDS_RE = re.compile(r"^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$")
+_DURATION_RE = re.compile(
+    r"^(?:(?P<days>-?\d+(?:\.\d+)?)d)?\s*(?:(?P<hours>-?\d+(?:\.\d+)?)h)?\s*"
+    r"(?:(?P<minutes>-?\d+(?:\.\d+)?)m)?\s*(?:(?P<seconds>-?\d+(?:\.\d+)?)s)?$"
+)
+_CLOCK_DURATION_RE = re.compile(r"^(?P<sign>-)?(?:(?P<days>\d+) days?, )?(?P<h>\d+):(?P<m>\d{2}):(?P<s>\d{2}(?:\.\d+)?)$")
+
+DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%d.%m.%Y", "%m/%d/%Y", "%d %b %Y", "%b %d, %Y", "%Y%m%d")
+DATETIME_FORMATS = (
+    "%Y-%m-%dT%H:%M:%S",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%dT%H:%M",
+    "%Y-%m-%d %H:%M",
+    "%Y/%m/%d %H:%M:%S",
+    "%m/%d/%Y %H:%M:%S",
+    "%m/%d/%Y %H:%M",
+    "%d.%m.%Y %H:%M:%S",
+)
+TIME_FORMATS = ("%H:%M:%S", "%H:%M", "%I:%M %p", "%I:%M:%S %p")
+
+
+def parse_bool(text: str) -> bool:
+    key = text.strip().lower()
+    if key in TRUE_STRINGS:
+        return True
+    if key in FALSE_STRINGS:
+        return False
+    raise TypeCoercionError(text, "bool")
+
+
+def parse_int(text: str) -> int:
+    stripped = text.strip().replace("_", "")
+    if _INT_RE.match(stripped):
+        return int(stripped)
+    if _THOUSANDS_RE.match(stripped) and "." not in stripped:
+        return int(stripped.replace(",", ""))
+    if _FLOAT_RE.match(stripped):
+        as_float = float(stripped)
+        if as_float.is_integer():
+            return int(as_float)
+    raise TypeCoercionError(text, "int")
+
+
+def parse_float(text: str) -> float:
+    stripped = text.strip().replace("_", "")
+    lowered = stripped.lower()
+    if lowered in ("inf", "+inf", "infinity"):
+        return math.inf
+    if lowered in ("-inf", "-infinity"):
+        return -math.inf
+    if stripped.endswith("%"):
+        return parse_float(stripped[:-1]) / 100.0
+    if _FLOAT_RE.match(stripped):
+        return float(stripped)
+    if _THOUSANDS_RE.match(stripped):
+        return float(stripped.replace(",", ""))
+    raise TypeCoercionError(text, "float")
