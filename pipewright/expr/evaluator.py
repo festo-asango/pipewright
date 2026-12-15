@@ -228,3 +228,49 @@ class Evaluator(NodeVisitor[Any]):
             return function.call([self.visit(arg, row) for arg in node.args])
         except ExpressionError as exc:
             raise self._locate(exc, node) from None
+
+    def visit_Case(self, node: Case, row: Row) -> Any:
+        if node.operand is None:
+            for when in node.whens:
+                if runtime.truth(self.visit(when.condition, row)) is True:
+                    return self.visit(when.result, row)
+        else:
+            subject = self.visit(node.operand, row)
+            for when in node.whens:
+                candidate = self.visit(when.condition, row)
+                try:
+                    matched = runtime.eq(subject, candidate)
+                except ExpressionError as exc:
+                    raise self._locate(exc, when) from None
+                if matched is True:
+                    return self.visit(when.result, row)
+        if node.default is not None:
+            return self.visit(node.default, row)
+        return None
+
+    def visit_When(self, node: When, row: Row) -> Any:
+        raise ExpressionError("'when' clauses can only be evaluated as part of a case expression")
+
+    def visit_Cast(self, node: Cast, row: Row) -> Any:
+        value = self.visit(node.operand, row)
+        try:
+            return runtime.cast_value(value, node.target, node.safe)
+        except ExpressionError as exc:
+            raise self._locate(exc, node) from None
+
+    def generic_visit(self, node: Node, *args: Any, **kwargs: Any) -> Any:
+        raise ExpressionError(f"cannot evaluate node of type {type(node).__name__}")
+
+
+class _Thunk:
+    """Deferred evaluation of one argument of a lazy function."""
+
+    __slots__ = ("evaluator", "node", "row")
+
+    def __init__(self, evaluator: Evaluator, node: Node, row: Row) -> None:
+        self.evaluator = evaluator
+        self.node = node
+        self.row = row
+
+    def __call__(self) -> Any:
+        return self.evaluator.visit(self.node, self.row)
