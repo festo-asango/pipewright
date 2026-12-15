@@ -113,3 +113,45 @@ class Dedupe(TableTransform):
         if self.count_column:
             return input_schema.append(Field(self.count_column, DataType.INT, nullable=False))
         return input_schema
+
+
+@TRANSFORMS.register("distinct", aliases=("unique",))
+class Distinct(TableTransform):
+    """Distinct rows, optionally over a projection of the columns.
+
+    Unlike :class:`Dedupe`, giving ``columns`` projects the output to those
+    columns (SQL ``SELECT DISTINCT a, b``).
+
+    Options:
+        columns: selection spec; the output has only these columns.
+        sort: sort the distinct rows by all output columns.
+    """
+
+    name = "distinct"
+
+    def __init__(self, columns: SelectorSpec = None, sort: bool = False) -> None:
+        self.columns = columns
+        self.sort = bool(sort)
+
+    def _columns(self, schema: Schema) -> list[str]:
+        return select_columns(schema, self.columns, default_all=True, allow_empty=False)
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        names = self._columns(table.schema)
+        schema = table.schema.select(names)
+        seen: set[tuple] = set()
+        rows: list[Row] = []
+        projecting = names != table.columns
+        for row in table.rows:
+            key = tuple(hashable(row[n]) for n in names)
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append({n: row[n] for n in names} if projecting else row)
+        if self.sort:
+            rows = sort_rows(rows, parse_sort_keys(names))
+        incr_metric(ctx, f"transform.{self.label}.duplicates_removed", table.num_rows - len(rows))
+        return Table(schema, rows, validate=False)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        return input_schema.select(self._columns(input_schema))
