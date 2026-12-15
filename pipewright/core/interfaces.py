@@ -88,3 +88,55 @@ class Source(Configurable, abc.ABC):
 
     def describe(self) -> dict[str, Any]:
         return {"type": self.name or type(self).__name__}
+
+
+@dataclasses.dataclass
+class WriteResult:
+    """Outcome of a :meth:`Sink.write` call."""
+
+    rows_written: int
+    target: str = ""
+    bytes_written: int | None = None
+    metadata: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+
+class Sink(Configurable, abc.ABC):
+    """Consumes tables, e.g. writing them to a file or database."""
+
+    @abc.abstractmethod
+    def write(self, table: Table, ctx: Any = None) -> WriteResult:
+        """Persist ``table`` and report what was written."""
+
+    def describe(self) -> dict[str, Any]:
+        return {"type": self.name or type(self).__name__}
+
+
+class Transform(Configurable, abc.ABC):
+    """A pure function from one table to another."""
+
+    @abc.abstractmethod
+    def apply(self, table: Table, ctx: Any = None) -> Table:
+        """Return the transformed table."""
+
+    def output_schema(self, input_schema: Schema) -> Schema | None:
+        """Predict the output schema without data, if possible."""
+        return None
+
+    def __call__(self, table: Table, ctx: Any = None) -> Table:
+        return self.apply(table, ctx)
+
+    def describe(self) -> dict[str, Any]:
+        return {"type": self.name or type(self).__name__}
+
+
+class MultiInputTransform(Transform):
+    """A transform combining several named input tables (e.g. joins)."""
+
+    inputs: ClassVar[tuple[str, ...]] = ("left", "right")
+
+    @abc.abstractmethod
+    def apply_many(self, tables: Mapping[str, Table], ctx: Any = None) -> Table:
+        """Combine the named tables."""
+
+    def apply(self, table: Table, ctx: Any = None) -> Table:
+        raise ConfigError(f"{self.name or type(self).__name__} requires inputs: {', '.join(self.inputs)}")
