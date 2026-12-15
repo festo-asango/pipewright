@@ -169,3 +169,90 @@ class Compiler:
             return result
 
         return disjunction
+
+    def _binary(self, node: BinaryOp) -> RowFn:
+        left = self.compile(node.left)
+        op = self._guard(node, runtime.ARITHMETIC[node.op])
+        if isinstance(node.right, Literal) and not isinstance(node.right.value, (list, dict)):
+            constant = node.right.value
+            return lambda row: op(left(row), constant)
+        right = self.compile(node.right)
+
+        def binary(row: Row) -> Any:
+            a = left(row)
+            return op(a, right(row))
+
+        return binary
+
+    def _comparison(self, node: Comparison) -> RowFn:
+        left = self.compile(node.left)
+        op = self._guard(node, runtime.COMPARISON[node.op])
+        if isinstance(node.right, Literal) and not isinstance(node.right.value, (list, dict)):
+            constant = node.right.value
+            return lambda row: op(left(row), constant)
+        right = self.compile(node.right)
+
+        def comparison(row: Row) -> Any:
+            a = left(row)
+            return op(a, right(row))
+
+        return comparison
+
+    def _is_null(self, node: IsNull) -> RowFn:
+        operand = self.compile(node.operand)
+        if node.negated:
+            return lambda row: operand(row) is not None
+        return lambda row: operand(row) is None
+
+    def _is_bool(self, node: IsBool) -> RowFn:
+        operand = self.compile(node.operand)
+        expected, negated, is_bool = node.value, node.negated, runtime.is_bool
+        return lambda row: is_bool(operand(row), expected, negated)
+
+    def _is_distinct(self, node: IsDistinct) -> RowFn:
+        left = self.compile(node.left)
+        right = self.compile(node.right)
+        op = self._guard(node, runtime.is_distinct)
+        negated = node.negated
+
+        def distinct(row: Row) -> Any:
+            a = left(row)
+            return op(a, right(row), negated)
+
+        return distinct
+
+    def _in_list(self, node: InList) -> RowFn:
+        operand = self.compile(node.operand)
+        negated = node.negated
+        in_list = self._guard(node, runtime.in_list)
+        if all(isinstance(item, Literal) for item in node.items):
+            constants = tuple(item.value for item in node.items)  # type: ignore[attr-defined]
+            if all(isinstance(c, _FAST_IN_TYPES) and not (isinstance(c, float) and math.isnan(c)) for c in constants):
+                members = frozenset(constants)
+
+                def fast_in(row: Row) -> Any:
+                    value = operand(row)
+                    if value is None:
+                        return None
+                    if type(value) in _FAST_IN_TYPES:
+                        return (value in members) != negated
+                    return in_list(value, constants, negated)
+
+                return fast_in
+
+            def constant_in(row: Row) -> Any:
+                value = operand(row)
+                if value is None:
+                    return None
+                return in_list(value, constants, negated)
+
+            return constant_in
+        items = tuple(self.compile(item) for item in node.items)
+
+        def dynamic_in(row: Row) -> Any:
+            value = operand(row)
+            if value is None:
+                return None
+            return in_list(value, [item(row) for item in items], negated)
+
+        return dynamic_in
