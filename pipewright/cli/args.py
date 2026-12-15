@@ -56,3 +56,78 @@ def coerce_value(text: str) -> Any:
     if len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in "\"'":
         return stripped[1:-1]
     return text
+
+
+def parse_assignments(items: Iterable[str] | None, *, what: str = "option", coerce: bool = True) -> dict[str, Any]:
+    """Parse ``KEY=VALUE`` strings into a (possibly nested) dictionary.
+
+    Later assignments win.  ``a.b=1`` sets ``{"a": {"b": 1}}``; assigning
+    both ``a=1`` and ``a.b=2`` is rejected because ``a`` cannot be a value
+    and a table at the same time.
+    """
+    result: dict[str, Any] = {}
+    for item in items or ():
+        key, sep, raw = item.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            raise ConfigError(f"{what} {item!r} must look like KEY=VALUE", details={"value": item})
+        if not _KEY_RE.match(key):
+            raise ConfigError(f"invalid {what} name {key!r}", details={"value": item})
+        value = coerce_value(raw) if coerce else raw
+        node = result
+        *parents, leaf = key.split(".")
+        for part in parents:
+            child = node.setdefault(part, {})
+            if not isinstance(child, dict):
+                raise ConfigError(f"{what} {part!r} is both a value and a group of options", details={"key": key})
+            node = child
+        if isinstance(node.get(leaf), dict) and not isinstance(value, dict):
+            raise ConfigError(f"{what} {key!r} is both a value and a group of options", details={"key": key})
+        node[leaf] = value
+    return result
+
+
+def table_name_for(path: str) -> str:
+    """Derive a SQL table name from a file path (``data/Sales 2024.csv`` -> ``sales_2024``)."""
+    stem = Path(path.rstrip("/\\")).name
+    while Path(stem).suffix:
+        stem = Path(stem).stem
+    name = _IDENTIFIER_RE.sub("_", stem).strip("_").lower()
+    if not name:
+        raise ConfigError(f"cannot derive a table name from {path!r}; use NAME=PATH", details={"path": path})
+    return name if not name[0].isdigit() else f"t_{name}"
+
+
+def parse_table_specs(items: Iterable[str] | None) -> dict[str, str]:
+    """Parse ``--table`` values: ``NAME=PATH`` or a bare path named after its file."""
+    tables: dict[str, str] = {}
+    for item in items or ():
+        name, sep, path = item.partition("=")
+        if sep and re.match(r"^[A-Za-z_]\w*$", name.strip()):
+            name, path = name.strip(), path.strip()
+        else:
+            name, path = table_name_for(item), item
+        if not path:
+            raise ConfigError(f"table specification {item!r} has no path", details={"value": item})
+        if name in tables and tables[name] != path:
+            raise ConfigError(f"table name {name!r} is used for two paths; give one of them a NAME=", details={"table": name})
+        tables[name] = path
+    return tables
+
+
+def split_list(text: str | None) -> list[str]:
+    """Comma-separated values with surrounding blanks removed (``None`` -> ``[]``)."""
+    if not text:
+        return []
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def positive_int(text: str) -> int:
+    """``argparse`` type accepting integers greater than zero."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value}")
+    return value
