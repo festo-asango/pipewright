@@ -241,3 +241,42 @@ class TestIdsAndLogging:
         assert record["msg"] == "hello" and record["rows"] == 3
         configure("WARNING", "text", stream=StringIO())
         assert logging.getLogger("pipewright").level == logging.WARNING
+
+
+class TestAggregates:
+    def test_basic(self):
+        assert aggregate("sum", [1, 2, None]) == 3
+        assert aggregate("count", [1, None, 3]) == 2
+        assert aggregate("count_all", [1, None, 3]) == 3
+        assert aggregate("avg", []) is None
+        assert aggregate("min", ["b", "a"]) == "a"
+        assert aggregate("max", [1, 5, 2]) == 5
+        assert aggregate("first", [None, 4, 5]) == 4
+        assert aggregate("last", [4, 5, None]) == 5
+        assert aggregate("count_distinct", [1, 1, 2]) == 2
+        assert aggregate("mode", ["x", "y", "y"]) == "y"
+        assert aggregate("set", [[1], [1], [2]]) == [[1], [2]]
+        assert aggregate("string_agg", ["a", "b"], separator="-") == "a-b"
+        assert aggregate("bool_and", [True, False]) is False
+        assert aggregate("bool_or", [False, True]) is True
+
+    def test_statistics(self):
+        assert aggregate("median", [3, 1, 2]) == 2
+        assert aggregate("percentile", [1, 2, 3, 4, 5], q=0.25) == 2
+        assert aggregate("variance", [1]) is None
+        assert aggregate("stddev_pop", [2, 4, 4, 4, 5, 5, 7, 9]) == pytest.approx(2.0)
+        assert percentile([], 0.5) is None
+
+    def test_merge_matches_single_pass(self):
+        left = make_accumulator("stddev").add_many([1, 2, 3, 4])
+        right = make_accumulator("stddev").add_many([10, 20])
+        left.merge(right)
+        assert left.result() == pytest.approx(aggregate("stddev", [1, 2, 3, 4, 10, 20]))
+
+    def test_errors_and_types(self):
+        with pytest.raises(ConfigError):
+            make_accumulator("percentile", q=2)
+        with pytest.raises(ConfigError):
+            make_accumulator("sum", bogus=1)
+        assert aggregate_output_type("count", DataType.STRING) is DataType.INT
+        assert aggregate_output_type("max", DataType.DATE) is DataType.DATE
