@@ -301,3 +301,88 @@ def compare_tables(
         profile_table(current, options, name="current"),
         thresholds,
     )
+
+
+def _compare_column(before: ColumnProfile, after: ColumnProfile, limits: DriftThresholds) -> ColumnDrift:
+    drift = ColumnDrift(
+        before.name,
+        dtype_before=before.dtype,
+        dtype_after=after.dtype,
+        null_ratio_before=round(before.null_ratio, 6),
+        null_ratio_after=round(after.null_ratio, 6),
+        distinct_before=before.distinct,
+        distinct_after=after.distinct,
+    )
+    if before.dtype != after.dtype:
+        drift.status = "retyped"
+        drift.reasons.append(f"type changed from {before.dtype} to {after.dtype}")
+    change = after.null_ratio - before.null_ratio
+    if abs(change) > limits.null_ratio:
+        drift.reasons.append(f"null ratio {before.null_ratio:.1%} -> {after.null_ratio:.1%}")
+    if before.distinct and abs(after.distinct - before.distinct) / before.distinct > limits.distinct_change:
+        drift.reasons.append(f"distinct values {before.distinct} -> {after.distinct}")
+    if before.is_numeric and after.is_numeric:
+        _numeric_drift(drift, before, after, limits)
+    elif before.top_values and after.top_values:
+        expected = _category_counts(before)
+        actual = _category_counts(after)
+        drift.psi = round(categorical_psi(expected, actual), 6)
+        if drift.psi > limits.psi:
+            drift.reasons.append(f"category distribution PSI {drift.psi:.3f} ({psi_level(drift.psi)})")
+    if drift.reasons and drift.status == "unchanged":
+        drift.status = "drifted"
+    return drift
+
+
+def _numeric_drift(drift: ColumnDrift, before: ColumnProfile, after: ColumnProfile, limits: DriftThresholds) -> None:
+    assert before.mean is not None and after.mean is not None
+    drift.mean_before, drift.mean_after = before.mean, after.mean
+    spread = before.std or 0.0
+    if spread > 0:
+        drift.mean_shift = round((after.mean - before.mean) / spread, 6)
+        if abs(drift.mean_shift) > limits.mean_shift:
+            drift.reasons.append(f"mean {before.mean:.4g} -> {after.mean:.4g} ({drift.mean_shift:+.2f} std)")
+    elif after.mean != before.mean:
+        drift.reasons.append(f"constant value {before.mean:.4g} changed to mean {after.mean:.4g}")
+    if before.sample and after.sample:
+        result = ks_test(before.sample, after.sample)
+        drift.ks_statistic, drift.ks_p_value = round(result.statistic, 6), result.p_value
+        if result.significant(limits.ks_alpha):
+            drift.reasons.append(f"KS statistic {result.statistic:.3f} (p={result.p_value:.2g})")
+        drift.psi = round(population_stability_index(before.sample, after.sample), 6)
+    elif before.histogram and after.histogram:
+        edges = [b.lower for b in before.histogram] + [before.histogram[-1].upper]
+        expected = proportions([b.count for b in before.histogram])
+        drift.psi = round(psi_from_proportions(expected, rebin(after.histogram, edges)), 6)
+    if drift.psi is not None and drift.psi > limits.psi:
+        drift.reasons.append(f"distribution PSI {drift.psi:.3f} ({psi_level(drift.psi)})")
+
+
+def rebin(histogram: Sequence[Bin], edges: Sequence[float]) -> list[float]:
+    """Shares of ``histogram`` mass falling into the bins defined by ``edges``.
+
+    Mass within a source bin is assumed uniform; mass outside the target
+    range is assigned to the outermost target bins.
+    """
+    target = [0.0] * (len(edges) - 1)
+    total = sum(b.count for b in histogram)
+    if not total or not target:
+        return target
+    low, high = edges[0], edges[-1]
+    for source in histogram:
+        if not source.count:
+            continue
+        width = source.upper - source.lower
+        if width <= 0:
+            index = _clamped_index(source.lower, edges)
+            target[index] += source.count
+            continue
+        below = max(0.0, min(source.upper, low) - source.lower) / width
+        above = max(0.0, source.upper - max(source.lower, high)) / width
+        target[0] += source.count * below
+        target[-1] += source.count * above
+        for i in range(len(target)):
+            overlap = min(source.upper, edges[i + 1]) - max(source.lower, edges[i])
+            if overlap > 0:
+                target[i] += source.count * overlap / width
+    return [value / total for value in target]
