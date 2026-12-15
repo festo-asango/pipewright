@@ -140,3 +140,85 @@ def truncate(value: _dt.date, unit: str, week_start: int = 0) -> _dt.date:
     if unit == "minute":
         return value.replace(second=0, microsecond=0)
     return value.replace(microsecond=0)
+
+
+class _TemporalColumns(TableTransform):
+    """Shared plumbing: rewrite selected temporal columns in place or to ``<col><suffix>``."""
+
+    columns: SelectorSpec
+    suffix: str | None
+
+    def _targets(self, schema: Schema) -> list[str]:
+        if self.columns is None:
+            names = [f.name for f in schema if f.dtype in _DATE_TYPES]
+        else:
+            names = select_columns(schema, self.columns, allow_empty=False)
+        for name in names:
+            require_dtype(schema, name, _DATE_TYPES, self.label)
+        return names
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        schema = input_schema
+        if self.suffix:
+            for name in self._targets(input_schema):
+                schema = schema.replace(input_schema.field(name).with_name(f"{name}{self.suffix}"))
+        else:
+            self._targets(input_schema)
+        return schema
+
+    def _rewrite(self, table: Table, fn: Callable[[_dt.date], _dt.date]) -> Table:
+        targets = self._targets(table.schema)
+        schema = self.output_schema(table.schema)
+        names = schema.names
+        rows: list[Row] = []
+        for index, row in enumerate(table.rows):
+            out = dict(row)
+            for name in targets:
+                value = _temporal(row[name], name, index)
+                out[f"{name}{self.suffix}" if self.suffix else name] = None if value is None else fn(value)
+            rows.append({n: out[n] for n in names})
+        return Table(schema, rows, validate=False)
+
+
+@TRANSFORMS.register("date_trunc", aliases=("truncate_time",))
+class DateTrunc(_TemporalColumns):
+    """Truncate dates/datetimes to the start of a period.
+
+    Options:
+        unit: ``year``, ``quarter``, ``month``, ``week``, ``day``, ``hour``,
+            ``minute`` or ``second``.
+        columns: selection spec (default: all date/datetime columns).
+        week_start: first day of the week, 0 = Monday ... 6 = Sunday.
+        suffix: write results to ``<column><suffix>`` instead of in place.
+    """
+
+    name = "date_trunc"
+
+    def __init__(self, unit: str, columns: SelectorSpec = None, week_start: int = 0, suffix: str | None = None) -> None:
+        self.unit = check_choice(unit, TRUNCATE_UNITS, "unit")
+        self.columns = columns
+        if week_start not in range(7):
+            raise TransformError("date_trunc 'week_start' must be between 0 (Monday) and 6 (Sunday)")
+        self.week_start = week_start
+        self.suffix = suffix
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        return self._rewrite(table, lambda value: truncate(value, self.unit, self.week_start))
+
+
+_SHIFT_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*([a-z]+)")
+_SHIFT_UNITS: dict[str, tuple[str, int]] = {
+    alias: target
+    for aliases, target in (
+        (("y", "yr", "yrs", "year", "years"), ("months", 12)),
+        (("q", "quarter", "quarters"), ("months", 3)),
+        (("mo", "mon", "month", "months"), ("months", 1)),
+        (("w", "wk", "week", "weeks"), ("weeks", 1)),
+        (("d", "day", "days"), ("days", 1)),
+        (("h", "hr", "hour", "hours"), ("hours", 1)),
+        (("m", "min", "minute", "minutes"), ("minutes", 1)),
+        (("s", "sec", "second", "seconds"), ("seconds", 1)),
+        (("ms", "millisecond", "milliseconds"), ("milliseconds", 1)),
+    )
+    for alias in aliases
+}
