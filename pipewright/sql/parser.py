@@ -78,3 +78,71 @@ class Parser(ExpressionParser):
         self.unexpected("a statement (SELECT, WITH, VALUES, INSERT, UPDATE, DELETE, CREATE, DROP or EXPLAIN)")
 
     # -- queries --------------------------------------------------------------
+
+    def parse_query(self) -> Query:
+        start = self.current
+        ctes: tuple[CommonTableExpr, ...] = ()
+        if self.accept_keyword("WITH"):
+            ctes = self._parse_ctes()
+        body = self._parse_set_expression()
+        order_by: tuple[SortItem, ...] = ()
+        if self.accept_keyword("ORDER"):
+            self.expect_keyword("BY")
+            order_by = self.parse_sort_items()
+        limit, offset = self._parse_limit_offset()
+        if isinstance(body, Query) and not ctes and not order_by and limit is None and offset is None:
+            return body
+        return Query(body, order_by, limit, offset, ctes, pos=start.pos)
+
+    def _parse_ctes(self) -> tuple[CommonTableExpr, ...]:
+        if self.at_word("RECURSIVE"):
+            self.error("recursive common table expressions are not supported")
+        ctes = []
+        names: set[str] = set()
+        while True:
+            token = self.current
+            name = self.expect_identifier("a common table expression name")
+            if name.lower() in names:
+                self.error(f"common table expression {name!r} is defined more than once", token)
+            names.add(name.lower())
+            columns: tuple[str, ...] = ()
+            if self.at_op("("):
+                columns = self._parse_name_list()
+            self.expect_keyword("AS")
+            self.expect_op("(")
+            query = self.parse_query()
+            self.expect_op(")")
+            ctes.append(CommonTableExpr(name, query, columns, pos=token.pos))
+            if not self.accept_op(","):
+                return tuple(ctes)
+
+    def _parse_limit_offset(self) -> tuple[Expr | None, Expr | None]:
+        limit = offset = None
+        seen_limit = seen_offset = False
+        while True:
+            if not seen_limit and self.accept_keyword("LIMIT"):
+                seen_limit = True
+                if not self.accept_keyword("ALL"):
+                    limit = self.parse_expr()
+            elif not seen_offset and self.accept_keyword("OFFSET"):
+                seen_offset = True
+                offset = self.parse_expr()
+                self.accept_word("ROW", "ROWS")
+            else:
+                return limit, offset
+
+    def _parse_set_expression(self) -> QueryBody:
+        left = self._parse_set_term()
+        while token := self.accept_keyword("UNION", "EXCEPT"):
+            all_rows = self._parse_set_quantifier()
+            right = self._parse_set_term()
+            left = SetOperation(token.value.lower(), left, right, all_rows, pos=token.pos)
+        return left
+
+    def _parse_set_term(self) -> QueryBody:
+        left = self._parse_set_primary()
+        while token := self.accept_keyword("INTERSECT"):
+            all_rows = self._parse_set_quantifier()
+            right = self._parse_set_primary()
+            left = SetOperation("intersect", left, right, all_rows, pos=token.pos)
+        return left
