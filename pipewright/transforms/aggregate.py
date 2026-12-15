@@ -1,0 +1,93 @@
+"""Grouping and aggregation."""
+
+from __future__ import annotations
+
+from typing import Any, Mapping, Sequence
+
+from ..core.aggregates import Accumulator
+from ..core.errors import TransformError
+from ..core.registry import TRANSFORMS
+from ..core.schema import Field, Schema
+from ..core.table import Row, Table, hashable
+from ..core.types import DataType, is_null
+from .aggspec import AggregateSpec, parse_aggregations
+from .base import TableTransform, as_list, check_choice, infer_dtype
+from .exprs import resolve
+from .naming import check_unique
+from .sort import parse_sort_keys, sort_rows
+
+
+class _Group:
+    """Key values plus one accumulator per aggregation."""
+
+    __slots__ = ("values", "accumulators")
+
+    def __init__(self, values: tuple, specs: Sequence[AggregateSpec]) -> None:
+        self.values = values
+        self.accumulators: list[Accumulator] = [spec.new_accumulator() for spec in specs]
+
+    def merge(self, other: "_Group") -> None:
+        for mine, theirs in zip(self.accumulators, other.accumulators):
+            mine.merge(theirs)
+
+
+@TRANSFORMS.register("aggregate", aliases=("group_by", "groupby", "summarize"))
+class Aggregate(TableTransform):
+    """Group rows by key columns and compute named aggregations.
+
+    Example::
+
+        Aggregate(
+            {"total": "sum(amount)", "n": "count(*)", "p90": "percentile(latency, 0.9)"},
+            by=["region", "product"],
+            having="n >= 10",
+            rollup=True,
+        )
+
+    Without ``by`` the whole table forms one group (an empty input still
+    yields one row, as in SQL).  Groups appear in first-seen order unless
+    ``sort`` is set.
+
+    Options:
+        aggregations: mapping of output column -> definition (see
+            :mod:`pipewright.transforms.aggspec`).
+        by: key column(s).
+        having: condition on the output row (may use aggregation outputs).
+        rollup: add subtotal rows for every key prefix plus a grand total;
+            rolled-up key columns are null (or ``rollup_label``).
+        rollup_label: placeholder written into rolled-up string key columns.
+        grouping_column: name of an int column giving the number of
+            rolled-up key columns (0 for detail rows).
+        null_keys: ``keep`` (default; null is a group of its own) or ``drop``.
+        sort: sort output rows by the key columns.
+    """
+
+    name = "aggregate"
+
+    def __init__(
+        self,
+        aggregations: Mapping[str, Any] | Sequence[str],
+        by: str | Sequence[str] | None = None,
+        having: Any = None,
+        rollup: bool = False,
+        rollup_label: str | None = None,
+        grouping_column: str | None = None,
+        null_keys: str = "keep",
+        sort: bool = False,
+    ) -> None:
+        self.aggregations = aggregations
+        self.specs = parse_aggregations(aggregations)
+        self.by = as_list(by, "by")
+        self.having = resolve(having, option="having") if having is not None else None
+        self.rollup = bool(rollup)
+        if (rollup_label is not None or grouping_column) and not self.rollup:
+            raise TransformError("aggregate 'rollup_label' and 'grouping_column' require rollup=true")
+        if self.rollup and not self.by:
+            raise TransformError("aggregate rollup needs at least one 'by' column")
+        self.rollup_label = rollup_label
+        self.grouping_column = grouping_column
+        self.null_keys = check_choice(null_keys, ("keep", "drop"), "null_keys")
+        self.sort = bool(sort)
+        check_unique([*self.by, *(s.output for s in self.specs), *([grouping_column] if grouping_column else [])], "aggregate")
+
+    # -- schema -----------------------------------------------------------

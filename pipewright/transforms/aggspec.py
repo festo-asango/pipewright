@@ -269,3 +269,25 @@ def _parse_mapping(output: str, spec: Mapping[str, Any]) -> AggregateSpec:
         distinct=distinct,
         source=f"{name}({column or (expr.describe() if expr else '*')})",
     )
+
+
+def parse_aggregations(specs: Mapping[str, Any] | Sequence[Any]) -> list[AggregateSpec]:
+    """Parse a mapping of output -> definition (or a list of ``"name = call"`` strings)."""
+    if isinstance(specs, Mapping):
+        items = list(specs.items())
+    elif isinstance(specs, Sequence) and not isinstance(specs, str):
+        items = []
+        for entry in specs:
+            if not isinstance(entry, str) or "=" not in entry:
+                raise TransformError(f"aggregation list entries must look like 'name = func(col)', got {entry!r}")
+            output, _, definition = entry.partition("=")
+            items.append((output.strip(), definition.strip()))
+    else:
+        raise TransformError("aggregations must be a mapping of output name -> definition")
+    if not items:
+        raise TransformError("at least one aggregation is required")
+    parsed = [parse_aggregation(output, spec) for output, spec in items]
+    names = [p.output for p in parsed]
+    if len(set(names)) != len(names):
+        raise TransformError("aggregation output names must be unique", details={"outputs": names})
+    return parsed
