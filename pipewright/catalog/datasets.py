@@ -66,3 +66,105 @@ def table_fingerprint(table: Table) -> str:
         digest.update(json.dumps([row[c] for c in table.columns], default=str, separators=(",", ":")).encode("utf-8"))
         digest.update(b"\n")
     return digest.hexdigest()
+
+
+def column_stats(table: Table) -> dict[str, dict[str, Any]]:
+    """Null count, distinct count and min/max per column (JSON friendly)."""
+    stats: dict[str, dict[str, Any]] = {}
+    for name in table.columns:
+        values = table.column(name)
+        present = [v for v in values if v is not None]
+        entry: dict[str, Any] = {"nulls": len(values) - len(present)}
+        try:
+            entry["distinct"] = len(set(present))
+        except TypeError:
+            entry["distinct"] = len({json.dumps(v, sort_keys=True, default=str) for v in present})
+        try:
+            ordered = sorted(present, key=_SortKey)
+        except TypeError:
+            ordered = []
+        if ordered:
+            entry["min"] = _jsonable(ordered[0])
+            entry["max"] = _jsonable(ordered[-1])
+        stats[name] = entry
+    return stats
+
+
+class _SortKey:
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+    def __lt__(self, other: "_SortKey") -> bool:
+        return compare_values(self.value, other.value) < 0
+
+
+def _jsonable(value: Any) -> Any:
+    return value if isinstance(value, (str, int, float, bool)) else str(value)
+
+
+class DatasetStore:
+    """CRUD for datasets plus tags and version snapshots."""
+
+    def __init__(self, db: CatalogDatabase, *, clock: Callable[[], _dt.datetime] = utcnow) -> None:
+        self.db = db
+        self.clock = clock
+
+    # -- lookups -------------------------------------------------------------------
+
+    def _record(self, row: Any) -> DatasetRecord:
+        tags = tuple(sorted(row["tag_list"].split(_TAG_SEPARATOR))) if row["tag_list"] else ()
+        return DatasetRecord.from_row(row, tags)
+
+    def select(self, where: str = "", params: Sequence[Any] = ()) -> list[DatasetRecord]:
+        """Records for a raw ``WHERE`` clause over the alias ``d`` (tags included)."""
+        return [self._record(row) for row in self.db.query(f"{_SELECT}{where}", params)]
+
+    def find(self, name: str) -> DatasetRecord | None:
+        row = self.db.query_one(f"{_SELECT} WHERE d.name = ?", (name,))
+        return self._record(row) if row is not None else None
+
+    def get(self, name: str) -> DatasetRecord:
+        """Dataset by name; :class:`NotFoundError` suggests close names."""
+        record = self.find(name)
+        if record is None:
+            raise NotFoundError("dataset", name, self.names())
+        return record
+
+    def exists(self, name: str) -> bool:
+        return self.db.query_one("SELECT 1 FROM datasets WHERE name = ?", (name,)) is not None
+
+    def _id(self, name: str) -> int:
+        row = self.db.query_one("SELECT id FROM datasets WHERE name = ?", (name,))
+        if row is None:
+            raise NotFoundError("dataset", name, self.names())
+        return int(row["id"])
+
+    def names(self) -> list[str]:
+        return [row["name"] for row in self.db.query("SELECT name FROM datasets ORDER BY name COLLATE NOCASE")]
+
+    def list(
+        self,
+        *,
+        owner: str | None = None,
+        format: str | None = None,
+        tag: str | None = None,
+        name_like: str | None = None,
+        order_by: str = "name",
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[DatasetRecord]:
+        """Datasets matching every given filter.
+
+        ``name_like`` accepts ``*`` wildcards (``sales_*``); ``order_by`` is
+        ``name``, ``created`` or ``updated`` (most recent first).
+        """
+        if order_by not in _ORDERINGS:
+            raise CatalogError(f"cannot order datasets by {order_by!r}; use one of {', '.join(_ORDERINGS)}")
+        clauses, params = self._filters(owner=owner, format=format, tag=tag, name_like=name_like)
+        sql = f"{_SELECT}{clauses} ORDER BY {_ORDERINGS[order_by]}"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        return [self._record(row) for row in self.db.query(sql, params)]
