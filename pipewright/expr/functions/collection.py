@@ -137,3 +137,69 @@ def array_distinct(values: Any) -> list[Any]:
                 continue
         result.append(item)
     return result
+
+
+def _sortable(items: list[Any], name: str) -> list[Any]:
+    present = [item for item in items if item is not None]
+    try:
+        return sorted(present)
+    except TypeError:
+        kinds = sorted({type(item).__name__ for item in present})
+        raise ExpressionError(f"{name}() cannot order a list mixing {', '.join(kinds)}") from None
+
+
+@scalar("array_sort", "values:list", "descending:bool?", returns=_LIST, category="collection")
+def array_sort(values: Any, descending: Any = False) -> list[Any]:
+    """Sorted copy of a list; nulls go last."""
+    items = _as_list(values, "array_sort")
+    ordered = _sortable(items, "array_sort")
+    if descending:
+        ordered.reverse()
+    return ordered + [None] * (len(items) - len(ordered))
+
+
+@scalar("array_min", "values:list", returns=DataType.ANY, category="collection")
+def array_min(values: Any) -> Any:
+    """Smallest non-null element (null for an empty list)."""
+    ordered = _sortable(_as_list(values, "array_min"), "array_min")
+    return ordered[0] if ordered else None
+
+
+@scalar("array_max", "values:list", returns=DataType.ANY, category="collection")
+def array_max(values: Any) -> Any:
+    """Largest non-null element (null for an empty list)."""
+    ordered = _sortable(_as_list(values, "array_max"), "array_max")
+    return ordered[-1] if ordered else None
+
+
+def _numbers(values: Any, name: str) -> list[Any]:
+    numbers = [item for item in _as_list(values, name) if item is not None]
+    for item in numbers:
+        if isinstance(item, bool) or not isinstance(item, (int, float, decimal.Decimal)):
+            raise ExpressionError(f"{name}() needs numeric elements, found {type(item).__name__} {item!r}")
+    return numbers
+
+
+@scalar("array_sum", "values:list", returns=DataType.ANY, category="collection")
+def array_sum(values: Any) -> Any:
+    """Sum of the non-null numeric elements (0 for an empty list)."""
+    numbers = _numbers(values, "array_sum")
+    if any(isinstance(n, decimal.Decimal) for n in numbers) and any(isinstance(n, float) for n in numbers):
+        numbers = [float(n) for n in numbers]
+    return sum(numbers)
+
+
+@scalar("array_avg", "values:list", returns=DataType.FLOAT, category="collection")
+def array_avg(values: Any) -> float | None:
+    """Mean of the non-null numeric elements (null for an empty list)."""
+    numbers = _numbers(values, "array_avg")
+    return sum(float(n) for n in numbers) / len(numbers) if numbers else None
+
+
+@scalar("array_position", "values:list", "item:any", returns=DataType.INT, category="collection")
+def array_position(values: Any, item: Any) -> int | None:
+    """1-based position of the first element equal to ``item``, null if absent."""
+    for index, element in enumerate(_as_list(values, "array_position"), start=1):
+        if element is not None and eq(element, item) is True:
+            return index
+    return None
