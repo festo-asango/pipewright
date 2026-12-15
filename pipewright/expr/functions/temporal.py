@@ -63,3 +63,68 @@ def normalize_unit(unit: Any) -> str:
             f"unknown date unit {unit!r}",
             details={"hint": "use one of " + ", ".join(sorted(set(_UNIT_ALIASES.values())))},
         ) from None
+
+
+def _unit_validator(index: int):
+    def validate(args: list[Any]) -> str | None:
+        unit = constant_string(args, index)
+        if unit is not None and unit.strip().lower() not in _UNIT_ALIASES:
+            return f"unknown date unit {unit!r}"
+        return None
+
+    return validate
+
+
+def as_temporal(value: Any, name: str) -> _dt.date:
+    """Interpret ``value`` as a date or datetime (strings are parsed, numbers are epoch seconds)."""
+    if isinstance(value, _dt.date):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return _dt.date.fromisoformat(text)
+        except ValueError:
+            pass
+        try:
+            return parse_datetime(text)
+        except TypeCoercionError:
+            try:
+                return parse_date(text)
+            except TypeCoercionError:
+                raise ExpressionError(f"{name}() cannot interpret {value!r} as a date or timestamp") from None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return _from_epoch(value)
+    raise ExpressionError(f"{name}() expects a date or timestamp, got {type(value).__name__}")
+
+
+def _from_epoch(seconds: float) -> _dt.datetime:
+    if abs(seconds) > 1e11:
+        seconds = seconds / 1000.0
+    return _EPOCH + _dt.timedelta(seconds=seconds)
+
+
+def _as_datetime(value: _dt.date) -> _dt.datetime:
+    if isinstance(value, _dt.datetime):
+        return value
+    return _dt.datetime(value.year, value.month, value.day)
+
+
+def _same_temporal(arg_types: Sequence[DataType], index: int) -> DataType:
+    dtype = arg_types[index] if len(arg_types) > index else DataType.ANY
+    return dtype if dtype in (DataType.DATE, DataType.DATETIME) else DataType.ANY
+
+
+def add_months(value: _dt.date, months: int) -> _dt.date:
+    """Shift by calendar months, clamping the day to the end of the target month."""
+    total = value.year * 12 + (value.month - 1) + months
+    year, month = divmod(total, 12)
+    if not 1 <= year <= 9999:
+        raise ExpressionError(f"date out of range after adding {months} months to {value.isoformat()}")
+    day = min(value.day, calendar.monthrange(year, month + 1)[1])
+    return value.replace(year=year, month=month + 1, day=day)
+
+
+@scalar("now", returns=DataType.DATETIME, category="datetime", deterministic=False, aliases=("current_timestamp",))
+def now() -> _dt.datetime:
+    """Current time as a timezone-aware UTC timestamp."""
+    return _dt.datetime.now(tz=_UTC)
