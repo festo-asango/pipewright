@@ -198,3 +198,68 @@ class HttpSource(InheritedOptions, Source):
         self.limit = limit
 
     # -- transport ---------------------------------------------------------------
+
+    def _request(self, url: str) -> urllib.request.Request:
+        data = None
+        headers = dict(self.headers)
+        if self.json_body is not None:
+            data = json.dumps(self.json_body).encode("utf-8")
+            headers.setdefault("Content-Type", "application/json")
+        return urllib.request.Request(url, data=data, headers=headers, method=self.method)
+
+    def _sleep(self, seconds: float, ctx: Any) -> None:
+        token = getattr(ctx, "cancel_token", None)
+        if token is not None and hasattr(token, "wait"):
+            token.wait(seconds)
+            check_cancelled(ctx)
+        else:
+            time.sleep(seconds)
+
+    def _delay(self, attempt: int, headers: Any = None) -> float:
+        requested = retry_after_seconds(headers)
+        if requested is not None:
+            return min(requested, self.max_backoff)
+        base = self.backoff * (2 ** attempt)
+        return min(base + random.uniform(0, self.backoff / 2), self.max_backoff)
+
+    def fetch(self, url: str, ctx: Any = None) -> HttpResponse:
+        """GET (or the configured method) one URL with retries."""
+        attempt = 0
+        while True:
+            check_cancelled(ctx)
+            try:
+                with urllib.request.urlopen(self._request(url), timeout=self.timeout) as response:
+                    body = response.read()
+                    result = HttpResponse(response.geturl(), response.status, response.headers, body)
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code in self.retry_statuses and attempt < self.retries:
+                    self._sleep(self._delay(attempt, exc.headers), ctx)
+                    attempt += 1
+                    continue
+                excerpt = exc.read()[:_ERROR_EXCERPT].decode("utf-8", errors="replace") if exc.fp else ""
+                raise ConnectorError(
+                    f"HTTP {exc.code} {exc.reason} from {url}",
+                    details={"url": url, "status": exc.code, "body": excerpt},
+                ) from exc
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                if attempt < self.retries:
+                    self._sleep(self._delay(attempt), ctx)
+                    attempt += 1
+                    continue
+                reason = getattr(exc, "reason", exc)
+                raise ConnectorError(
+                    f"request to {url} failed after {attempt + 1} attempt(s): {reason}",
+                    details={"url": url, "attempts": attempt + 1},
+                ) from exc
+        encoding = (result.headers.get("Content-Encoding") or "").lower()
+        if encoding in ("gzip", "x-gzip"):
+            result.body = decompress_bytes(result.body, GZIP)
+        elif encoding == "deflate":
+            try:
+                result.body = zlib.decompress(result.body)
+            except zlib.error:
+                result.body = zlib.decompress(result.body, -zlib.MAX_WBITS)
+        return result
+
+    # -- parsing -------------------------------------------------------------------
