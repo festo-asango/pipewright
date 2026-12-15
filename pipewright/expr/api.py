@@ -230,3 +230,15 @@ def referenced_columns(source: str | Node) -> frozenset[str]:
     """Columns read by an expression, without type checking or compiling it."""
     tree = source if isinstance(source, Node) else parse(source)
     return _tree_columns(tree)
+
+
+def validate(source: str | Node, schema: Schema | None = None) -> list[str]:
+    """Human-readable problems (errors and warnings) with caret pointers; empty if valid."""
+    try:
+        report = type_check(source, schema)
+    except ExpressionError as exc:
+        return [render(exc)]
+    messages = []
+    for problem in [*report.errors, *report.warnings]:
+        messages.append(render(problem) if isinstance(problem, ExpressionError) else str(problem))
+    return messages
