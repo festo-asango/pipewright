@@ -151,3 +151,10 @@ _ALIASES: dict[str, DataType] = {
 # ---------------------------------------------------------------------------
 # Null handling
 # ---------------------------------------------------------------------------
+
+
+def is_null(value: Any) -> bool:
+    """True for ``None`` and float NaN."""
+    if value is None:
+        return True
+    return isinstance(value, float) and math.isnan(value)
