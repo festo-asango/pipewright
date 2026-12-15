@@ -288,3 +288,11 @@ def _wrap_paragraph(words: list[str], width: int, indent: str, subsequent_indent
     if current or not lines:
         lines.append(prefix + " ".join(current))
     return lines
+
+
+def _split_to_width(word: str, room: int, measure: Callable[[str], int]) -> tuple[str, str]:
+    cut = 0
+    while cut < len(word) and measure(word[: cut + 1]) <= room:
+        cut += 1
+    cut = max(cut, 1)
+    return word[:cut], word[cut:]
