@@ -55,3 +55,76 @@ class StepChange:
     def cosmetic(self) -> bool:
         """True when no change can alter the step's output."""
         return all(c.cosmetic for c in self.changes)
+
+
+@dataclasses.dataclass
+class PipelineDiff:
+    """Differences between an ``old`` and a ``new`` pipeline."""
+
+    old: Pipeline
+    new: Pipeline
+    added: list[str] = dataclasses.field(default_factory=list)
+    removed: list[str] = dataclasses.field(default_factory=list)
+    changed: dict[str, StepChange] = dataclasses.field(default_factory=dict)
+    params: list[FieldChange] = dataclasses.field(default_factory=list)
+    settings: list[FieldChange] = dataclasses.field(default_factory=list)
+
+    @property
+    def empty(self) -> bool:
+        return not (self.added or self.removed or self.changed or self.params or self.settings)
+
+    def affected(self) -> list[str]:
+        """Steps of the new version to re-run, in topological order."""
+        roots = set(self.added) | {s for s, c in self.changed.items() if not c.cosmetic}
+        dag = self.new.dag(strict=False)
+        return dag.ordered(dag.with_downstream(roots)) if roots else []
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "added": list(self.added),
+            "removed": list(self.removed),
+            "changed": {s: [dataclasses.asdict(c) for c in ch.changes] for s, ch in self.changed.items()},
+            "params": [dataclasses.asdict(c) for c in self.params],
+            "settings": [dataclasses.asdict(c) for c in self.settings],
+            "affected": self.affected(),
+        }
+
+    def format(self) -> str:
+        """Readable multi-line report (``no changes`` when identical)."""
+        if self.empty:
+            return f"pipeline {self.new.name!r}: no changes"
+        lines = [f"pipeline {self.old.name!r} -> {self.new.name!r}"]
+        lines += [f"  + {self.new.get(s).label}" for s in self.added]
+        lines += [f"  - {self.old.get(s).label}" for s in self.removed]
+        for step_id, change in self.changed.items():
+            note = " (no effect on output)" if change.cosmetic else ""
+            lines.append(f"  ~ {step_id}{note}")
+            lines += [f"      {c.describe()}" for c in change.changes]
+        lines += [f"  param {c.describe()}" for c in self.params]
+        lines += [f"  setting {c.describe()}" for c in self.settings]
+        affected = self.affected()
+        if affected:
+            lines.append(f"  re-run: {', '.join(affected)}")
+        return "\n".join(lines)
+
+
+def diff_pipelines(old: Pipeline, new: Pipeline) -> PipelineDiff:
+    """Compare two pipelines step by step (steps are matched by id)."""
+    old_ids, new_ids = set(old.step_ids), set(new.step_ids)
+    diff = PipelineDiff(
+        old,
+        new,
+        added=[s for s in new.step_ids if s not in old_ids],
+        removed=[s for s in old.step_ids if s not in new_ids],
+    )
+    for step_id in new.step_ids:
+        if step_id in old_ids:
+            changes = diff_steps(old.get(step_id), new.get(step_id), old, new)
+            if changes:
+                diff.changed[step_id] = StepChange(step_id, tuple(changes))
+    diff.params = _diff_mappings(
+        {n: spec.to_dict() for n, spec in old.params.items()},
+        {n: spec.to_dict() for n, spec in new.params.items()},
+    )
+    diff.settings = _diff_mappings(old.settings.to_dict(), new.settings.to_dict())
+    return diff
