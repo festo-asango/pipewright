@@ -1,0 +1,176 @@
+"""Rule model: severities, check results and the :class:`Rule` base class.
+
+A rule inspects a :class:`~pipewright.core.table.Table` and produces a
+:class:`CheckResult`.  Concrete rules register in
+:data:`~pipewright.core.registry.RULES` under their ``name`` and can be built
+from plain dictionaries::
+
+    rule = build_rule({"type": "not_null", "column": "id", "severity": "warning"})
+    result = rule.check(table)
+
+Every rule accepts a set of common options (``id``, ``severity``,
+``description``, ``tags``, ``sample_size`` and ``where``) in addition to its
+own.  ``where`` is a row-level expression restricting the rows the rule looks
+at, e.g. ``{"type": "not_null", "column": "shipped_at", "where": "status = 'shipped'"}``.
+"""
+
+from __future__ import annotations
+
+import abc
+import dataclasses
+import enum
+import inspect
+import time
+from typing import Any, ClassVar, Iterable, Mapping, Sequence
+
+from ..core.errors import Cancelled, ConfigError, ExpressionError, NotFoundError, PipewrightError, suggest
+from ..core.interfaces import Configurable
+from ..core.registry import RULES
+from ..core.schema import Schema
+from ..core.table import Row, Table
+from ..expr import CompiledExpr, compile_expr
+from .values import format_value, jsonable
+
+COMMON_OPTIONS: tuple[str, ...] = ("id", "severity", "description", "tags", "sample_size", "where")
+
+
+class Severity(str, enum.Enum):
+    """How serious a failed rule is; ordered ``INFO < WARNING < ERROR``."""
+
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+
+    def __str__(self) -> str:
+        return self.value
+
+    @property
+    def rank(self) -> int:
+        return _SEVERITY_RANK[self]
+
+    def at_least(self, other: "Severity | str") -> bool:
+        """True if this severity is as serious as ``other`` or more."""
+        return self.rank >= Severity.parse(other).rank
+
+    @classmethod
+    def parse(cls, value: "Severity | str") -> "Severity":
+        """Resolve a severity name; accepts ``warn``, ``critical`` and ``fatal`` too."""
+        if isinstance(value, Severity):
+            return value
+        key = str(value).strip().lower()
+        key = _SEVERITY_ALIASES.get(key, key)
+        try:
+            return cls(key)
+        except ValueError:
+            raise ConfigError(
+                f"unknown severity {value!r}; expected one of: error, warning, info",
+                details={"severity": value},
+            ) from None
+
+
+_SEVERITY_RANK = {Severity.INFO: 0, Severity.WARNING: 1, Severity.ERROR: 2}
+_SEVERITY_ALIASES = {"warn": "warning", "critical": "error", "fatal": "error", "err": "error", "information": "info"}
+
+
+@dataclasses.dataclass
+class CheckResult:
+    """Outcome of running one rule against one table.
+
+    ``failing_indices`` lists every offending row (indices into the checked
+    table) for row-level rules; ``failing_values`` is only a sample.
+    ``observed`` holds the metric a rule measured (a ratio, a row count, a
+    mean...) and ``expected`` describes the threshold it was compared with.
+    ``error`` is set when the rule could not be evaluated at all, for example
+    because a column is missing.
+    """
+
+    rule_id: str
+    rule_type: str
+    passed: bool
+    severity: Severity = Severity.ERROR
+    columns: tuple[str, ...] = ()
+    message: str = ""
+    failing_count: int = 0
+    failing_indices: list[int] = dataclasses.field(default_factory=list)
+    failing_values: list[Any] = dataclasses.field(default_factory=list)
+    observed: Any = None
+    expected: Any = None
+    checked_count: int = 0
+    row_level: bool = False
+    error: str | None = None
+    elapsed: float = 0.0
+    details: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+    @property
+    def failed(self) -> bool:
+        return not self.passed
+
+    @property
+    def errored(self) -> bool:
+        """True if the rule raised instead of producing a verdict."""
+        return self.error is not None
+
+    @property
+    def failing_ratio(self) -> float:
+        """Share of checked rows that failed (``0.0`` when nothing was checked)."""
+        return self.failing_count / self.checked_count if self.checked_count else 0.0
+
+    def describe(self) -> str:
+        """One-line summary such as ``FAIL [error] not_null:id - 3 of 10 rows are null``."""
+        status = "PASS" if self.passed else ("ERROR" if self.errored else "FAIL")
+        text = f"{status} [{self.severity.value}] {self.rule_id}"
+        if self.message:
+            text += f" - {self.message}"
+        return text
+
+    def to_dict(self, *, max_indices: int | None = 100) -> dict[str, Any]:
+        """JSON-serialisable form; ``failing_indices`` is truncated to ``max_indices``."""
+        indices = self.failing_indices if max_indices is None else self.failing_indices[:max_indices]
+        data: dict[str, Any] = {
+            "rule_id": self.rule_id,
+            "rule_type": self.rule_type,
+            "passed": self.passed,
+            "severity": self.severity.value,
+            "columns": list(self.columns),
+            "message": self.message,
+            "failing_count": self.failing_count,
+            "checked_count": self.checked_count,
+            "failing_indices": list(indices),
+            "failing_values": jsonable(self.failing_values),
+            "observed": jsonable(self.observed),
+            "expected": jsonable(self.expected),
+            "row_level": self.row_level,
+            "elapsed": round(self.elapsed, 6),
+        }
+        if len(indices) < len(self.failing_indices):
+            data["failing_indices_truncated"] = True
+        if self.error is not None:
+            data["error"] = self.error
+        if self.details:
+            data["details"] = jsonable(self.details)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "CheckResult":
+        """Rebuild a result from :meth:`to_dict` output (values stay JSON-typed)."""
+        try:
+            return cls(
+                rule_id=str(data["rule_id"]),
+                rule_type=str(data.get("rule_type", "")),
+                passed=bool(data["passed"]),
+                severity=Severity.parse(data.get("severity", "error")),
+                columns=tuple(data.get("columns", ())),
+                message=str(data.get("message", "")),
+                failing_count=int(data.get("failing_count", 0)),
+                failing_indices=[int(i) for i in data.get("failing_indices", ())],
+                failing_values=list(data.get("failing_values", ())),
+                observed=data.get("observed"),
+                expected=data.get("expected"),
+                checked_count=int(data.get("checked_count", 0)),
+                row_level=bool(data.get("row_level", False)),
+                error=data.get("error"),
+                elapsed=float(data.get("elapsed", 0.0)),
+                details=dict(data.get("details", {})),
+            )
+        except KeyError as exc:
+            raise ConfigError(f"check result is missing field {exc.args[0]!r}") from None
