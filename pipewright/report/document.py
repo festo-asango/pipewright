@@ -73,3 +73,97 @@ class Heading(Block):
     def __post_init__(self) -> None:
         if not 1 <= self.level <= 6:
             raise ConfigError("heading level must be between 1 and 6", details={"level": self.level})
+
+
+@_block
+@dataclasses.dataclass
+class Paragraph(Block):
+    """Running text with inline markup (see :mod:`pipewright.report.inline`)."""
+
+    kind: ClassVar[str] = "paragraph"
+    text: str
+
+    @property
+    def spans(self) -> list[Span]:
+        return parse_inline(self.text)
+
+
+@_block
+@dataclasses.dataclass
+class BulletList(Block):
+    """A bulleted (or numbered) list of inline-markup items."""
+
+    kind: ClassVar[str] = "list"
+    items: list[str]
+    ordered: bool = False
+
+    def __post_init__(self) -> None:
+        self.items = [str(item) for item in self.items]
+
+
+@_block
+@dataclasses.dataclass
+class TableBlock(Block):
+    """A :class:`~pipewright.core.table.Table` with display options.
+
+    ``columns`` selects and orders the visible columns, ``formats`` maps
+    column names to anything :meth:`ColumnFormat.coerce` accepts and
+    ``max_rows`` truncates long tables (renderers note the hidden rows).
+    """
+
+    kind: ClassVar[str] = "table"
+    table: Table
+    title: str = ""
+    formats: dict[str, Any] = dataclasses.field(default_factory=dict)
+    max_rows: int | None = None
+    columns: list[str] | None = None
+    caption: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.table, Table):
+            raise ConfigError(f"TableBlock needs a Table, got {type(self.table).__name__}")
+        if self.max_rows is not None and self.max_rows < 0:
+            raise ConfigError("max_rows must not be negative", details={"max_rows": self.max_rows})
+        if self.columns is not None:
+            self.columns = list(self.columns)
+            self.table.schema.require(self.columns)
+        for name in self.formats:
+            if name not in self.table.schema:
+                raise ColumnNotFoundError(name, self.table.columns)
+
+    def visible_table(self) -> Table:
+        """The selected columns and at most ``max_rows`` rows."""
+        table = self.table
+        if self.columns is not None:
+            table = table.select(self.columns)
+        if self.max_rows is not None:
+            table = table.head(self.max_rows)
+        return table
+
+    @property
+    def hidden_rows(self) -> int:
+        """Rows cut off by ``max_rows``."""
+        if self.max_rows is None:
+            return 0
+        return max(0, self.table.num_rows - self.max_rows)
+
+    def column_formats(self) -> dict[str, ColumnFormat]:
+        """Resolved formats for the visible columns."""
+        visible = self.visible_table()
+        overrides = {k: v for k, v in self.formats.items() if k in visible.schema}
+        return resolve_formats(visible.schema, overrides, visible.rows)
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "type": self.kind,
+            "schema": self.table.schema.to_dict(),
+            "rows": self.table.to_dicts(),
+        }
+        for name in ("title", "caption", "max_rows", "columns"):
+            value = getattr(self, name)
+            if value not in (None, ""):
+                data[name] = value
+        specs = {k: v for k, v in self.formats.items() if isinstance(v, (str, Mapping))}
+        if specs:
+            data["formats"] = specs
+        return data
