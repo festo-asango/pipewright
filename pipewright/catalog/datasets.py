@@ -303,3 +303,88 @@ class DatasetStore:
                     [(current.id, t) for t in sorted({normalize_tag(t) for t in tags})],
                 )
         return self.get(name)
+
+    def rename(self, name: str, new_name: str) -> DatasetRecord:
+        _check_name(new_name)
+        if self.exists(new_name):
+            raise DuplicateError(f"cannot rename {name!r}: dataset {new_name!r} already exists")
+        dataset_id = self._id(name)
+        with self.db.transaction():
+            self.db.execute(
+                "UPDATE datasets SET name = ?, updated_at = ? WHERE id = ?",
+                (new_name, to_timestamp(self.clock()), dataset_id),
+            )
+            self.db.execute("UPDATE lineage SET dataset = ? WHERE dataset = ?", (new_name, name))
+        return self.get(new_name)
+
+    def delete(self, name: str) -> None:
+        """Remove a dataset with its tags and versions (lineage is kept)."""
+        dataset_id = self._id(name)
+        self.db.execute("DELETE FROM datasets WHERE id = ?", (dataset_id,))
+
+    # -- tags -----------------------------------------------------------------------------
+
+    def add_tags(self, name: str, *tags: str) -> tuple[str, ...]:
+        dataset_id = self._id(name)
+        with self.db.transaction():
+            self.db.executemany(
+                "INSERT OR IGNORE INTO dataset_tags (dataset_id, tag) VALUES (?, ?)",
+                [(dataset_id, normalize_tag(t)) for t in tags],
+            )
+            self.db.execute("UPDATE datasets SET updated_at = ? WHERE id = ?", (to_timestamp(self.clock()), dataset_id))
+        return self.tags_of(name)
+
+    def remove_tags(self, name: str, *tags: str) -> tuple[str, ...]:
+        dataset_id = self._id(name)
+        self.db.executemany(
+            "DELETE FROM dataset_tags WHERE dataset_id = ? AND tag = ?",
+            [(dataset_id, normalize_tag(t)) for t in tags],
+        )
+        return self.tags_of(name)
+
+    def tags_of(self, name: str) -> tuple[str, ...]:
+        dataset_id = self._id(name)
+        rows = self.db.query("SELECT tag FROM dataset_tags WHERE dataset_id = ? ORDER BY tag", (dataset_id,))
+        return tuple(row["tag"] for row in rows)
+
+    def tag_counts(self) -> dict[str, int]:
+        rows = self.db.query("SELECT tag, COUNT(*) AS n FROM dataset_tags GROUP BY tag ORDER BY n DESC, tag")
+        return {row["tag"]: row["n"] for row in rows}
+
+    # -- versions ------------------------------------------------------------------------
+
+    def add_version(
+        self,
+        name: str,
+        *,
+        row_count: int | None = None,
+        content_hash: str | None = None,
+        column_stats: Mapping[str, Any] | None = None,
+        schema: Schema | Mapping[str, Any] | Sequence[Any] | None = None,
+        run_id: str | None = None,
+        created_at: _dt.datetime | str | None = None,
+    ) -> DatasetVersion:
+        """Append a snapshot; version numbers start at 1 per dataset."""
+        if row_count is not None and row_count < 0:
+            raise CatalogError(f"row_count must not be negative, got {row_count}")
+        resolved = _coerce_schema(schema)
+        with self.db.transaction():
+            dataset_id = self._id(name)
+            version = int(
+                self.db.scalar("SELECT MAX(version) FROM dataset_versions WHERE dataset_id = ?", (dataset_id,), 0)
+            ) + 1
+            self.db.execute(
+                "INSERT INTO dataset_versions (dataset_id, version, row_count, content_hash, column_stats_json,"
+                " schema_json, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    dataset_id,
+                    version,
+                    row_count,
+                    content_hash,
+                    dumps(dict(column_stats or {})),
+                    dumps(resolved.to_dict()) if resolved is not None else None,
+                    run_id,
+                    to_timestamp(created_at) if created_at is not None else to_timestamp(self.clock()),
+                ),
+            )
+        return self.get_version(name, version)
