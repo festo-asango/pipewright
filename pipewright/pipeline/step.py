@@ -337,3 +337,55 @@ class Step:
         if not self.enabled:
             data["enabled"] = False
         return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "Step":
+        """Inverse of :meth:`to_dict` (strict: unknown keys are rejected)."""
+        step_id = data.get("id")
+        unknown = [k for k in data if k not in _FIELD_NAMES]
+        if unknown:
+            hint = suggest(unknown[0], _FIELD_NAMES)
+            message = f"step {step_id!r}: unknown key {unknown[0]!r}"
+            if hint:
+                message += f"; did you mean {hint!r}?"
+            raise ConfigError(message, details={"step": step_id, "option": unknown[0]})
+        for required in ("id", "kind"):
+            if required not in data:
+                raise ConfigError(f"step definition is missing {required!r}", details={"step": step_id})
+        return cls(
+            id=data["id"],
+            kind=data["kind"],
+            type=data.get("type", ""),
+            inputs=data.get("inputs", ()),
+            options=data.get("options", {}),
+            retry=data.get("retry"),
+            timeout=data.get("timeout"),
+            cache=data.get("cache"),
+            condition=data.get("condition"),
+            tags=data.get("tags", ()),
+            description=data.get("description", ""),
+            enabled=data.get("enabled", True),
+            function=data.get("function"),
+        )
+
+    def signature(self) -> dict[str, Any]:
+        """The parts of the step that determine its output (used for cache keys)."""
+        data: dict[str, Any] = {
+            "kind": self.kind.value,
+            "type": self.type,
+            "inputs": [str(i) for i in self.inputs],
+            "options": dict(self.options),
+        }
+        if self.function is not None:
+            data["function"] = function_identity(self.function)
+        return data
+
+    def __str__(self) -> str:
+        return self.label
+
+    def __hash__(self) -> int:
+        # options are a mutable mapping, so hash only the identifying fields
+        return hash((self.id, self.kind, self.type))
+
+
+_FIELD_NAMES = tuple(f.name for f in dataclasses.fields(Step))
