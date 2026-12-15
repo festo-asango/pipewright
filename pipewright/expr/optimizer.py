@@ -268,3 +268,43 @@ class _Pass(NodeTransformer):
             self.note("constant ifnull")
             return args[1] if args[0].value is None else args[0]
         return node
+
+
+def _flip(node: Node) -> Node:
+    """Logical complement of a negatable predicate."""
+    return dataclasses.replace(node, negated=not node.negated)  # type: ignore[call-arg, attr-defined]
+
+
+class Optimizer:
+    """Configurable optimizer; :attr:`applied` lists the rules that fired."""
+
+    def __init__(
+        self,
+        schema: Schema | None = None,
+        *,
+        fold_constants: bool = True,
+        simplify_booleans: bool = True,
+        prune_branches: bool = True,
+        max_passes: int = 8,
+    ) -> None:
+        self.schema = schema
+        self.fold_constants = fold_constants
+        self.simplify_booleans = simplify_booleans
+        self.prune_branches = prune_branches
+        self.max_passes = max_passes
+        self.applied: list[str] = []
+
+    def optimize(self, node: Node) -> Node:
+        """Return an equivalent, usually smaller, tree."""
+        for _ in range(self.max_passes):
+            report = check(node, self.schema, require_columns=False)
+            rewritten = _Pass(report, self).visit(node)
+            if rewritten is node:
+                break
+            node = rewritten
+        return node
+
+
+def optimize(node: Node, schema: Schema | None = None) -> Node:
+    """Optimize ``node`` with every rule enabled."""
+    return Optimizer(schema).optimize(node)
