@@ -71,3 +71,63 @@ def clean(text: str, *, tab_size: int = 4, newlines: str = " ") -> str:
     if newlines != "\n":
         text = text.replace("\n", newlines)
     return _CONTROL_RE.sub("", text)
+
+
+def _take(text: str, width: int) -> tuple[str, int]:
+    """Longest prefix of ``text`` fitting in ``width`` cells and its width."""
+    used = 0
+    for index, char in enumerate(text):
+        size = char_width(char)
+        if used + size > width:
+            return text[:index], used
+        used += size
+    return text, used
+
+
+def _take_right(text: str, width: int) -> str:
+    used = 0
+    for index in range(len(text) - 1, -1, -1):
+        size = char_width(text[index])
+        if used + size > width:
+            return text[index + 1 :]
+        used += size
+    return text
+
+
+def truncate(text: str, width: int, *, ellipsis: str = "…", side: str = "right") -> str:
+    """Shorten ``text`` to at most ``width`` cells, marking the cut with ``ellipsis``.
+
+    ``side`` chooses which part is removed: ``right`` (keep the start),
+    ``left`` (keep the end, useful for paths) or ``middle``.
+    """
+    if width < 0:
+        raise ConfigError("width must not be negative", details={"width": width})
+    if display_width(text) <= width:
+        return text
+    marker_width = display_width(ellipsis)
+    if width <= marker_width:
+        return _take(ellipsis, width)[0]
+    room = width - marker_width
+    if side == "right":
+        return _take(text, room)[0] + ellipsis
+    if side == "left":
+        return ellipsis + _take_right(text, room)
+    if side == "middle":
+        head = _take(text, (room + 1) // 2)[0]
+        tail = _take_right(text, room // 2)
+        return head + ellipsis + tail
+    raise ConfigError(f"unknown truncation side {side!r}; expected right, left or middle")
+
+
+def pad(text: str, width: int, align: Alignment | str = Alignment.LEFT, fill: str = " ") -> str:
+    """Pad ``text`` with ``fill`` to exactly ``width`` cells (longer text is returned unchanged)."""
+    gap = width - display_width(text)
+    if gap <= 0:
+        return text
+    alignment = Alignment.parse(align)
+    if alignment is Alignment.RIGHT:
+        return fill * gap + text
+    if alignment is Alignment.CENTER:
+        left = gap // 2
+        return fill * left + text + fill * (gap - left)
+    return text + fill * gap
