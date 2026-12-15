@@ -148,3 +148,64 @@ _COMPARATORS: dict[str, Callable[[int], bool]] = {
     ">": lambda c: c > 0,
     ">=": lambda c: c >= 0,
 }
+
+
+def comparison(op: str) -> Callable[[Any, Any], bool | None]:
+    """Return a NULL-propagating implementation of comparison operator ``op``."""
+    if op == "=":
+        return equals
+    if op == "<>":
+        def not_equal(a: Any, b: Any) -> bool | None:
+            result = equals(a, b)
+            return None if result is None else not result
+        return not_equal
+    test = _COMPARATORS[op]
+
+    def ordered(a: Any, b: Any) -> bool | None:
+        result = compare(a, b)
+        return None if result is None else test(result)
+
+    return ordered
+
+
+def _as_datetime(value: _dt.date) -> _dt.datetime:
+    if isinstance(value, _dt.datetime):
+        return value
+    return _dt.datetime(value.year, value.month, value.day)
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _date_arithmetic(op: str, a: Any, b: Any) -> Any:
+    """Arithmetic involving dates, datetimes and intervals, or ``NotImplemented``."""
+    is_date = lambda v: isinstance(v, _dt.date)  # noqa: E731
+    if op == "+":
+        if is_date(a) and _is_int(b):
+            return a + _dt.timedelta(days=b)
+        if _is_int(a) and is_date(b):
+            return b + _dt.timedelta(days=a)
+        if is_date(b) and isinstance(a, _dt.timedelta):
+            a, b = b, a
+        if is_date(a) and isinstance(b, _dt.timedelta):
+            if not isinstance(a, _dt.datetime) and b % _dt.timedelta(days=1):
+                return _as_datetime(a) + b
+            return a + b
+    if op == "-":
+        if is_date(a) and _is_int(b):
+            return a - _dt.timedelta(days=b)
+        if is_date(a) and is_date(b):
+            if not isinstance(a, _dt.datetime) and not isinstance(b, _dt.datetime):
+                return (a - b).days
+            return _as_datetime(a) - _as_datetime(b)
+        if is_date(a) and isinstance(b, _dt.timedelta):
+            if not isinstance(a, _dt.datetime) and b % _dt.timedelta(days=1):
+                return _as_datetime(a) - b
+            return a - b
+    if op == "*":
+        if isinstance(a, _dt.timedelta) and isinstance(b, _NUMBER):
+            return a * float(b) if isinstance(b, decimal.Decimal) else a * b
+        if isinstance(b, _dt.timedelta) and isinstance(a, _NUMBER):
+            return b * float(a) if isinstance(a, decimal.Decimal) else b * a
+    return NotImplemented
