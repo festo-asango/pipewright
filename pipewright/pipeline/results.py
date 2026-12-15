@@ -162,3 +162,64 @@ class StepResult:
 
 def _fmt(seconds: float) -> str:
     return format_duration(_dt.timedelta(seconds=seconds))
+
+
+def _stamp(epoch: float | None) -> str:
+    if epoch is None:
+        return "-"
+    return _dt.datetime.fromtimestamp(epoch, tz=_dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+@dataclasses.dataclass
+class RunResult:
+    """Everything a run produced: status, per-step results and output tables."""
+
+    run_id: str
+    pipeline: str
+    status: RunStatus
+    steps: dict[str, StepResult] = dataclasses.field(default_factory=dict)
+    params: dict[str, Any] = dataclasses.field(default_factory=dict)
+    outputs: dict[str, Table] = dataclasses.field(default_factory=dict)
+    started_at: float | None = None
+    finished_at: float | None = None
+    executor: str = ""
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.status is RunStatus.SUCCEEDED
+
+    @property
+    def duration(self) -> float:
+        if self.started_at is None or self.finished_at is None:
+            return 0.0
+        return max(self.finished_at - self.started_at, 0.0)
+
+    def _with(self, *statuses: StepStatus) -> list[str]:
+        return [sid for sid, r in self.steps.items() if r.status in statuses]
+
+    @property
+    def succeeded(self) -> list[str]:
+        return self._with(StepStatus.SUCCEEDED)
+
+    @property
+    def failed(self) -> list[str]:
+        return self._with(StepStatus.FAILED)
+
+    @property
+    def skipped(self) -> list[str]:
+        return self._with(StepStatus.SKIPPED)
+
+    @property
+    def cancelled(self) -> list[str]:
+        return self._with(StepStatus.CANCELLED)
+
+    @property
+    def cached(self) -> list[str]:
+        return [sid for sid, r in self.steps.items() if r.cached]
+
+    def __getitem__(self, step_id: str) -> StepResult:
+        try:
+            return self.steps[step_id]
+        except KeyError:
+            raise PipelineError(f"run {self.run_id} has no result for step {step_id!r}", details={"step": step_id}) from None
