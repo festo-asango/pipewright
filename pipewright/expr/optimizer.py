@@ -183,3 +183,88 @@ class _Pass(NodeTransformer):
             return node
         self.note(f"{node.op} identity removed")
         return BoolOp(node.op, tuple(kept), pos=node.pos, end=node.end)
+
+    def visit_Not(self, node: Not) -> Node:
+        node = self.generic_visit(node)  # type: ignore[assignment]
+        if not self.optimizer.simplify_booleans:
+            return node
+        inner = node.operand
+        if isinstance(inner, Not) and self.is_boolean(inner.operand):
+            self.note("double negation")
+            return inner.operand
+        if isinstance(inner, Comparison):
+            self.note("negated comparison")
+            return Comparison(NEGATED_COMPARISON[inner.op], inner.left, inner.right, pos=node.pos, end=node.end)
+        if isinstance(inner, _NEGATABLE):
+            self.note("negated predicate")
+            return _flip(inner).at(node.pos, node.end)
+        return node
+
+    # -- dead branches -------------------------------------------------------------------
+
+    def visit_Case(self, node: Case) -> Node:
+        node = self.generic_visit(node)  # type: ignore[assignment]
+        if not self.optimizer.prune_branches:
+            return node
+        kept: list[When] = []
+        default = node.default
+        for when in node.whens:
+            outcome = self._branch_outcome(node.operand, when.condition)
+            if outcome is False:
+                continue
+            if outcome is True:
+                default = when.result
+                break
+            kept.append(when)
+        if len(kept) == len(node.whens) and default is node.default:
+            return node
+        self.note("dead case branch")
+        if not kept:
+            return default if default is not None else Literal(None, pos=node.pos, end=node.end)
+        return Case(node.operand, tuple(kept), default, pos=node.pos, end=node.end)
+
+    def _branch_outcome(self, operand: Node | None, condition: Node) -> bool | None:
+        """True/False when a branch is certainly taken/skipped, ``None`` if unknown."""
+        if operand is None:
+            if isinstance(condition, Literal):
+                return runtime.truth(condition.value) is True
+            return None
+        if isinstance(operand, Literal) and isinstance(condition, Literal):
+            try:
+                return runtime.eq(operand.value, condition.value) is True
+            except ExpressionError:
+                return None
+        if isinstance(condition, Literal) and condition.value is None:
+            return False
+        return None
+
+    def visit_Call(self, node: Call) -> Node:
+        node = self.generic_visit(node)  # type: ignore[assignment]
+        if not self.optimizer.prune_branches:
+            return node
+        args = node.args
+        if node.name in ("if", "iif") and len(args) in (2, 3) and isinstance(args[0], Literal):
+            self.note("constant if")
+            if runtime.truth(args[0].value):
+                return args[1]
+            return args[2] if len(args) == 3 else Literal(None, pos=node.pos, end=node.end)
+        if node.name == "coalesce" and args:
+            kept: list[Node] = []
+            for arg in args:
+                if isinstance(arg, Literal) and arg.value is None:
+                    continue
+                kept.append(arg)
+                if isinstance(arg, Literal):
+                    break
+            if len(kept) == len(args):
+                return node
+            self.note("coalesce pruned")
+            if not kept:
+                return Literal(None, pos=node.pos, end=node.end)
+            if len(kept) == 1:
+                return kept[0]
+            return Call(node.name, tuple(kept), pos=node.pos, end=node.end)
+        if node.name in ("ifnull", "nvl") and len(args) == 2 and isinstance(args[0], Literal):
+            self.note("constant ifnull")
+            return args[1] if args[0].value is None else args[0]
+        return node
