@@ -94,3 +94,54 @@ class PipelineSettings:
 
     def replace(self, **changes: Any) -> "PipelineSettings":
         return dataclasses.replace(self, **changes)
+
+
+def check_defaults_key(key: str) -> str:
+    """Validate a ``defaults`` key: a step kind or ``kind.type``."""
+    kind_name, sep, type_name = key.partition(".")
+    try:
+        kind = StepKind.parse(kind_name)
+    except ConfigError:
+        hint = suggest(kind_name, [k.value for k in StepKind])
+        message = f"defaults key {key!r} must be a step kind or 'kind.type'"
+        if hint:
+            message += f"; did you mean {hint!r}?"
+        raise ConfigError(message, details={"option": key}) from None
+    if kind is StepKind.CUSTOM:
+        raise ConfigError("defaults cannot target custom steps", details={"option": key})
+    if sep and not type_name.strip():
+        raise ConfigError(f"defaults key {key!r} has an empty component type", details={"option": key})
+    return f"{kind.value}.{type_name.strip().lower()}" if type_name else kind.value
+
+
+class Pipeline:
+    """A named DAG of steps with parameters, defaults and settings."""
+
+    def __init__(
+        self,
+        name: str,
+        description: str = "",
+        *,
+        params: Mapping[str, Any] | None = None,
+        defaults: Mapping[str, Mapping[str, Any]] | None = None,
+        settings: PipelineSettings | Mapping[str, Any] | None = None,
+        steps: Iterable[Step] = (),
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError("pipeline name must be a non-empty string", details={"name": name})
+        self.name = name.strip()
+        self.description = description
+        self.params: dict[str, ParamSpec] = parse_param_specs(params)
+        self.defaults: dict[str, dict[str, Any]] = {}
+        for key, options in (defaults or {}).items():
+            self.set_defaults(key, **dict(options))
+        self.settings = PipelineSettings.from_dict(settings)
+        self.metadata: dict[str, Any] = dict(metadata or {})
+        #: File the pipeline was loaded from, if any (not part of the definition).
+        self.source_path: str | None = None
+        self._steps: dict[str, Step] = {}
+        for step in steps:
+            self.add_step(step)
+
+    # -- step collection ----------------------------------------------------
