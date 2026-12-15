@@ -191,3 +191,55 @@ class Job:
         values = dict(data)
         values["tags"] = tuple(values.get("tags", ()))
         return cls(**values)
+
+
+@dataclasses.dataclass
+class JobState:
+    """Bookkeeping the scheduler keeps per job between ticks and restarts."""
+
+    next_fire: _dt.datetime | None = None
+    last_fire: _dt.datetime | None = None
+    last_started: _dt.datetime | None = None
+    last_finished: _dt.datetime | None = None
+    last_status: RunStatus | None = None
+    last_error: str | None = None
+    paused: bool = False
+    run_count: int = 0
+    failure_count: int = 0
+    consecutive_failures: int = 0
+    missed_count: int = 0
+
+    _TIMES = ("next_fire", "last_fire", "last_started", "last_finished")
+
+    def record_result(self, status: RunStatus, finished: _dt.datetime | None, error: str | None) -> None:
+        """Fold a finished execution into the counters."""
+        self.last_status = status
+        self.last_finished = finished
+        self.last_error = error
+        if status in (RunStatus.SKIPPED, RunStatus.MISSED):
+            self.missed_count += 1
+            return
+        self.run_count += 1
+        if status.is_failure:
+            self.failure_count += 1
+            self.consecutive_failures += 1
+        elif status is RunStatus.SUCCESS:
+            self.consecutive_failures = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        data = dataclasses.asdict(self)
+        for key in self._TIMES:
+            value = data[key]
+            data[key] = value.isoformat() if value is not None else None
+        data["last_status"] = self.last_status.value if self.last_status is not None else None
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "JobState":
+        values = {k: v for k, v in data.items() if k in {f.name for f in dataclasses.fields(cls)}}
+        for key in cls._TIMES:
+            if values.get(key):
+                values[key] = parse_moment(values[key])
+        if values.get("last_status"):
+            values["last_status"] = RunStatus(values["last_status"])
+        return cls(**values)
