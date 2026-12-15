@@ -131,3 +131,45 @@ class Request:
         if not isinstance(data, dict):
             raise HTTPError(400, "request body must be a JSON object", code="bad_request")
         return data
+
+
+@dataclass
+class Response:
+    """A response; ``stream`` (an iterator of byte chunks) replaces ``body`` for streaming replies."""
+
+    status: int = 200
+    body: bytes = b""
+    headers: dict[str, str] = field(default_factory=dict)
+    stream: Iterator[bytes] | None = None
+
+    @classmethod
+    def json(cls, data: Any, status: int = 200, headers: Mapping[str, str] | None = None) -> "Response":
+        body = (dumps_json(data) + "\n").encode("utf-8")
+        return cls(status, body, {"Content-Type": JSON_TYPE, **(headers or {})})
+
+    @classmethod
+    def html(cls, text: str, status: int = 200) -> "Response":
+        return cls(status, text.encode("utf-8"), {"Content-Type": HTML_TYPE})
+
+    @classmethod
+    def text(cls, text: str, status: int = 200, content_type: str = TEXT_TYPE) -> "Response":
+        return cls(status, text.encode("utf-8"), {"Content-Type": content_type})
+
+    @classmethod
+    def event_stream(cls, chunks: Iterable[bytes]) -> "Response":
+        """A ``text/event-stream`` response written chunk by chunk."""
+        headers = {"Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+        return cls(200, b"", headers, iter(chunks))
+
+    @classmethod
+    def error(cls, exc: BaseException) -> "Response":
+        """The JSON error response for ``exc``; unexpected errors hide their details."""
+        status = status_for(exc)
+        if isinstance(exc, (HTTPError, PipewrightError)):
+            payload = exc.to_dict()
+        else:
+            payload = {"code": "internal_error", "message": "internal server error"}
+        response = cls.json({"error": {**payload, "status": status}}, status)
+        if isinstance(exc, HTTPError):
+            response.headers.update(exc.headers)
+        return response
