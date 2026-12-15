@@ -176,3 +176,63 @@ def parse_window_function(output: str, spec: Any) -> WindowFunction:
         aggregate = "count_all"
     options = _agg_options(aggregate, call.literal_args(1), output)
     return WindowFunction(output, "aggregate", column, expr, aggregate, options, source=spec)
+
+
+def _literal_text(value: Any) -> str:
+    """Render a Python literal in call syntax (for mapping-form specs)."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    raise TransformError(f"window function arguments must be literals, got {value!r}")
+
+
+def _agg_options(aggregate: str, args: list[Any], output: str) -> dict[str, Any]:
+    if not args:
+        return {}
+    params = list(inspect.signature(AGGREGATES.get(aggregate).__init__).parameters)[1:]
+    if len(args) > len(params):
+        raise TransformError(f"window function {output!r}: too many arguments for {aggregate}")
+    return dict(zip(params, args))
+
+
+# -- per-partition evaluation -------------------------------------------------
+
+
+def _peer_groups(keys: Sequence[tuple]) -> list[tuple[int, int]]:
+    """``(start, end)`` index ranges of consecutive equal order keys."""
+    groups: list[tuple[int, int]] = []
+    start = 0
+    for i in range(1, len(keys) + 1):
+        if i == len(keys) or keys[i] != keys[start]:
+            groups.append((start, i))
+            start = i
+    return groups
+
+
+def _ranking(kind: str, keys: Sequence[tuple], buckets: int) -> list[Any]:
+    n = len(keys)
+    if kind == "row_number":
+        return list(range(1, n + 1))
+    if kind == "ntile":
+        size, extra = divmod(n, buckets)
+        result: list[Any] = []
+        for bucket in range(buckets):
+            result.extend([bucket + 1] * (size + (1 if bucket < extra else 0)))
+        return result
+    result = [None] * n
+    for dense, (start, end) in enumerate(_peer_groups(keys), start=1):
+        for i in range(start, end):
+            if kind == "rank":
+                result[i] = start + 1
+            elif kind == "dense_rank":
+                result[i] = dense
+            elif kind == "percent_rank":
+                result[i] = start / (n - 1) if n > 1 else 0.0
+            else:  # cume_dist
+                result[i] = end / n
+    return result
