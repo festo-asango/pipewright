@@ -96,3 +96,56 @@ class Selector:
         if self.downstream:
             result |= dag.descendants(matched)
         return result
+
+
+def parse_selectors(value: str | Iterable[str] | None) -> list[Selector]:
+    """Parse selectors given as a list or a whitespace/comma separated string."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = value.replace(",", " ").split()
+    return [item if isinstance(item, Selector) else Selector.parse(item) for item in value]
+
+
+@dataclasses.dataclass(frozen=True)
+class Selection:
+    """Result of applying selectors: chosen steps in execution order."""
+
+    selected: tuple[str, ...]
+    excluded: tuple[str, ...]
+    include: tuple[Selector, ...] = ()
+    exclude: tuple[Selector, ...] = ()
+
+    @property
+    def is_complete(self) -> bool:
+        """True when nothing was filtered out."""
+        return not self.include and not self.excluded
+
+    def __contains__(self, step_id: object) -> bool:
+        return step_id in self.selected
+
+
+def select_steps(
+    steps: Mapping[str, Step] | Iterable[Step],
+    dag: DAG | None = None,
+    include: str | Iterable[str] | None = None,
+    exclude: str | Iterable[str] | None = None,
+) -> Selection:
+    """Apply ``include``/``exclude`` selectors to ``steps``."""
+    by_id = dict(steps) if isinstance(steps, Mapping) else {s.id: s for s in steps}
+    graph = dag if dag is not None else DAG.from_steps(by_id.values(), strict=False)
+    includes = parse_selectors(include)
+    excludes = parse_selectors(exclude)
+    if includes:
+        chosen: set[str] = set()
+        for selector in includes:
+            chosen |= selector.resolve(by_id, graph)
+    else:
+        chosen = set(by_id)
+    removed: set[str] = set()
+    for selector in excludes:
+        removed |= selector.resolve(by_id, graph) & chosen
+    order = [sid for sid in graph.topological_order() if sid in by_id]
+    selected = tuple(sid for sid in order if sid in chosen and sid not in removed)
+    excluded = tuple(sid for sid in order if sid not in selected)
+    return Selection(selected, excluded, tuple(includes), tuple(excludes))
