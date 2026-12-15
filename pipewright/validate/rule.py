@@ -254,3 +254,83 @@ class Rule(Configurable, abc.ABC):
         if self.columns:
             return f"{self.type_name}:{','.join(self.columns)}"
         return self.type_name
+
+    def required_columns(self) -> set[str]:
+        """Every column that must exist for the rule to run, ``where`` included."""
+        needed = set(self.columns)
+        if self._where_expr is not None:
+            needed |= set(self._where_expr.columns)
+        return needed
+
+    def to_config(self) -> dict[str, Any]:
+        """Configuration dictionary that :func:`build_rule` turns back into this rule.
+
+        Only options that differ from their defaults are included.  Rules
+        accepting ``column``/``columns`` are written with ``column`` for a
+        single column and ``columns`` otherwise.
+        """
+        config: dict[str, Any] = {"type": self.type_name}
+        defaults = self._option_defaults()
+        if "column" in defaults or "columns" in defaults:
+            if len(self.columns) == 1 and "column" in defaults:
+                config["column"] = self.columns[0]
+            elif self.columns:
+                config["columns"] = list(self.columns)
+        for option, default in defaults.items():
+            if option in ("column", "columns") or not hasattr(self, option):
+                continue
+            value = getattr(self, option)
+            if option == "severity":
+                value = self.severity.value
+                default = Severity.parse(default).value
+            elif option == "tags":
+                value = list(self.tags)
+                default = list(default)
+            if default is not inspect.Parameter.empty and _same(value, default):
+                continue
+            config[option] = _config_value(value)
+        return config
+
+    @classmethod
+    def _option_defaults(cls) -> dict[str, Any]:
+        """Constructor parameters of the class hierarchy mapped to their defaults."""
+        defaults: dict[str, Any] = {}
+        for klass in reversed(cls.__mro__):
+            init = klass.__dict__.get("__init__")
+            if init is None or not issubclass(klass, Rule):
+                continue
+            for param in inspect.signature(init).parameters.values():
+                if param.kind in (param.VAR_KEYWORD, param.VAR_POSITIONAL) or param.name == "self":
+                    continue
+                defaults[param.name] = param.default
+        return defaults
+
+    def describe(self) -> str:
+        """Human-readable summary used in reports and suite listings."""
+        return self.description or self.rule_id
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} {self.rule_id} [{self.severity.value}]>"
+
+    # -- evaluation ---------------------------------------------------------
+
+    def check(self, table: Table, ctx: Any = None) -> CheckResult:
+        """Run the rule; never raises for data problems or missing columns."""
+        started = time.perf_counter()
+        try:
+            missing = sorted(name for name in self.required_columns() if name not in table.schema)
+            if missing:
+                result = self.error_result(
+                    f"missing column(s): {', '.join(missing)}",
+                    details={"missing_columns": missing},
+                )
+            else:
+                result = self.evaluate(table, self.select_rows(table))
+        except Cancelled:
+            raise
+        except PipewrightError as exc:
+            result = self.error_result(exc.message, details=exc.details)
+        except (TypeError, ValueError, ArithmeticError) as exc:
+            result = self.error_result(f"{type(exc).__name__}: {exc}")
+        result.elapsed = time.perf_counter() - started
+        return result
