@@ -210,3 +210,77 @@ class CountDistinct(Accumulator):
     def merge(self, other: Accumulator) -> None:
         assert isinstance(other, CountDistinct)
         self.values |= other.values
+
+
+class _Collecting(Accumulator):
+    def __init__(self) -> None:
+        self.values: list[Any] = []
+
+    def _add(self, value: Any) -> None:
+        self.values.append(value)
+
+    def merge(self, other: Accumulator) -> None:
+        assert isinstance(other, _Collecting)
+        self.values.extend(other.values)
+
+
+@AGGREGATES.register("median")
+class Median(_Collecting):
+    result_type = DataType.FLOAT
+
+    def result(self) -> float | None:
+        return percentile(self.values, 0.5)
+
+
+@AGGREGATES.register("percentile", aliases=("quantile",))
+class Percentile(_Collecting):
+    """Linear-interpolated percentile; ``q`` is in ``[0, 1]``."""
+
+    result_type = DataType.FLOAT
+
+    def __init__(self, q: float = 0.5) -> None:
+        super().__init__()
+        if not 0.0 <= float(q) <= 1.0:
+            raise ConfigError("percentile q must be between 0 and 1", details={"q": q})
+        self.q = float(q)
+
+    def result(self) -> float | None:
+        return percentile(self.values, self.q)
+
+
+@AGGREGATES.register("variance", aliases=("var", "var_samp"))
+class Variance(Accumulator):
+    """Sample variance using Welford's online algorithm (mergeable)."""
+
+    result_type = DataType.FLOAT
+    ddof: ClassVar[int] = 1
+
+    def __init__(self) -> None:
+        self.n = 0
+        self.mean = 0.0
+        self.m2 = 0.0
+
+    def _add(self, value: Any) -> None:
+        x = float(value)
+        self.n += 1
+        delta = x - self.mean
+        self.mean += delta / self.n
+        self.m2 += delta * (x - self.mean)
+
+    def merge(self, other: Accumulator) -> None:
+        assert isinstance(other, Variance)
+        if other.n == 0:
+            return
+        if self.n == 0:
+            self.n, self.mean, self.m2 = other.n, other.mean, other.m2
+            return
+        n = self.n + other.n
+        delta = other.mean - self.mean
+        self.m2 += other.m2 + delta * delta * self.n * other.n / n
+        self.mean += delta * other.n / n
+        self.n = n
+
+    def result(self) -> float | None:
+        if self.n <= self.ddof:
+            return None
+        return self.m2 / (self.n - self.ddof)
