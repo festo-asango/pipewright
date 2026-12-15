@@ -209,3 +209,79 @@ def _date_arithmetic(op: str, a: Any, b: Any) -> Any:
         if isinstance(b, _dt.timedelta) and isinstance(a, _NUMBER):
             return b * float(a) if isinstance(a, decimal.Decimal) else b * a
     return NotImplemented
+
+
+def divide(a: Any, b: Any) -> Any:
+    """SQL division: integer operands truncate toward zero, ``x / 0`` is NULL."""
+    if is_null(a) or is_null(b):
+        return None
+    if isinstance(b, _NUMBER) and b == 0:
+        return None
+    if _is_int(a) and _is_int(b):
+        quotient = abs(a) // abs(b)
+        return quotient if (a >= 0) == (b > 0) else -quotient
+    if isinstance(a, _dt.timedelta):
+        if isinstance(b, _dt.timedelta):
+            return None if not b else a / b
+        if isinstance(b, _NUMBER):
+            return a / float(b)
+    a, b = _numeric_pair(a, b)
+    return a / b
+
+
+def modulo(a: Any, b: Any) -> Any:
+    """SQL remainder; the result takes the sign of the dividend."""
+    if is_null(a) or is_null(b):
+        return None
+    if isinstance(b, _NUMBER) and b == 0:
+        return None
+    if _is_int(a) and _is_int(b):
+        remainder = abs(a) % abs(b)
+        return remainder if a >= 0 else -remainder
+    a, b = _numeric_pair(a, b)
+    if isinstance(a, float) or isinstance(b, float):
+        return math.fmod(a, b)
+    return a % b
+
+
+def _numeric_pair(a: Any, b: Any) -> tuple[Any, Any]:
+    if not isinstance(a, _NUMBER) or not isinstance(b, _NUMBER):
+        raise QueryError(f"cannot divide {_type_name(a)} {a!r} by {_type_name(b)} {b!r}")
+    if isinstance(a, decimal.Decimal) and isinstance(b, float):
+        return float(a), b
+    if isinstance(a, float) and isinstance(b, decimal.Decimal):
+        return a, float(b)
+    return a, b
+
+
+_PYTHON_OPS: dict[str, Callable[[Any, Any], Any]] = {
+    "+": lambda a, b: a + b,
+    "-": lambda a, b: a - b,
+    "*": lambda a, b: a * b,
+}
+
+
+def arithmetic(op: str, a: Any, b: Any) -> Any:
+    """Apply ``+ - * / %`` with SQL NULL semantics."""
+    if op == "/":
+        return divide(a, b)
+    if op == "%":
+        return modulo(a, b)
+    if is_null(a) or is_null(b):
+        return None
+    if isinstance(a, (_dt.date, _dt.timedelta)) or isinstance(b, (_dt.date, _dt.timedelta)):
+        result = _date_arithmetic(op, a, b)
+        if result is not NotImplemented:
+            return result
+    if isinstance(a, str) or isinstance(b, str) or not isinstance(a, _NUMBER) and not isinstance(a, _dt.timedelta):
+        raise QueryError(f"operator {op} cannot be applied to {_type_name(a)} and {_type_name(b)}")
+    if isinstance(a, decimal.Decimal) and isinstance(b, float):
+        a = float(a)
+    elif isinstance(a, float) and isinstance(b, decimal.Decimal):
+        b = float(b)
+    try:
+        return _PYTHON_OPS[op](a, b)
+    except TypeError:
+        raise QueryError(f"operator {op} cannot be applied to {_type_name(a)} and {_type_name(b)}") from None
+    except OverflowError:
+        raise QueryError(f"numeric overflow in {a!r} {op} {b!r}") from None
