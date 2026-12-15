@@ -227,3 +227,103 @@ def parse_float(text: str) -> float:
     if _THOUSANDS_RE.match(stripped):
         return float(stripped.replace(",", ""))
     raise TypeCoercionError(text, "float")
+
+
+def parse_decimal(text: str) -> decimal.Decimal:
+    stripped = text.strip().replace("_", "")
+    for symbol in ("$", "€", "£", "¥"):
+        stripped = stripped.replace(symbol, "")
+    if _THOUSANDS_RE.match(stripped):
+        stripped = stripped.replace(",", "")
+    try:
+        result = decimal.Decimal(stripped)
+    except decimal.InvalidOperation:
+        raise TypeCoercionError(text, "decimal") from None
+    if not result.is_finite():
+        raise TypeCoercionError(text, "decimal", "non-finite value")
+    return result
+
+
+def parse_date(text: str, formats: Iterable[str] = DATE_FORMATS) -> _dt.date:
+    stripped = text.strip()
+    try:
+        return _dt.date.fromisoformat(stripped)
+    except ValueError:
+        pass
+    for fmt in formats:
+        try:
+            return _dt.datetime.strptime(stripped, fmt).date()
+        except ValueError:
+            continue
+    # Accept full timestamps by truncating them.
+    try:
+        return parse_datetime(stripped).date()
+    except TypeCoercionError:
+        raise TypeCoercionError(text, "date") from None
+
+
+def parse_datetime(text: str, formats: Iterable[str] = DATETIME_FORMATS) -> _dt.datetime:
+    stripped = text.strip()
+    candidate = stripped[:-1] + "+00:00" if stripped.endswith("Z") else stripped
+    try:
+        return _dt.datetime.fromisoformat(candidate)
+    except ValueError:
+        pass
+    for fmt in formats:
+        try:
+            return _dt.datetime.strptime(stripped, fmt)
+        except ValueError:
+            continue
+    if _INT_RE.match(stripped):
+        # Unix epoch seconds or milliseconds.
+        seconds = int(stripped)
+        if abs(seconds) > 10**11:
+            seconds //= 1000
+        return _dt.datetime.fromtimestamp(seconds, tz=_dt.timezone.utc)
+    raise TypeCoercionError(text, "datetime")
+
+
+def parse_time(text: str) -> _dt.time:
+    stripped = text.strip()
+    try:
+        return _dt.time.fromisoformat(stripped)
+    except ValueError:
+        pass
+    for fmt in TIME_FORMATS:
+        try:
+            return _dt.datetime.strptime(stripped.upper(), fmt).time()
+        except ValueError:
+            continue
+    raise TypeCoercionError(text, "time")
+
+
+def parse_duration(text: str) -> _dt.timedelta:
+    """Parse ``1d 2h 30m``, ``90s``, ``1:30:00``, ISO-8601 ``PT1H30M`` or seconds."""
+    stripped = text.strip()
+    if not stripped:
+        raise TypeCoercionError(text, "duration")
+    iso = _parse_iso_duration(stripped)
+    if iso is not None:
+        return iso
+    clock = _CLOCK_DURATION_RE.match(stripped)
+    if clock:
+        delta = _dt.timedelta(
+            days=int(clock.group("days") or 0),
+            hours=int(clock.group("h")),
+            minutes=int(clock.group("m")),
+            seconds=float(clock.group("s")),
+        )
+        return -delta if clock.group("sign") else delta
+    if _FLOAT_RE.match(stripped):
+        return _dt.timedelta(seconds=float(stripped))
+    match = _DURATION_RE.match(stripped.replace(" ", ""))
+    if match and any(match.groupdict().values()):
+        parts = {k: float(v) for k, v in match.groupdict().items() if v}
+        return _dt.timedelta(**parts)
+    raise TypeCoercionError(text, "duration")
+
+
+_ISO_DURATION_RE = re.compile(
+    r"^(?P<sign>-)?P(?:(?P<weeks>\d+(?:\.\d+)?)W)?(?:(?P<days>\d+(?:\.\d+)?)D)?"
+    r"(?:T(?:(?P<hours>\d+(?:\.\d+)?)H)?(?:(?P<minutes>\d+(?:\.\d+)?)M)?(?:(?P<seconds>\d+(?:\.\d+)?)S)?)?$"
+)
