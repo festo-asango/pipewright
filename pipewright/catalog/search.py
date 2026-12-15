@@ -128,3 +128,44 @@ def _where(query: SearchQuery) -> tuple[str, list[Any]]:
         conditions.append("lower(d.format) = lower(?)")
         params.append(query.format)
     return (" WHERE " + " AND ".join(conditions) if conditions else ""), params
+
+
+def score(record: DatasetRecord, query: SearchQuery) -> tuple[float, tuple[str, ...]]:
+    """Relevance of ``record`` for ``query`` and the fields that matched."""
+    name = record.name.lower()
+    description = record.description.lower()
+    total = 0.0
+    matched: set[str] = set()
+    for term in (*query.terms, *query.name_terms):
+        if name == term:
+            total += 10
+            matched.add("name")
+        elif name.startswith(term):
+            total += 6
+            matched.add("name")
+        elif term in name:
+            total += 4
+            matched.add("name")
+        if term in query.terms:
+            if any(term in tag for tag in record.tags):
+                total += 3
+                matched.add("tags")
+            if term in description:
+                total += 1
+                matched.add("description")
+    if query.tags:
+        matched.add("tags")
+        total += 0.5 * len(query.tags)
+    return total, tuple(sorted(matched))
+
+
+def search_datasets(store: DatasetStore, query: SearchQuery | str, *, limit: int | None = 50) -> list[SearchHit]:
+    """Run ``query`` against the dataset registry, best matches first."""
+    parsed = SearchQuery.parse(query) if isinstance(query, str) else query
+    where, params = _where(parsed)
+    hits = []
+    for record in store.select(where, params):
+        relevance, matched = score(record, parsed)
+        hits.append(SearchHit(record, relevance, matched))
+    hits.sort(key=lambda hit: (-hit.score, hit.dataset.name.lower()))
+    return hits[:limit] if limit is not None else hits
