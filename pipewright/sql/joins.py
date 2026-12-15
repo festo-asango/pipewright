@@ -113,3 +113,35 @@ def hash_join(
         null_left = (None,) * left_width
         out.extend(null_left + row for row, seen in zip(right_rows, right_matched) if not seen)
     return out
+
+
+def nested_loop_join(
+    left_rows: Sequence[Row],
+    right_rows: Sequence[Row],
+    predicate: RowFn | None,
+    kind: str,
+    left_width: int,
+    right_width: int,
+) -> list[Row]:
+    """Compare every pair of rows; ``predicate=None`` produces a cross product."""
+    if predicate is None and kind in ("inner", "cross"):
+        return [left + right for left in left_rows for right in right_rows]
+    keep_left = kind in ("left", "full")
+    keep_right = kind in ("right", "full")
+    right_matched = [False] * len(right_rows)
+    null_right = (None,) * right_width
+    out: list[Row] = []
+    for left in left_rows:
+        matched = False
+        for index, right in enumerate(right_rows):
+            combined = left + right
+            if predicate is None or predicate(combined) is True:
+                out.append(combined)
+                matched = True
+                right_matched[index] = True
+        if not matched and keep_left:
+            out.append(left + null_right)
+    if keep_right:
+        null_left = (None,) * left_width
+        out.extend(null_left + row for row, seen in zip(right_rows, right_matched) if not seen)
+    return out
