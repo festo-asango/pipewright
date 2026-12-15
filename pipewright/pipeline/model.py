@@ -483,3 +483,33 @@ class Pipeline:
         payload = self.to_dict()
         payload["steps"] = [s.signature() | {"id": s.id, "enabled": s.enabled} for s in self._steps.values()]
         return stable_hash(payload)
+
+    def describe(self) -> str:
+        """Multi-line overview of parameters and steps."""
+        lines = [f"pipeline {self.name}" + (f" - {self.description}" if self.description else "")]
+        if self.params:
+            lines.append("parameters:")
+            lines.extend(f"  {spec.describe()}" for spec in self.params.values())
+        lines.append(f"steps ({len(self._steps)}):")
+        for step in self._steps.values():
+            inputs = f" <- {', '.join(str(i) for i in step.inputs)}" if step.inputs else ""
+            flags = []
+            if not step.enabled:
+                flags.append("disabled")
+            if step.condition:
+                flags.append(f"when {step.condition}")
+            if step.tags:
+                flags.append("tags " + ",".join(step.tags))
+            suffix = f"  [{'; '.join(flags)}]" if flags else ""
+            lines.append(f"  {step.label}{inputs}{suffix}")
+        return "\n".join(lines)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Pipeline):
+            return NotImplemented
+        return self.to_dict() == other.to_dict()
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __repr__(self) -> str:
+        return f"<Pipeline {self.name!r}: {len(self._steps)} steps>"
