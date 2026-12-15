@@ -99,3 +99,80 @@ class WindowFunction:
             return AGGREGATES.get(self.aggregate)(**self.agg_options)
         except TypeError as exc:
             raise TransformError(f"window function {self.output!r}: invalid options: {exc}") from exc
+
+
+def _aggregate_name(name: str, output: str) -> str:
+    try:
+        return AGGREGATES.canonical_name(name)
+    except NotFoundError as exc:
+        raise TransformError(f"window function {output!r}: {exc.message}", details={"output": output}) from exc
+
+
+def _target(call: CallSpec, output: str) -> tuple[str | None, RowExpr | None]:
+    if not call.args or call.star:
+        return None, None
+    column = call.column_arg(0)
+    if column is not None:
+        return column, None
+    return None, resolve(call.args[0], option=f"window function {output!r}")
+
+
+def parse_window_function(output: str, spec: Any) -> WindowFunction:
+    """Parse ``spec`` (a call string or a mapping with ``function`` and options)."""
+    if isinstance(spec, WindowFunction):
+        return spec
+    if isinstance(spec, Mapping):
+        allowed = {"function", "column", "args", "options", "default"}
+        unknown = sorted(set(spec) - allowed)
+        if unknown or "function" not in spec:
+            raise TransformError(
+                f"window function {output!r} needs 'function' and may have {', '.join(sorted(allowed - {'function'}))}",
+                details={"unknown": unknown},
+            )
+        parts = [f"`{spec['column']}`"] if spec.get("column") else []
+        parts.extend(_literal_text(arg) for arg in spec.get("args") or [])
+        parsed = parse_window_function(output, f"{spec['function']}({', '.join(parts)})")
+        parsed.agg_options.update(spec.get("options") or {})
+        if "default" in spec:
+            parsed.default = spec["default"]
+        return parsed
+    if not isinstance(spec, str):
+        raise TransformError(f"window function {output!r} must be a string or mapping, got {spec!r}")
+    call = parse_call(spec)
+    if call.filter or call.distinct:
+        raise TransformError(f"window function {output!r}: 'distinct' and 'filter' are not supported here")
+    name = call.name
+    column, expr = _target(call, output)
+    if name in _RANKING:
+        if name == "ntile":
+            buckets = check_int(call.literal_arg(0), "ntile buckets", minimum=1)
+            return WindowFunction(output, name, size=buckets or 1, source=spec)
+        if call.args:
+            raise TransformError(f"window function {output!r}: {name}() takes no arguments")
+        return WindowFunction(output, name, source=spec)
+    if name in _OFFSET or name in _VALUE:
+        if column is None and expr is None:
+            raise TransformError(f"window function {output!r}: {name} needs a column")
+        if name == "nth_value":
+            nth = check_int(call.literal_arg(1), "nth_value position", minimum=1)
+            return WindowFunction(output, name, column, expr, offset=nth or 1, source=spec)
+        offset = check_int(call.literal_arg(1, 1), f"{name} offset", minimum=0) if name in _OFFSET else 1
+        default = call.literal_arg(2) if name in ("lag", "lead") else None
+        return WindowFunction(output, name, column, expr, offset=offset or 0, default=default, source=spec)
+    for prefix, kind in (("cum_", "cumulative"), ("cum", "cumulative"), ("running_", "cumulative"), ("rolling_", "rolling")):
+        if name.startswith(prefix) and len(name) > len(prefix):
+            aggregate = _aggregate_name(name[len(prefix):], output)
+            if aggregate == "count" and column is None and expr is None:
+                aggregate = "count_all"
+            if kind == "cumulative":
+                options = _agg_options(aggregate, call.literal_args(1), output)
+                return WindowFunction(output, kind, column, expr, aggregate, options, source=spec)
+            size = check_int(call.literal_arg(1), "rolling window size", minimum=1)
+            min_periods = check_int(call.literal_arg(2, 1), "rolling min_periods", minimum=0)
+            options = _agg_options(aggregate, call.literal_args(3), output)
+            return WindowFunction(output, kind, column, expr, aggregate, options, size=size or 1, min_periods=min_periods or 0, source=spec)
+    aggregate = _aggregate_name(name, output)
+    if aggregate == "count" and column is None and expr is None:
+        aggregate = "count_all"
+    options = _agg_options(aggregate, call.literal_args(1), output)
+    return WindowFunction(output, "aggregate", column, expr, aggregate, options, source=spec)
