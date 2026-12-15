@@ -60,3 +60,88 @@ def natural_key(path: Path | str) -> tuple:
     """Sort key ordering ``part2`` before ``part10``."""
     text = str(path)
     return tuple(int(part) if part.isdigit() else part.lower() for part in _NATURAL_RE.split(text))
+
+
+def is_ignored_name(name: str) -> bool:
+    """Whether a file found while expanding a directory should be skipped."""
+    return name.startswith((".", "_")) or name.endswith(_IGNORED_SUFFIXES)
+
+
+def _as_list(spec: PathSpec) -> list[PathLike]:
+    if isinstance(spec, (str, os.PathLike)):
+        return [spec]
+    if isinstance(spec, Sequence):
+        items = list(spec)
+        if not items:
+            raise ConfigError("path list must not be empty")
+        for item in items:
+            if not isinstance(item, (str, os.PathLike)):
+                raise ConfigError(f"invalid path entry {item!r}: expected a string or path")
+        return items
+    raise ConfigError(f"invalid path {spec!r}: expected a string, path or list of paths")
+
+
+def list_directory(directory: Path, *, recursive: bool = False) -> list[Path]:
+    """Data files inside ``directory`` (hidden and marker files are skipped)."""
+    found: list[Path] = []
+    walker = os.walk(directory) if recursive else [(str(directory), [], os.listdir(directory))]
+    for root, dirs, names in walker:
+        dirs[:] = [d for d in dirs if not d.startswith((".", "_"))]
+        for name in names:
+            candidate = Path(root) / name
+            if not is_ignored_name(name) and candidate.is_file():
+                found.append(candidate)
+    return sorted(found, key=natural_key)
+
+
+def expand_paths(
+    spec: PathSpec,
+    ctx: Any = None,
+    *,
+    recursive: bool = True,
+    required: bool = True,
+    include_directories: bool = True,
+) -> list[Path]:
+    """Expand a path, glob pattern or list of them into existing files.
+
+    * Glob patterns are matched with :func:`glob.glob`; ``**`` recurses when
+      ``recursive`` is true.  Matches are sorted naturally.
+    * Directories expand to the data files they contain (non-recursively)
+      when ``include_directories`` is true, otherwise they are rejected.
+    * Duplicates are removed while keeping the first occurrence.
+
+    Raises :class:`ConnectorError` when a literal path does not exist or, if
+    ``required``, when nothing matches at all.
+    """
+    results: list[Path] = []
+    seen: set[Path] = set()
+
+    def add(path: Path) -> None:
+        key = path.resolve()
+        if key not in seen:
+            seen.add(key)
+            results.append(path)
+
+    for entry in _as_list(spec):
+        resolved = resolve_path(entry, ctx)
+        if has_glob(resolved):
+            matches = [Path(m) for m in glob.glob(str(resolved), recursive=recursive)]
+            for match in sorted(matches, key=natural_key):
+                if match.is_file() and not is_ignored_name(match.name):
+                    add(match)
+                elif match.is_dir() and include_directories:
+                    for child in list_directory(match):
+                        add(child)
+            continue
+        if resolved.is_dir():
+            if not include_directories:
+                raise ConnectorError(f"expected a file but {resolved} is a directory", details={"path": str(resolved)})
+            for child in list_directory(resolved):
+                add(child)
+        elif resolved.exists():
+            add(resolved)
+        else:
+            raise ConnectorError(f"file not found: {resolved}", details={"path": str(resolved)})
+    if required and not results:
+        raise ConnectorError(f"no files match {spec!r}", details={"path": str(spec)})
+    return results
