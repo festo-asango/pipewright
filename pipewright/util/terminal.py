@@ -80,3 +80,76 @@ def _color_codes(color: str | int | tuple[int, int, int], background: bool) -> l
     if plain not in _COLORS:
         raise ConfigError(f"unknown colour {color!r}; use a name like 'bright_blue', a 0-255 index, '#rrggbb' or RGB", details={"color": color})
     return [str(base + _COLORS[plain] + (60 if bright else 0))]
+
+
+@dataclasses.dataclass(frozen=True)
+class Style:
+    """A reusable combination of colours and text attributes.
+
+    Colours are names (``"red"``, ``"bright_cyan"``), 256-colour indexes,
+    ``"#rrggbb"`` strings or RGB tuples.
+    """
+
+    fg: str | int | tuple[int, int, int] | None = None
+    bg: str | int | tuple[int, int, int] | None = None
+    bold: bool = False
+    dim: bool = False
+    italic: bool = False
+    underline: bool = False
+    reverse: bool = False
+    strike: bool = False
+
+    def codes(self) -> list[str]:
+        """SGR parameter codes for this style."""
+        codes = [str(code) for name, code in _ATTRIBUTES.items() if getattr(self, name)]
+        if self.fg is not None:
+            codes += _color_codes(self.fg, background=False)
+        if self.bg is not None:
+            codes += _color_codes(self.bg, background=True)
+        return codes
+
+    def apply(self, text: str, *, enabled: bool | None = None, stream: IO[Any] | None = None) -> str:
+        """Wrap ``text`` in escape codes when colour is enabled (auto-detected by default).
+
+        Embedded resets inside ``text`` are followed by this style again so
+        that nested styling does not end the outer style early.
+        """
+        if enabled is None:
+            enabled = supports_color(stream)
+        codes = self.codes()
+        if not enabled or not codes or not text:
+            return text
+        prefix = f"\x1b[{';'.join(codes)}m"
+        return prefix + text.replace(RESET, RESET + prefix) + RESET
+
+    __call__ = apply
+
+
+Color = str | int | tuple[int, int, int]
+
+
+def style(text: str, fg: Color | None = None, bg: Color | None = None, *, enabled: bool | None = None, **attributes: bool) -> str:
+    """One-off styling: ``style("FAILED", "red", bold=True)``."""
+    unknown = set(attributes) - set(_ATTRIBUTES)
+    if unknown:
+        raise ConfigError(f"unknown text attribute(s): {', '.join(sorted(unknown))}", details={"allowed": sorted(_ATTRIBUTES)})
+    return Style(fg=fg, bg=bg, **attributes).apply(text, enabled=enabled)
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI CSI and OSC escape sequences."""
+    return _ANSI_RE.sub("", text)
+
+
+def char_width(ch: str) -> int:
+    """Terminal columns used by one character: 0 for combining/control, 2 for wide, else 1."""
+    if not ch:
+        return 0
+    code = ord(ch)
+    if code < 32 or 0x7F <= code < 0xA0 or ch in "​‌‍﻿":
+        return 0
+    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+        return 0
+    if unicodedata.east_asian_width(ch) in ("W", "F"):
+        return 2
+    return 1
