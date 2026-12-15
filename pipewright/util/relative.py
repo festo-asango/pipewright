@@ -223,3 +223,60 @@ def _parse_day_phrase(phrase: str, base: dt.datetime, week_start: int) -> dt.dat
 
 _HUMAN_UNITS = (("year", "y", 365 * 86400), ("month", "mo", 30 * 86400), ("week", "w", 7 * 86400), ("day", "d", 86400),
                 ("hour", "h", 3600), ("minute", "m", 60), ("second", "s", 1))
+
+
+def humanize_delta(delta: dt.timedelta | float, *, precision: int = 1, short: bool = False, min_unit: str = "second") -> str:
+    """Describe a duration: ``"2 hours"``, ``"1 day, 3 hours"`` or ``"1d 3h"`` with ``short``.
+
+    ``precision`` is the number of units shown; the last shown unit is
+    rounded to the nearest whole value.  Months are 30 days and years 365
+    days.  The sign of ``delta`` is ignored.
+    """
+    if precision < 1:
+        raise ConfigError("precision must be at least 1", details={"precision": precision})
+    seconds = abs(delta.total_seconds() if isinstance(delta, dt.timedelta) else float(delta))
+    names = [u[0] for u in _HUMAN_UNITS]
+    if min_unit not in names:
+        raise ConfigError(f"unknown unit {min_unit!r}; expected one of {', '.join(names)}", details={"min_unit": min_unit})
+    units = _HUMAN_UNITS[: names.index(min_unit) + 1]
+    start = next((i for i, unit in enumerate(units) if seconds >= unit[2]), len(units) - 1)
+    if precision == 1 and start > 0:
+        # 59.7 minutes reads better as "1 hour" than "60 minutes".
+        size, larger = units[start][2], units[start - 1][2]
+        if round(seconds / size) * size >= larger:
+            start -= 1
+    chosen = units[start : start + precision]
+    counts: list[int] = []
+    remaining = seconds
+    for i, (_, _, size) in enumerate(chosen):
+        count = int(round(remaining / size)) if i == len(chosen) - 1 else int(remaining // size)
+        counts.append(count)
+        remaining -= count * size
+    for i in range(len(chosen) - 1, 0, -1):
+        larger, size = chosen[i - 1][2], chosen[i][2]
+        if larger % size == 0 and counts[i] * size >= larger:
+            counts[i - 1] += 1
+            counts[i] -= larger // size
+    parts = [(name, abbrev, count) for (name, abbrev, _), count in zip(chosen, counts) if count]
+    if not parts:
+        name, abbrev, _ = units[-1]
+        return f"0{abbrev}" if short else f"0 {pluralize(name)}"
+    if short:
+        return " ".join(f"{count}{abbrev}" for _, abbrev, count in parts)
+    return ", ".join(f"{count} {pluralize(name, count)}" for name, _, count in parts)
+
+
+def humanize_time(value: dt.datetime, now: dt.datetime | None = None, *, precision: int = 1, just_now: float = 10.0) -> str:
+    """``"2 hours ago"``, ``"in 3 days"`` or ``"just now"`` (within ``just_now`` seconds).
+
+    Naive and aware datetimes can be mixed with ``now`` only if both are of
+    the same kind; when ``now`` is omitted it is chosen to match ``value``.
+    """
+    if now is None:
+        now = dt.datetime.now(value.tzinfo) if value.tzinfo is not None else dt.datetime.now()
+    seconds = (value - now).total_seconds()
+    if abs(seconds) < just_now:
+        return "just now"
+    text = humanize_delta(dt.timedelta(seconds=seconds), precision=precision)
+    return f"in {text}" if seconds > 0 else f"{text} ago"
+
