@@ -67,3 +67,83 @@ def as_date(value: dt.date | str) -> dt.date:
         return dt.date.fromisoformat(value.strip()[:10])
     except (ValueError, AttributeError):
         raise ParseError(f"cannot parse date {value!r}; expected YYYY-MM-DD", text=str(value)) from None
+
+
+def days_in_month(year: int, month: int) -> int:
+    """Number of days in ``month`` of ``year``."""
+    return calendar.monthrange(year, month)[1]
+
+
+def add_months(value: D, months: int) -> D:
+    """Shift by whole months, clamping the day: Jan 31 + 1 month -> Feb 28/29."""
+    index = value.year * 12 + (value.month - 1) + months
+    year, month = divmod(index, 12)
+    month += 1
+    if not dt.MINYEAR <= year <= dt.MAXYEAR:
+        raise ConfigError("date out of range after adding months", details={"value": str(value), "months": months})
+    return value.replace(year=year, month=month, day=min(value.day, days_in_month(year, month)))
+
+
+def date_range(start: D, end: D, step: str | dt.timedelta | int = "1d", *, inclusive: bool = True) -> Iterator[D]:
+    """Yield values from ``start`` towards ``end`` in ``step`` increments (see :func:`parse_step`).
+
+    Month-based steps are computed from ``start`` each time so that a range
+    starting on the 31st does not drift to the 28th after February.
+    Negative steps count backwards; ``end`` is included when it is hit
+    exactly and ``inclusive`` is true.
+    """
+    months, delta = parse_step(step)
+    if months == 0 and not delta:
+        raise ConfigError("date_range step must not be zero", details={"step": str(step)})
+    backwards = months < 0 or (months == 0 and delta < dt.timedelta(0))
+    k = 0
+    while True:
+        current = add_months(start, months * k) + delta * k
+        if (current < end if backwards else current > end) or (current == end and not inclusive):
+            return
+        yield current
+        k += 1
+
+
+def _with_date(value: D, day: dt.date) -> D:
+    if isinstance(value, dt.datetime):
+        return value.replace(year=day.year, month=day.month, day=day.day, hour=0, minute=0, second=0, microsecond=0)
+    return day  # type: ignore[return-value]
+
+
+def start_of(value: D, unit: str, *, week_start: int = 0) -> D:
+    """First instant of the ``unit`` (day, week, month, quarter, year, hour, minute) containing ``value``.
+
+    ``week_start`` is the first weekday of a week (0 = Monday, 6 = Sunday).
+    For plain dates ``"hour"`` and ``"minute"`` return the date unchanged.
+    """
+    if unit not in _UNITS:
+        raise ConfigError(f"unknown period unit {unit!r}; expected one of {', '.join(_UNITS)}", details={"unit": unit})
+    if unit in ("hour", "minute"):
+        if not isinstance(value, dt.datetime):
+            return value
+        if unit == "hour":
+            return value.replace(minute=0, second=0, microsecond=0)
+        return value.replace(second=0, microsecond=0)
+    day = value.date() if isinstance(value, dt.datetime) else value
+    if unit == "week":
+        day = day - dt.timedelta(days=(day.weekday() - week_start) % 7)
+    elif unit == "month":
+        day = day.replace(day=1)
+    elif unit == "quarter":
+        day = day.replace(month=3 * ((day.month - 1) // 3) + 1, day=1)
+    elif unit == "year":
+        day = day.replace(month=1, day=1)
+    return _with_date(value, day)
+
+
+def end_of(value: D, unit: str, *, week_start: int = 0) -> D:
+    """Last instant of the period: a date for dates, ``23:59:59.999999`` for datetimes."""
+    start = start_of(value, unit, week_start=week_start)
+    if unit in ("hour", "minute"):
+        if not isinstance(value, dt.datetime):
+            return value
+        return start + dt.timedelta(hours=1 if unit == "hour" else 0, minutes=1 if unit == "minute" else 0, microseconds=-1)
+    months = {"month": 1, "quarter": 3, "year": 12}.get(unit, 0)
+    following = add_months(start, months) + dt.timedelta(days=7 if unit == "week" else 1 if unit == "day" else 0)
+    return following - (dt.timedelta(microseconds=1) if isinstance(value, dt.datetime) else dt.timedelta(days=1))
