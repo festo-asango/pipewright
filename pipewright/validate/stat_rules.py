@@ -91,3 +91,71 @@ class StatisticRule(Rule):
         except ConfigError as exc:
             raise ConfigError(f"{self.name}: {exc.message}", details={"stat": stat}) from None
         super().__init__(**common)
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        return self._columns
+
+    @property
+    def rule_id(self) -> str:
+        if self.id:
+            return self.id
+        if self.fixed_stat and self.stat is None:
+            return f"{self.name}:{self._columns[0]}"
+        return f"{self.name}:{self._label}:{self._columns[0]}"
+
+    def compute(self, table: Table, indices: Sequence[int]) -> tuple[Any, int]:
+        """The statistic over the selected rows and the number of ignored non-numeric values."""
+        accumulator = make_accumulator(self._stat, **self._options)
+        numeric = self._stat in _NUMERIC_STATS
+        ignored = 0
+        name = self._columns[0]
+        rows = table.rows
+        for index in indices:
+            value = rows[index][name]
+            if numeric and not is_null(value):
+                number = as_float(value)
+                if number is None:
+                    ignored += 1
+                    continue
+                value = number
+            accumulator.add(value)
+        return accumulator.result(), ignored
+
+    def expected_text(self) -> str:
+        if self.equals is not None:
+            slack = []
+            if self.tolerance:
+                slack.append(f"±{self.tolerance:g}")
+            if self.rel_tolerance:
+                slack.append(f"±{self.rel_tolerance:.1%}")
+            return f"= {self.equals:g}" + (f" ({', '.join(slack)})" if slack else "")
+        if self.min is not None and self.max is not None:
+            return f"between {self.min:g} and {self.max:g}"
+        return f">= {self.min:g}" if self.min is not None else f"<= {self.max:g}"
+
+    def within(self, observed: float) -> bool:
+        if self.equals is not None:
+            allowed = max(self.tolerance, abs(self.equals) * self.rel_tolerance)
+            return abs(observed - self.equals) <= allowed
+        if self.min is not None and observed < self.min:
+            return False
+        return self.max is None or observed <= self.max
+
+    def evaluate(self, table: Table, indices: Sequence[int]) -> CheckResult:
+        value, ignored = self.compute(table, indices)
+        label = f"{self._label} of {self._columns[0]}"
+        details = {"ignored_values": ignored} if ignored else {}
+        expected = self.expected_text()
+        if value is None:
+            passed = self.allow_empty
+            return self.make_result(passed, f"{label} is undefined (no values)", expected=expected,
+                                    checked_count=len(indices), details=details)
+        observed = as_float(value)
+        if observed is None or math.isnan(observed):
+            return self.make_result(False, f"{label} is not numeric: {format_value(value)}", observed=value,
+                                    expected=expected, checked_count=len(indices), details=details)
+        passed = self.within(observed)
+        message = f"{label} is {observed:.6g} (expected {expected})"
+        return self.make_result(passed, message, observed=observed, expected=expected,
+                                checked_count=len(indices), failing_count=0 if passed else 1, details=details)
