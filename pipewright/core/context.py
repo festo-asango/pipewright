@@ -89,3 +89,67 @@ class CancelToken:
     def wait(self, timeout: float) -> bool:
         """Sleep up to ``timeout`` seconds; return True if cancelled meanwhile."""
         return self._event.wait(timeout)
+
+
+@dataclasses.dataclass
+class RunContext:
+    """Everything a component may need while a pipeline runs.
+
+    Contexts form a tree: :meth:`child` creates a context for a single step
+    that shares the run id, cancellation token, event bus and metrics.
+    """
+
+    run_id: str = dataclasses.field(default_factory=new_run_id)
+    params: dict[str, Any] = dataclasses.field(default_factory=dict)
+    workdir: Path = dataclasses.field(default_factory=Path.cwd)
+    logger: logging.Logger = dataclasses.field(default_factory=lambda: logging.getLogger("pipewright.run"))
+    metrics: Metrics = dataclasses.field(default_factory=Metrics)
+    events: EventBus = dataclasses.field(default_factory=EventBus)
+    cancel_token: CancelToken = dataclasses.field(default_factory=CancelToken)
+    step: str | None = None
+    parent: "RunContext | None" = None
+    state: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+    def child(self, step: str, **params: Any) -> "RunContext":
+        merged = dict(self.params)
+        merged.update(params)
+        return dataclasses.replace(
+            self,
+            params=merged,
+            logger=self.logger.getChild(step),
+            step=step,
+            parent=self,
+            state={},
+        )
+
+    @property
+    def path(self) -> str:
+        parts = []
+        node: RunContext | None = self
+        while node is not None:
+            if node.step:
+                parts.append(node.step)
+            node = node.parent
+        return "/".join(reversed(parts))
+
+    def param(self, name: str, default: Any = None) -> Any:
+        return self.params.get(name, default)
+
+    def resolve_path(self, path: str | Path) -> Path:
+        candidate = Path(path).expanduser()
+        return candidate if candidate.is_absolute() else self.workdir / candidate
+
+    def check_cancelled(self) -> None:
+        self.cancel_token.raise_if_cancelled()
+
+    def emit(self, kind: str, **payload: Any) -> None:
+        data = {"run_id": self.run_id}
+        if self.step:
+            data["step"] = self.step
+        data.update(payload)
+        self.events.publish(kind, data)
+
+    def with_params(self, params: Mapping[str, Any]) -> "RunContext":
+        merged = dict(self.params)
+        merged.update(params)
+        return dataclasses.replace(self, params=merged)
