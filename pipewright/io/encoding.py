@@ -84,3 +84,78 @@ def guess_encoding(sample: bytes, fallback: str = "cp1252") -> str:
         return fallback
     except UnicodeDecodeError:
         return "latin-1"
+
+
+def ensure_peekable(stream: Any) -> Any:
+    """Return a stream with a ``peek`` method, wrapping ``stream`` if needed."""
+    if hasattr(stream, "peek"):
+        return stream
+    if hasattr(stream, "readinto") and hasattr(stream, "readable"):
+        return io.BufferedReader(stream)
+    return io.BufferedReader(io.BytesIO(stream.read()))  # type: ignore[arg-type]
+
+
+def _peek(stream: Any, size: int) -> bytes:
+    """Up to ``size`` upcoming bytes without consuming them (may return fewer)."""
+    return stream.peek(size)[:size]
+
+
+def open_text_reader(
+    binary: BinaryIO,
+    encoding: str = "utf-8",
+    *,
+    errors: str = "strict",
+    newline: str | None = "",
+    fallback: str = "cp1252",
+) -> io.TextIOWrapper:
+    """Wrap a binary stream for reading text.
+
+    A byte-order mark overrides ``encoding`` and is consumed.  With
+    ``encoding="auto"`` the codec is guessed from a sample of the stream.
+    """
+    encoding = normalize_encoding(encoding)
+    validate_errors(errors)
+    stream = ensure_peekable(binary)
+    prefix = _peek(stream, 4)
+    bom_encoding, bom_length = detect_bom(prefix)
+    if bom_encoding is not None:
+        stream.read(bom_length)
+        encoding = bom_encoding
+    elif encoding == AUTO:
+        encoding = guess_encoding(_peek(stream, _SAMPLE_SIZE), fallback)
+    elif encoding == "utf-8-sig":
+        encoding = "utf-8"
+    return io.TextIOWrapper(stream, encoding=encoding, errors=errors, newline=newline)
+
+
+def writer_encoding(encoding: str, *, bom: bool = False, appending: bool = False) -> str:
+    """Codec to use when writing text.
+
+    ``bom=True`` writes a byte-order mark for UTF encodings.  When appending to
+    an existing file no mark is written, because it would end up in the
+    middle of the file; UTF-16/32 then use the platform's byte order, which
+    is the order Python wrote the original mark in.
+    """
+    name = normalize_encoding(encoding)
+    if name == AUTO:
+        name = "utf-8"
+    if name == "utf-8-sig":
+        bom, name = True, "utf-8"
+    if name not in _UNICODE_FAMILIES:
+        if bom:
+            raise ConfigError(f"a byte-order mark cannot be written for encoding {name!r}")
+        return name
+    endian = "le" if sys.byteorder == "little" else "be"
+    if appending:
+        if name in ("utf-16", "utf-32"):
+            return f"{name}-{endian}"
+        return name
+    if bom and name == "utf-8":
+        return "utf-8-sig"
+    if bom and name in ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"):
+        # Explicit-endian codecs never emit a mark; the generic ones do, in native order.
+        generic, order = name.rsplit("-", 1)
+        if order != endian:
+            raise ConfigError(f"cannot write a byte-order mark for {name} on a {sys.byteorder}-endian platform")
+        return generic
+    return name
