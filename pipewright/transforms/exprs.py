@@ -134,3 +134,17 @@ def _compile(source: str, schema: Schema | None, option: str) -> CompiledExpr:
         if "option" not in exc.details:
             exc.with_details(option=option, expression=source)
         raise
+
+
+def truthy(value: Any) -> bool:
+    """SQL-style truth: null and NaN are false, everything else uses ``bool``."""
+    if is_null(value):
+        return False
+    return bool(value)
+
+
+def resolve(spec: Any, *, option: str = "expression", allow_constant: bool = False) -> RowExpr:
+    """Build a :class:`RowExpr` (passing existing instances through)."""
+    if isinstance(spec, RowExpr):
+        return spec
+    return RowExpr(spec, option=option, allow_constant=allow_constant)
