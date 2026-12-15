@@ -407,3 +407,68 @@ def months_between(start: _dt.date, end: _dt.date) -> int:
     elif months < 0 and add_months(start, months) < end:
         months += 1
     return months
+
+
+@TRANSFORMS.register("date_diff", aliases=("datediff",))
+class DateDiff(TableTransform):
+    """Difference ``end - start`` between two temporal columns in a unit.
+
+    ``days``/``weeks``/``hours``/``minutes``/``seconds`` give floats (use
+    ``whole`` for truncated ints); ``months``/``years`` count whole
+    calendar periods.
+    """
+
+    name = "date_diff"
+
+    def __init__(self, start: str, end: str, output: str, unit: str = "days", whole: bool = False) -> None:
+        self.start = start
+        self.end = end
+        self.output = output
+        self.unit = check_choice(unit, DIFF_UNITS, "unit")
+        self.whole = bool(whole)
+
+    def _dtype(self) -> DataType:
+        return DataType.INT if self.whole or self.unit in ("months", "years") else DataType.FLOAT
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        for name in (self.start, self.end):
+            require_dtype(input_schema, name, _DATE_TYPES, "date_diff")
+        return input_schema.replace(Field(self.output, self._dtype()))
+
+    def _diff(self, start: _dt.date, end: _dt.date) -> float | int:
+        if isinstance(start, _dt.datetime) != isinstance(end, _dt.datetime):
+            start, end = _as_datetime(start), _as_datetime(end)
+        if self.unit in ("months", "years"):
+            months = months_between(start, end)
+            return months if self.unit == "months" else int(months / 12)
+        try:
+            seconds = (end - start).total_seconds()
+        except TypeError as exc:
+            raise TransformError(f"date_diff cannot subtract {start!r} from {end!r}: {exc}") from exc
+        divisor = {"days": 86400, "weeks": 604800, "hours": 3600, "minutes": 60, "seconds": 1}[self.unit]
+        value = seconds / divisor
+        return int(value) if self.whole else value
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = self.output_schema(table.schema)
+        names = schema.names
+        rows: list[Row] = []
+        for index, row in enumerate(table.rows):
+            start = _temporal(row[self.start], self.start, index)
+            end = _temporal(row[self.end], self.end, index)
+            out = dict(row)
+            out[self.output] = None if start is None or end is None else self._diff(start, end)
+            rows.append({n: out[n] for n in names})
+        return Table(schema, rows, validate=False)
+
+
+#: Series steps: unit -> (calendar months, fixed timedelta).
+_STEP_UNITS: dict[str, tuple[int, _dt.timedelta]] = {
+    "minute": (0, _dt.timedelta(minutes=1)),
+    "hour": (0, _dt.timedelta(hours=1)),
+    "day": (0, _dt.timedelta(days=1)),
+    "week": (0, _dt.timedelta(weeks=1)),
+    "month": (1, _dt.timedelta()),
+    "quarter": (3, _dt.timedelta()),
+    "year": (12, _dt.timedelta()),
+}
