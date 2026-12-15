@@ -77,3 +77,107 @@ class StepFunction:
         self.description = description if description is not None else (doc.splitlines()[0] if doc else "")
         self.registered_name = name
         self.signature = inspect.signature(fn)
+
+    @property
+    def name(self) -> str:
+        """Registry name if registered, else an importable ``module:qualname`` reference."""
+        if self.registered_name:
+            return self.registered_name
+        return f"{getattr(self.fn, '__module__', '')}:{getattr(self.fn, '__qualname__', self.id)}"
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self.fn(*args, **kwargs)
+
+    def __repr__(self) -> str:
+        return f"<StepFunction {self.name}>"
+
+    def to_step(self, step_id: str | None = None, *, inputs: Any = None, **overrides: Any) -> Step:
+        """A ``custom`` :class:`Step` running this function."""
+        options = dict(self.options)
+        options.update(overrides.pop("options", {}) or {})
+        settings: dict[str, Any] = {
+            "retry": self.retry,
+            "timeout": self.timeout,
+            "cache": self.cache,
+            "condition": self.condition,
+            "tags": self.tags,
+            "description": self.description,
+        }
+        settings.update(overrides)
+        return Step(
+            id=step_id or self.id,
+            kind=StepKind.CUSTOM,
+            type=self.registered_name or "",
+            inputs=inputs if inputs is not None else self.inputs,
+            options=options,
+            function=self,
+            **settings,
+        )
+
+    # -- invocation ---------------------------------------------------------
+
+    def bind(
+        self,
+        tables: Sequence[tuple[str, Table]],
+        ctx: Any,
+        options: Mapping[str, Any],
+        *,
+        step: str,
+    ) -> tuple[list[Any], dict[str, Any]]:
+        """Work out the call arguments; ``tables`` holds ``(input name, table)`` pairs."""
+        by_name = dict(tables)
+        params = list(self.signature.parameters.values())
+        accepts_kwargs = any(p.kind is p.VAR_KEYWORD for p in params)
+        var_positional = any(p.kind is p.VAR_POSITIONAL for p in params)
+        kwargs: dict[str, Any] = {}
+        used_tables: set[str] = set()
+        used_options: set[str] = set()
+        unfilled: list[inspect.Parameter] = []
+        for param in params:
+            if param.kind in (param.VAR_KEYWORD, param.VAR_POSITIONAL):
+                continue
+            if param.name in _CONTEXT_PARAMS:
+                kwargs[param.name] = ctx
+            elif param.name in by_name:
+                kwargs[param.name] = by_name[param.name]
+                used_tables.add(param.name)
+            elif param.name in _ALL_TABLES_PARAMS:
+                kwargs[param.name] = dict(by_name)
+                used_tables.update(by_name)
+            elif param.name in options:
+                kwargs[param.name] = options[param.name]
+                used_options.add(param.name)
+            else:
+                unfilled.append(param)
+        remaining = [table for name, table in tables if name not in used_tables]
+        args: list[Any] = []
+        for param in unfilled:
+            if remaining and param.kind in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD):
+                if param.kind is param.POSITIONAL_ONLY:
+                    args.append(remaining.pop(0))
+                else:
+                    kwargs[param.name] = remaining.pop(0)
+            elif param.default is param.empty:
+                raise ConfigError(
+                    f"step {step!r}: parameter {param.name!r} of {self.name}() matches no input or option",
+                    details={"step": step, "option": param.name},
+                )
+        if remaining:
+            if not var_positional:
+                raise ConfigError(
+                    f"step {step!r}: {self.name}() does not accept {len(remaining)} more input table(s)",
+                    details={"step": step, "option": "inputs"},
+                )
+            args.extend(remaining)
+        extra = [k for k in options if k not in used_options]
+        if extra:
+            if not accepts_kwargs:
+                known = [p.name for p in params]
+                hint = suggest(extra[0], known)
+                message = f"step {step!r}: {self.name}() has no parameter for option {extra[0]!r}"
+                if hint:
+                    message += f"; did you mean {hint!r}?"
+                raise ConfigError(message, details={"step": step, "option": extra[0]})
+            for key in extra:
+                kwargs[key] = options[key]
+        return args, kwargs
