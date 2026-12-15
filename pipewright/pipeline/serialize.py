@@ -73,3 +73,71 @@ def _atomic_write(path: Path, chunks: Any) -> int:
         if temp.exists():
             temp.unlink()
     return written
+
+
+def write_json(path: str | Path, data: Any) -> None:
+    """Atomically write ``data`` as pretty JSON."""
+    _atomic_write(Path(path), [json.dumps(data, indent=2, sort_keys=True, default=str) + "\n"])
+
+
+def read_json(path: str | Path) -> Any:
+    target = Path(path)
+    try:
+        return json.loads(target.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise PipelineError(f"missing file {target}", details={"path": str(target)}) from None
+    except json.JSONDecodeError as exc:
+        raise PipelineError(f"corrupt JSON in {target}: {exc.msg}", details={"path": str(target)}) from None
+
+
+@dataclasses.dataclass(frozen=True)
+class StoredTable:
+    """Location and size of a table written by :func:`write_table`."""
+
+    directory: Path
+    rows: int
+    bytes: int
+
+    @property
+    def data_path(self) -> Path:
+        return self.directory / DATA_FILE
+
+    @property
+    def schema_path(self) -> Path:
+        return self.directory / SCHEMA_FILE
+
+
+def write_table(table: Table, directory: str | Path) -> StoredTable:
+    """Write ``table`` into ``directory`` as ``data.jsonl`` + ``schema.json``."""
+    target = Path(directory)
+    size = _atomic_write(target / DATA_FILE, (encode_row(row) + "\n" for row in table.rows))
+    schema_text = table.schema.to_json() + "\n"
+    size += _atomic_write(target / SCHEMA_FILE, [schema_text])
+    return StoredTable(target, table.num_rows, size)
+
+
+def read_table(directory: str | Path, *, strict: bool = False) -> Table:
+    """Load a table written by :func:`write_table`, restoring column types."""
+    source = Path(directory)
+    try:
+        schema = Schema.from_json((source / SCHEMA_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise PipelineError(f"no stored table in {source}", details={"path": str(source)}) from None
+    except (json.JSONDecodeError, SchemaError) as exc:
+        raise PipelineError(f"corrupt schema in {source}: {exc}", details={"path": str(source)}) from None
+    rows = []
+    try:
+        with (source / DATA_FILE).open(encoding="utf-8") as handle:
+            for number, line in enumerate(handle, start=1):
+                if not line.strip():
+                    continue
+                try:
+                    raw = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise PipelineError(
+                        f"corrupt row {number} in {source / DATA_FILE}: {exc.msg}", details={"path": str(source)}
+                    ) from None
+                rows.append(schema.coerce_row(raw, strict=strict))
+    except FileNotFoundError:
+        raise PipelineError(f"missing {DATA_FILE} in {source}", details={"path": str(source)}) from None
+    return Table(schema, rows, validate=False)
