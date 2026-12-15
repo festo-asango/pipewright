@@ -133,3 +133,17 @@ def unflatten_record(row: Mapping[str, Any], *, sep: str = ".") -> dict[str, Any
             raise ConnectorError(f"cannot nest {key!r}: it is also a parent of other columns", details={"key": key})
         node[leaf] = value
     return result
+
+
+def set_dotted(document: dict[str, Any], path: str | None, value: Any, *, sep: str = ".") -> dict[str, Any]:
+    """Return ``document`` with ``value`` placed at ``path`` (``None`` replaces the root)."""
+    parts = split_path(path, sep)
+    if not parts:
+        return value
+    node = document
+    for part in parts[:-1]:
+        node = node.setdefault(part, {})
+        if not isinstance(node, dict):
+            raise ConfigError(f"cannot place records at {path!r}: {part!r} is not an object")
+    node[parts[-1]] = value
+    return document
