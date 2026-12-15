@@ -85,3 +85,79 @@ pipewright validate data/orders.csv --rules rules.toml --fail-on warning --forma
 
 The exit status is 1 when the [validation](validation.md) policy fails, so
 the command can gate a CI job.
+
+## Components
+
+```bash
+pipewright components                    # everything, grouped by kind
+pipewright components transform --filter join
+pipewright components function round     # one component with its options
+```
+
+Listing reads the registries' declarations, so it does not import every
+component module; asking for one component (or `--details`) loads it.
+
+## Catalog
+
+```bash
+pipewright catalog datasets list
+pipewright catalog datasets register orders --location data/orders.csv --infer-schema --tag sales
+pipewright catalog runs list
+pipewright catalog runs show RUN_ID
+pipewright catalog lineage by_region --upstream --format dot
+```
+
+Each pipeline step's output is recorded as a dataset named after the step,
+with lineage edges to the steps it read from.
+
+## Scheduling
+
+```bash
+pipewright schedule add orders "0 6 * * mon-fri" --timezone Europe/Berlin
+pipewright schedule add refresh "every 15m" --catch-up run_once
+pipewright schedule list
+pipewright schedule next
+pipewright schedule run-due          # run what is due now and exit (for cron)
+pipewright schedule daemon           # keep running in the foreground
+```
+
+Schedules are cron expressions, intervals (`every 15m`) or one-off times
+(`once at 2027-01-04 09:00`). `--catch-up` decides what happens to fire
+times missed while nothing was running: `skip`, `run_once` or `run_all`.
+
+## HTTP API and dashboard
+
+```bash
+pipewright serve --port 8750 --token "$PIPEWRIGHT_TOKEN"
+```
+
+The server binds to `127.0.0.1` by default and serves a dashboard at `/`
+and a JSON API under `/api`: pipelines (with their plan and a Mermaid
+diagram), runs (`POST /api/pipelines/{name}/runs` starts one), datasets
+and lineage, components, schedules, `POST /api/query`, `POST /api/validate`
+and a server-sent event stream at `/api/events`. With a token, every API
+request needs `Authorization: Bearer TOKEN`. `--max-runs` limits how many
+runs execute at the same time.
+
+## Shell completion
+
+```bash
+pipewright completion bash > ~/.local/share/bash-completion/completions/pipewright
+pipewright completion zsh > "${fpath[1]}/_pipewright"
+```
+
+## Exit status
+
+| Code | Meaning |
+|------|---------|
+| 0 | success |
+| 1 | a check failed (validation, `diff --exit-code`) |
+| 2 | usage error |
+| 3 | configuration error |
+| 4 | not found |
+| 5 | data error |
+| 6 | expression or SQL error |
+| 7 | pipeline failure |
+| 8 | catalog or scheduler error |
+| 70 | internal error |
+| 130 | interrupted |
