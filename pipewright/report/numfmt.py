@@ -240,3 +240,71 @@ def format_compact(
         return format_number(value, 0, style=resolved, sign=sign)
     body = _assemble(rounded, decimals, resolved, grouping=True, sign=sign, trim=trim, min_decimals=0)
     return body + units[index]
+
+
+def format_percent(
+    value: Number,
+    decimals: int = 1,
+    *,
+    scale: bool = True,
+    style: NumberStyle | str | None = None,
+    sign: bool = False,
+    trim: bool = False,
+    floor_small: bool = True,
+) -> str:
+    """Format a fraction as a percentage: ``0.1234 -> "12.3%"``.
+
+    With ``scale=False`` the value is already a percentage.  When
+    ``floor_small`` is set, non-zero values that would round to zero are
+    shown as ``"<0.1%"`` so that rare events do not disappear.
+    """
+    resolved = get_style(style)
+    special = _special(value, resolved)
+    if special is not None:
+        return special + "%"
+    exact = to_decimal(value) * (100 if scale else 1)
+    rounded = round_decimal(exact, decimals)
+    if floor_small and exact != 0 and rounded == 0:
+        smallest = _assemble(decimal.Decimal(1).scaleb(-decimals), decimals, resolved, grouping=False, sign=False, trim=False, min_decimals=0)
+        return ("<" if exact > 0 else ">" + resolved.minus) + smallest + "%"
+    return _assemble(rounded, decimals, resolved, grouping=True, sign=sign, trim=trim, min_decimals=0) + "%"
+
+
+def format_currency(
+    value: Number,
+    currency: str = "USD",
+    decimals: int | None = None,
+    *,
+    symbol: str | None = None,
+    style: NumberStyle | str | None = None,
+    negative: str = "minus",
+    code: bool = False,
+) -> str:
+    """Format a monetary amount, e.g. ``format_currency(-1234.5) == "-$1,234.50"``.
+
+    ``currency`` is an ISO code from :data:`CURRENCIES` (or any code when
+    ``symbol`` is given).  ``negative="parens"`` uses accounting notation
+    ``($1,234.50)``; ``code=True`` appends the ISO code instead of a symbol.
+    """
+    if negative not in ("minus", "parens"):
+        raise ConfigError("negative must be 'minus' or 'parens'", details={"negative": negative})
+    upper = currency.upper()
+    default_symbol, default_decimals, suffix = CURRENCIES.get(upper, (None, 2, False))
+    if code:
+        symbol, suffix = " " + upper, True
+    elif symbol is None:
+        if default_symbol is None:
+            raise ConfigError(f"unknown currency {currency!r}; pass symbol=", details={"available": sorted(CURRENCIES)})
+        symbol = default_symbol
+    places = default_decimals if decimals is None else decimals
+    resolved = get_style(style)
+    special = _special(value, resolved)
+    if special is not None:
+        return special
+    exact = to_decimal(value)
+    rounded = round_decimal(exact, places)
+    body = _assemble(abs(rounded), places, resolved, grouping=True, sign=False, trim=False, min_decimals=0)
+    amount = body + symbol if suffix else symbol + body
+    if rounded < 0:
+        return f"({amount})" if negative == "parens" else resolved.minus + amount
+    return amount
