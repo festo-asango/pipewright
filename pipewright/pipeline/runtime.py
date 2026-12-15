@@ -148,3 +148,38 @@ class StepRunner:
                 result.warnings.append(f"checkpoint not saved: {exc}")
         self.events.step_finished(result)
         return StepOutcome(result, table)
+
+    def _execute(self, step_id: str, built: Any, inputs: Mapping[str, Table], step_ctx: RunContext, result: StepResult) -> ComponentOutput:
+        planned = self.plan[step_id]
+
+        def attempt(number: int) -> ComponentOutput:
+            result.attempts = number
+            self.ctx.check_cancelled()
+            timeout = self.deadline.cap(planned.timeout)
+            return run_with_timeout(lambda: execute_component(built, inputs, step_ctx), timeout, step=step_id)
+
+        def on_retry(number: int, error: BaseException, delay: float) -> None:
+            log.warning("step %s attempt %d failed: %s; retrying in %.2fs", step_id, number, error, delay)
+            self.ctx.metrics.incr("pipeline.retries")
+            self.events.step_retry(step_id, number, error, delay)
+
+        output, attempts = call_with_retry(
+            attempt,
+            planned.retry,
+            on_retry=on_retry,
+            cancel_token=self.ctx.cancel_token,
+            rng=self.rng,
+        )
+        result.attempts = attempts
+        return output
+
+    def _fail(self, result: StepResult, exc: BaseException, attempts: int) -> None:
+        if isinstance(exc, Cancelled):
+            result.status = StepStatus.CANCELLED
+            result.reason = exc.message
+            return
+        result.status = StepStatus.FAILED
+        result.attempts = attempts
+        result.error = error_text(exc)
+        result.error_type = type(exc).__name__
+        log.error("step %s failed after %d attempt(s): %s", result.step_id, attempts, result.error)
