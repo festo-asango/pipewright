@@ -146,3 +146,49 @@ class ValidateTransform(Transform):
             self._store(ctx, report, None)
             return self._annotate(table, report)
         return self._filter(table, report, ctx)
+
+    def _annotate(self, table: Table, report: ValidationReport) -> Table:
+        failing = report.failing_rows(Severity.INFO)
+        errors = [list(failing.get(index, ())) for index in range(table.num_rows)]
+        valid = []
+        threshold = self.filter_on
+        severities = {r.rule_id: r.severity for r in report.results}
+        for rule_ids in errors:
+            valid.append(not any(severities[rule_id].at_least(threshold) for rule_id in rule_ids))
+        schema = self.output_schema(table.schema)
+        assert schema is not None
+        rows = []
+        for row, ok, rule_ids in zip(table.rows, valid, errors):
+            annotated = dict(row)
+            annotated[self.valid_column] = ok
+            annotated[self.errors_column] = rule_ids
+            rows.append(annotated)
+        return Table(schema, rows)
+
+    def _filter(self, table: Table, report: ValidationReport, ctx: Any) -> Table:
+        failing = report.failing_rows(self.filter_on)
+        keep = [i for i in range(table.num_rows) if i not in failing]
+        dropped = sorted(failing)
+        rejected = table.take(dropped).with_column(
+            self.errors_column, [list(failing[i]) for i in dropped], DataType.LIST
+        )
+        self.rejected = rejected
+        self._store(ctx, report, rejected)
+        if ctx is not None:
+            metrics = getattr(ctx, "metrics", None)
+            if metrics is not None:
+                metrics.incr("validation.rows_rejected", len(dropped))
+            if dropped:
+                ctx.emit("validation.rejected", rows=len(dropped), dataset=report.dataset, suite=report.suite_name)
+        # Dropping rows cannot repair table-level failures or rules that could not run at all.
+        blocking = [r for r in report.failures(Severity.INFO) if not r.row_level or r.errored]
+        if self.fail_on != "never":
+            blocking = [r for r in blocking if r.severity.at_least(self.fail_on)]
+            if blocking:
+                raise ValidationFailed(
+                    f"validation failed: {len(blocking)} table-level or unevaluable rule(s) failed "
+                    f"({', '.join(r.rule_id for r in blocking[:5])})",
+                    failures=blocking,
+                    details={"suite": report.suite_name, "rejected_rows": len(dropped)},
+                )
+        return table.take(keep)
