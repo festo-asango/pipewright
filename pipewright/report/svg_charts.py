@@ -332,3 +332,69 @@ def _histogram(spec: ChartSpec, width: int, height: int, prefix: str) -> Element
     svg.add(axis_line(frame, frame.bottom))
     svg.extend(axis_titles(frame, x_title, y_title, height=height))
     return svg
+
+
+def _fold_slices(labels: list[str], values: list[float]) -> tuple[list[str], list[float]]:
+    """Keep the largest slices and fold the rest into "Other" so colours stay distinct."""
+    if len(values) <= MAX_SERIES:
+        return labels, values
+    order = sorted(range(len(values)), key=lambda i: -values[i])
+    keep = sorted(order[: MAX_SERIES - 1])
+    other = sum(values[i] for i in order[MAX_SERIES - 1 :])
+    return [labels[i] for i in keep] + ["Other"], [values[i] for i in keep] + [other]
+
+
+def _arc_point(cx: float, cy: float, radius: float, angle: float) -> tuple[float, float]:
+    return cx + radius * math.cos(angle), cy + radius * math.sin(angle)
+
+
+def _slice_path(cx: float, cy: float, outer: float, inner: float, start: float, end: float) -> str:
+    large = 1 if end - start > math.pi else 0
+    ox0, oy0 = _arc_point(cx, cy, outer, start)
+    ox1, oy1 = _arc_point(cx, cy, outer, end)
+    path = f"M{fmt(ox0)},{fmt(oy0)}A{fmt(outer)},{fmt(outer)} 0 {large} 1 {fmt(ox1)},{fmt(oy1)}"
+    if inner > 0:
+        ix1, iy1 = _arc_point(cx, cy, inner, end)
+        ix0, iy0 = _arc_point(cx, cy, inner, start)
+        return path + f"L{fmt(ix1)},{fmt(iy1)}A{fmt(inner)},{fmt(inner)} 0 {large} 0 {fmt(ix0)},{fmt(iy0)}Z"
+    return path + f"L{fmt(cx)},{fmt(cy)}Z"
+
+
+def _pie(spec: ChartSpec, width: int, height: int, prefix: str) -> Element:
+    chart = _Chart(spec, width, height, prefix)
+    labels, values = _fold_slices(list(spec.categories), [v or 0.0 for v in spec.series[0].values])
+    total = sum(values)
+    entries = [f"{label} ({format_percent(v / total, 0)})" for label, v in zip(labels, values)]
+    legend_width = min(max(estimate_width(e) for e in entries) + 34, width * 0.45)
+    area_width = width - legend_width - 32
+    area_height = height - chart.top - 16
+    radius = max(10.0, min(area_width, area_height) / 2)
+    cx, cy = 16 + area_width / 2, chart.top + area_height / 2 + 4
+    inner = radius * 0.6 if spec.donut else 0.0
+    svg = chart.svg
+    slices = Element("g", class_="pw-slices")
+    angle = -math.pi / 2
+    for index, (label, value) in enumerate(zip(labels, values)):
+        if value <= 0:
+            continue
+        sweep = value / total * 2 * math.pi
+        text = f"{label}: {chart.show(value)} ({format_percent(value / total, 1)})"
+        if sweep >= 2 * math.pi - 1e-9:
+            ring = Element("circle", cx=cx, cy=cy, r=(radius + inner) / 2 if inner else radius, **mark("slice", index))
+            if inner:
+                ring.attrs["style"] = f"fill:none;stroke:var(--c);stroke-width:{fmt(radius - inner)}px"
+            slices.add(ring.add(tooltip(text)))
+        else:
+            slices.add(Element("path", d=_slice_path(cx, cy, radius, inner, angle, angle + sweep), **mark("slice", index)).add(tooltip(text)))
+        angle += sweep
+    svg.add(slices)
+    if spec.donut:
+        svg.add(Element("text", chart.show(total), class_="pw-title", x=cx, y=cy, text_anchor="middle", dominant_baseline="middle"))
+    key = Element("g", class_="pw-legend")
+    lx = width - legend_width - 8
+    ly = cy - len(entries) * 10 + 10
+    for index, entry in enumerate(entries):
+        key.add(Element("rect", x=lx, y=ly + index * 20 - 9, width=12, height=12, rx=2, **mark("swatch", index)))
+        key.add(Element("text", entry, x=lx + 18, y=ly + index * 20 - 3, dominant_baseline="middle"))
+    svg.add(key)
+    return svg
