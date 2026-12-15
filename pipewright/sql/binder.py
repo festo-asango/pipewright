@@ -235,3 +235,121 @@ class Binder:
         else:
             raise self.error(f"{name}() is not a window function", node)
         return WindowCall(name, args, partition, order, aggregate, pos=node.pos)
+
+    def _constant_arg(self, node: Expr, what: str) -> Literal:
+        bound = self.bind(node)
+        value = self.planner.evaluate_constant(bound, what)
+        return Literal(value, infer_type(bound), pos=node.pos)
+
+
+class GroupedBinder(Binder):
+    """Bind expressions evaluated on the output of an ``Aggregate`` operator.
+
+    ``from_binder`` binds against the pre-aggregation scope; ``group_exprs``
+    are the bound ``GROUP BY`` expressions.  Aggregate calls encountered while
+    binding are appended to :attr:`aggregates`, whose results follow the
+    group keys in the aggregate output.
+    """
+
+    def __init__(
+        self,
+        planner: "Planner",
+        from_binder: Binder,
+        group_exprs: Sequence[Expr],
+        post_scope: Scope,
+        *,
+        clause: str = "this clause",
+    ) -> None:
+        super().__init__(planner, post_scope, clause=clause)
+        self.from_binder = from_binder
+        self.group_exprs = list(group_exprs)
+        self.aggregates: list[AggregateCall] = []
+
+    def bind(self, node: Node) -> Any:
+        if _is_aggregate_call(node):
+            return self._aggregate_ref(node)  # type: ignore[arg-type]
+        if not _needs_grouped_binding(node):
+            bound = self.from_binder.bind(node)
+            match = self._match_group(bound)
+            if match is not None:
+                return match
+            if not input_indices(bound):
+                return bound
+            if isinstance(node, (ColumnRef, InputRef)):
+                raise self.error(
+                    f"column {node.to_sql()} must appear in the GROUP BY clause or be used in an aggregate function",
+                    node,
+                )
+        return super().bind(node)
+
+    def collect_aggregates(self, nodes: Sequence[Node]) -> None:
+        """Register every aggregate call in ``nodes`` so result positions are final."""
+
+        def visit(node: Node) -> None:
+            if _is_aggregate_call(node):
+                self._aggregate_ref(node)  # type: ignore[arg-type]
+                return
+            for child in node.children():
+                visit(child)
+
+        for node in nodes:
+            visit(node)
+
+    def _match_group(self, bound: Expr) -> InputRef | None:
+        for index, group in enumerate(self.group_exprs):
+            if group == bound:
+                if isinstance(group, InputRef):
+                    return InputRef(index, group.name, group.dtype, group.table, group.derived)
+                return InputRef(index, group.to_sql(), infer_type(group), derived=True)
+        return None
+
+    def _aggregate_ref(self, node: FunctionCall) -> Expr:
+        call = self.build_aggregate(node)
+        if call in self.aggregates:
+            index = self.aggregates.index(call)
+        else:
+            index = len(self.aggregates)
+            self.aggregates.append(call)
+        return InputRef(len(self.group_exprs) + index, call.to_sql(), infer_type(call), derived=True)
+
+    def build_aggregate(self, node: FunctionCall) -> AggregateCall:
+        """Translate an aggregate call into an :class:`AggregateCall`."""
+        name = node.name
+        inner = self.from_binder
+        for arg in node.args:
+            if contains_aggregate(arg):
+                raise self.error(f"aggregate function calls cannot be nested inside {name}()", node)
+        if node.star:
+            if name != "count":
+                raise self.error(f"{name}(*) is not valid; only COUNT accepts *", node)
+            accumulator = "count_all"
+            args: tuple[Expr, ...] = ()
+            options: tuple[tuple[str, Any], ...] = ()
+            distinct = False
+        else:
+            if not node.args:
+                raise self.error(f"aggregate function {name}() requires an argument", node)
+            accumulator = AGGREGATES.canonical_name(name)
+            distinct = node.distinct
+            if accumulator == "count" and distinct:
+                accumulator, distinct = "count_distinct", False
+            args = (inner.bind(node.args[0]),)
+            options = self._aggregate_options(accumulator, node)
+        return AggregateCall(accumulator, args, distinct, options, display=node.to_sql(), pos=node.pos)
+
+    def _aggregate_options(self, accumulator: str, node: FunctionCall) -> tuple[tuple[str, Any], ...]:
+        extra = node.args[1:]
+        if not extra:
+            return ()
+        parameters = [
+            p.name
+            for p in list(inspect.signature(AGGREGATES.get(accumulator).__init__).parameters.values())[1:]
+            if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+        ]
+        if len(extra) > len(parameters):
+            raise self.error(f"aggregate function {node.name}() takes at most {len(parameters) + 1} argument(s)", node)
+        values = []
+        for param, arg in zip(parameters, extra):
+            bound = self.from_binder.bind(arg)
+            values.append((param, self.planner.evaluate_constant(bound, f"argument {param!r} of {node.name}()")))
+        return tuple(values)
