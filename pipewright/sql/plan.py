@@ -235,3 +235,69 @@ class Sort(PlanNode):
 
     def describe(self) -> str:
         return f"Sort [{_exprs(self.keys)}]"
+
+
+@dataclasses.dataclass(frozen=True)
+class Limit(PlanNode):
+    """Skip ``offset`` rows, then keep at most ``limit`` rows."""
+
+    input: PlanNode
+    limit: int | None
+    offset: int = 0
+
+    @property
+    def columns(self) -> tuple[PlanColumn, ...]:
+        return self.input.columns
+
+    def describe(self) -> str:
+        parts = []
+        if self.limit is not None:
+            parts.append(f"limit {self.limit}")
+        if self.offset:
+            parts.append(f"offset {self.offset}")
+        return "Limit " + " ".join(parts)
+
+
+@dataclasses.dataclass(frozen=True)
+class Distinct(PlanNode):
+    """Remove duplicate rows, keeping the first occurrence."""
+
+    input: PlanNode
+
+    @property
+    def columns(self) -> tuple[PlanColumn, ...]:
+        return self.input.columns
+
+    def describe(self) -> str:
+        return "Distinct"
+
+
+@dataclasses.dataclass(frozen=True)
+class SetOperation(PlanNode):
+    """``union``, ``intersect`` or ``except`` of two inputs of equal width."""
+
+    left: PlanNode
+    right: PlanNode
+    op: str
+    all: bool = False
+
+    @property
+    def columns(self) -> tuple[PlanColumn, ...]:
+        return tuple(
+            PlanColumn(a.name, _set_type(a.dtype, b.dtype)) for a, b in zip(self.left.columns, self.right.columns)
+        )
+
+    def describe(self) -> str:
+        return f"{self.op.capitalize()}{' All' if self.all else ''}"
+
+
+def _set_type(a: DataType, b: DataType) -> DataType:
+    result = common_type([a, b])
+    return DataType.ANY if result is DataType.NULL else result
+
+
+def walk_plan(plan: PlanNode) -> Iterator[PlanNode]:
+    """Pre-order traversal of the operators of ``plan`` (not subquery plans)."""
+    yield plan
+    for child in plan.inputs():
+        yield from walk_plan(child)
