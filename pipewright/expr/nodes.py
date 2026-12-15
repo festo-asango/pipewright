@@ -231,3 +231,71 @@ class RegexMatch(Node):
     negated: bool = False
     case_insensitive: bool = False
     _children: ClassVar[tuple[str, ...]] = ("operand", "pattern")
+
+
+@dataclasses.dataclass(frozen=True)
+class Member(Node):
+    """Field access ``a.b`` on maps (and a few temporal attributes)."""
+
+    operand: Node
+    name: str
+    _children: ClassVar[tuple[str, ...]] = ("operand",)
+
+
+@dataclasses.dataclass(frozen=True)
+class Index(Node):
+    """Subscript ``a[0]`` on lists/strings or ``m['key']`` on maps."""
+
+    operand: Node
+    index: Node
+    _children: ClassVar[tuple[str, ...]] = ("operand", "index")
+
+
+@dataclasses.dataclass(frozen=True)
+class Call(Node):
+    """Scalar function call; ``name`` is lower-cased."""
+
+    name: str
+    args: tuple[Node, ...] = ()
+    _children: ClassVar[tuple[str, ...]] = ("args",)
+
+
+@dataclasses.dataclass(frozen=True)
+class ListExpr(Node):
+    """List constructor ``[a, b, ...]``."""
+
+    items: tuple[Node, ...] = ()
+    _children: ClassVar[tuple[str, ...]] = ("items",)
+
+
+@dataclasses.dataclass(frozen=True)
+class When(Node):
+    """One ``when ... then ...`` arm of a :class:`Case`."""
+
+    condition: Node
+    result: Node
+    _children: ClassVar[tuple[str, ...]] = ("condition", "result")
+
+
+@dataclasses.dataclass(frozen=True)
+class Case(Node):
+    """``case [operand] when ... then ... [else ...] end``.
+
+    With an ``operand`` (simple form) each ``when`` value is compared for
+    equality with it; otherwise (searched form) each condition is tested.
+    """
+
+    operand: Node | None
+    whens: tuple[When, ...]
+    default: Node | None = None
+    _children: ClassVar[tuple[str, ...]] = ("operand", "whens", "default")
+
+
+@dataclasses.dataclass(frozen=True)
+class Cast(Node):
+    """``cast(x as type)`` / ``x::type``; ``safe`` (``try_cast``) yields null on failure."""
+
+    operand: Node
+    target: DataType
+    safe: bool = False
+    _children: ClassVar[tuple[str, ...]] = ("operand",)
