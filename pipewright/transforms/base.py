@@ -73,3 +73,89 @@ class _Describable:
             if hasattr(self, option):
                 options[option] = _describe_value(getattr(self, option))
         return {"type": self.label, "options": options}
+
+
+def _describe_value(value: Any) -> Any:
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, Mapping):
+        return {str(k): _describe_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_describe_value(v) for v in value]
+    describe = getattr(value, "describe", None)
+    if callable(describe):
+        try:
+            return describe()
+        except TypeError:
+            pass
+    if callable(value):
+        return f"<callable {getattr(value, '__name__', type(value).__name__)}>"
+    return repr(value)
+
+
+class TableTransform(_Describable, Transform):
+    """Base class for single-input transforms.
+
+    Subclasses implement :meth:`process`.  :meth:`apply` validates the input,
+    honours cancellation and records metrics around it.
+    """
+
+    def apply(self, table: Table, ctx: Any = None) -> Table:
+        if not isinstance(table, Table):
+            raise TransformError(
+                f"{self.label} expects a Table, got {type(table).__name__}", details={"transform": self.label}
+            )
+        check_cancelled(ctx)
+        started = time.perf_counter()
+        result = self.process(table, ctx)
+        record_metrics(ctx, self.label, {"input": table.num_rows}, result.num_rows, time.perf_counter() - started)
+        return result
+
+    @abc.abstractmethod
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        """Compute the output table; ``ctx`` may be ``None``."""
+
+
+class MultiTableTransform(_Describable, MultiInputTransform):
+    """Base class for transforms combining several named inputs."""
+
+    #: When true, inputs beyond :attr:`inputs` are accepted (e.g. unions).
+    variadic: bool = False
+
+    def apply_many(self, tables: Mapping[str, Table], ctx: Any = None) -> Table:
+        self.require_inputs(tables)
+        check_cancelled(ctx)
+        started = time.perf_counter()
+        result = self.process_many(tables, ctx)
+        counts = {name: table.num_rows for name, table in tables.items()}
+        record_metrics(ctx, self.label, counts, result.num_rows, time.perf_counter() - started)
+        return result
+
+    def require_inputs(self, tables: Mapping[str, Table]) -> None:
+        """Check that every declared input is present and is a table."""
+        if not self.variadic:
+            missing = [name for name in self.inputs if name not in tables]
+            if missing:
+                raise TransformError(
+                    f"{self.label} is missing input(s): {', '.join(missing)}",
+                    details={"transform": self.label, "missing": missing, "given": sorted(tables)},
+                )
+        elif not tables:
+            raise TransformError(f"{self.label} needs at least one input table", details={"transform": self.label})
+        for name, table in tables.items():
+            if not isinstance(table, Table):
+                raise TransformError(
+                    f"{self.label} input {name!r} is not a Table (got {type(table).__name__})",
+                    details={"transform": self.label, "input": name},
+                )
+
+    @abc.abstractmethod
+    def process_many(self, tables: Mapping[str, Table], ctx: Any = None) -> Table:
+        """Combine the named input tables."""
+
+    def output_schema_many(self, schemas: Mapping[str, Schema]) -> Schema | None:
+        """Predict the output schema from the input schemas, if possible."""
+        return None
+
+
+# -- option validation -------------------------------------------------------
