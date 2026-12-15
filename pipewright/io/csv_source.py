@@ -357,3 +357,25 @@ class CsvSource(FileSource):
                 yield Table(schema, self._typed(chunk, schema, label), validate=False)
             if not emitted:
                 yield Table.empty(schema)
+
+    def describe(self) -> dict[str, Any]:
+        info = super().describe()
+        info["delimiter"] = "sniff" if self.sniff else self.dialect.delimiter
+        info["header"] = self.header
+        return info
+
+
+@SOURCES.register(aliases=("tab",))
+class TsvSource(CsvSource):
+    """Tab-separated values (a :class:`CsvSource` with ``delimiter="\\t"``)."""
+
+    name = "tsv"
+    default_delimiter = "\t"
+
+
+@SOURCES.register(aliases=("pipe",))
+class PsvSource(CsvSource):
+    """Pipe-separated values (a :class:`CsvSource` with ``delimiter="|"``)."""
+
+    name = "psv"
+    default_delimiter = "|"
