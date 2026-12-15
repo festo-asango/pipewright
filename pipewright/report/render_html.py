@@ -117,3 +117,8 @@ SORT_SCRIPT = """
   });
 })();
 """
+
+
+def esc(text: Any) -> str:
+    """Escape text for element content and attribute values."""
+    return html.escape(str(text), quote=True)
