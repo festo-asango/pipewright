@@ -71,3 +71,66 @@ def run_validate(args: argparse.Namespace, app: "CliApp") -> int:
     else:
         app.output.print(report.to_text(verbose=args.verbose))
     return ExitCode.OK if passed else ExitCode.FAILURE
+
+
+def _markdown(report: "ValidationReport", passed: bool) -> str:
+    from ...report import render, validation_summary
+
+    results = [
+        {
+            "rule": r.rule_id,
+            "severity": r.severity.value,
+            "passed": r.passed,
+            "failing_rows": r.failing_count if r.row_level else None,
+            "message": r.error or r.message,
+        }
+        for r in report.results
+    ]
+    title = f"Validation of {report.dataset}" if report.dataset else "Validation results"
+    return render(validation_summary({"passed": passed, "results": results}, title=title), "markdown").rstrip("\n")
+
+
+@command("profile", help="summarise the columns of a dataset", order=41)
+def profile_command(parser: argparse.ArgumentParser) -> Any:
+    parser.add_argument("data", help="file, glob, directory or URL to read")
+    parser.add_argument("--format", choices=("text", "markdown", "html", "json"), help="output format (default: text, or from --output)")
+    parser.add_argument("-o", "--output", metavar="FILE", help="write the profile to FILE instead of standard output")
+    parser.add_argument("-c", "--columns", metavar="A,B", help="only profile these columns")
+    parser.add_argument("--top-k", type=non_negative_int, default=5, metavar="N", help="most frequent values per column")
+    parser.add_argument("--sample-rows", type=positive_int, metavar="N", help="profile an evenly spaced sample of N rows")
+    add_input_options(parser)
+    return run_profile
+
+
+_SUFFIX_FORMATS = {".md": "markdown", ".markdown": "markdown", ".html": "html", ".htm": "html", ".json": "json"}
+
+
+def run_profile(args: argparse.Namespace, app: "CliApp") -> int:
+    from ...validate import ProfileOptions, profile_table
+
+    fmt = args.format or ("json" if app.output.json_mode and not args.output else None)
+    if fmt is None:
+        fmt = _SUFFIX_FORMATS.get(Path(args.output).suffix.lower(), "text") if args.output else "text"
+    table = input_from_args(args, args.data)
+    columns = split_list(args.columns)
+    options = ProfileOptions(top_k=args.top_k, sample_rows=args.sample_rows, columns=tuple(columns) if columns else None)
+    profile = profile_table(table, options, name=Path(args.data).name)
+    text = _render_profile(profile, fmt)
+    if not args.output:
+        app.output.print(text.rstrip("\n"))
+        return ExitCode.OK
+    target = Path(args.output).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    app.output.emit({"output": str(target), "format": fmt, "columns": len(profile)}, f"wrote {fmt} profile of {len(profile)} columns to {target}")
+    return ExitCode.OK
+
+
+def _render_profile(profile: "TableProfile", fmt: str) -> str:
+    if fmt == "json":
+        return profile.to_json()
+    if fmt == "text":
+        return profile.to_text()
+    from ...report import render
+
+    return render(_profile_report(profile), fmt)
