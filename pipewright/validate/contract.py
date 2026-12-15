@@ -366,3 +366,66 @@ def _toml_value(value: Any) -> str:
     if isinstance(value, Mapping):
         return _toml_inline(value)
     return json.dumps(str(jsonable(value)), ensure_ascii=False)
+
+
+def _toml_inline(value: Any) -> str:
+    if not isinstance(value, Mapping):
+        return _toml_value(value)
+    items = ", ".join(f"{_toml_key(k)} = {_toml_value(v)}" for k, v in value.items() if v is not None)
+    return "{ " + items + " }" if items else "{}"
+
+
+def load_contract(source: str | os.PathLike[str] | Mapping[str, Any] | Contract) -> Contract:
+    """Accept a contract, a document mapping or a file path."""
+    if isinstance(source, Contract):
+        return source
+    if isinstance(source, Mapping):
+        return Contract.from_dict(source)
+    return Contract.load(source)
+
+
+def parse_version(version: str) -> tuple[int, int, int]:
+    """``"1.2"`` -> ``(1, 2, 0)``; raises :class:`ConfigError` for non-numeric versions."""
+    match = _VERSION_RE.match(str(version).strip())
+    if not match:
+        raise ConfigError(f"invalid contract version {version!r}; expected MAJOR.MINOR.PATCH", details={"version": version})
+    major, minor, patch = (int(part) if part else 0 for part in match.groups()[:3])
+    return major, minor, patch
+
+
+def _parse_fields(definitions: Sequence[Any], dataset: str) -> tuple[list[Field], dict[str, dict[str, Any]]]:
+    fields: list[Field] = []
+    constraints: dict[str, dict[str, Any]] = {}
+    for position, definition in enumerate(definitions):
+        if isinstance(definition, str):
+            fields.append(Field.from_dict(definition))
+            continue
+        if not isinstance(definition, Mapping):
+            raise ConfigError(f"contract {dataset!r}: field #{position} must be a table or 'name:type' string")
+        unknown = sorted(set(definition) - _FIELD_KEYS - _CONSTRAINT_KEYS)
+        if unknown:
+            raise ConfigError(
+                f"contract {dataset!r}: field {definition.get('name', position)!r} has unknown key(s): {', '.join(unknown)}",
+                details={"unknown": unknown, "allowed": sorted(_FIELD_KEYS | _CONSTRAINT_KEYS)},
+            )
+        try:
+            field = Field.from_dict({k: v for k, v in definition.items() if k in _FIELD_KEYS})
+        except PipewrightError as exc:
+            raise ConfigError(f"contract {dataset!r}: invalid field #{position}: {exc.message}") from exc
+        spec = {k: v for k, v in definition.items() if k in _CONSTRAINT_KEYS}
+        if "min" in spec and "exclusive_min" in spec or "max" in spec and "exclusive_max" in spec:
+            raise ConfigError(f"contract {dataset!r}: field {field.name!r} mixes inclusive and exclusive bounds")
+        if "checks" in spec and not isinstance(spec["checks"], list):
+            raise ConfigError(f"contract {dataset!r}: 'checks' of field {field.name!r} must be a list of rules")
+        if spec:
+            constraints[field.name] = spec
+        fields.append(field)
+    return fields, constraints
+
+
+def _optional_count(value: Any, option: str) -> int | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ConfigError(f"contract {option} must be a non-negative integer, got {value!r}")
+    return value
