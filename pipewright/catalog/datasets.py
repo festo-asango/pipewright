@@ -261,3 +261,45 @@ class DatasetStore:
                 [(cursor.lastrowid, tag) for tag in tag_list],
             )
         return self.get(name)
+
+    def update(
+        self,
+        name: str,
+        *,
+        location: str = _UNSET,
+        format: str = _UNSET,
+        schema: Schema | Mapping[str, Any] | Sequence[Any] | None = _UNSET,
+        owner: str = _UNSET,
+        description: str = _UNSET,
+        properties: Mapping[str, Any] = _UNSET,
+        tags: Iterable[str] = _UNSET,
+        merge_properties: bool = False,
+    ) -> DatasetRecord:
+        """Change selected fields; ``tags`` replaces the whole tag set."""
+        current = self.get(name)
+        assignments: list[str] = []
+        params: list[Any] = []
+        for column, value in (("location", location), ("format", format), ("owner", owner), ("description", description)):
+            if value is not _UNSET:
+                assignments.append(f"{column} = ?")
+                params.append(str(value))
+        if schema is not _UNSET:
+            resolved = _coerce_schema(schema)
+            assignments.append("schema_json = ?")
+            params.append(dumps(resolved.to_dict()) if resolved is not None else None)
+        if properties is not _UNSET:
+            merged = {**current.properties, **properties} if merge_properties else dict(properties)
+            assignments.append("properties_json = ?")
+            params.append(dumps(merged))
+        with self.db.transaction():
+            if assignments:
+                assignments.append("updated_at = ?")
+                params.extend([to_timestamp(self.clock()), current.id])
+                self.db.execute(f"UPDATE datasets SET {', '.join(assignments)} WHERE id = ?", params)
+            if tags is not _UNSET:
+                self.db.execute("DELETE FROM dataset_tags WHERE dataset_id = ?", (current.id,))
+                self.db.executemany(
+                    "INSERT INTO dataset_tags (dataset_id, tag) VALUES (?, ?)",
+                    [(current.id, t) for t in sorted({normalize_tag(t) for t in tags})],
+                )
+        return self.get(name)
