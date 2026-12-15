@@ -183,3 +183,12 @@ class StepRunner:
         result.error = error_text(exc)
         result.error_type = type(exc).__name__
         log.error("step %s failed after %d attempt(s): %s", result.step_id, attempts, result.error)
+
+    def _record(self, result: StepResult) -> None:
+        metrics = self.ctx.metrics
+        metrics.incr(f"pipeline.steps.{result.status.value}")
+        metrics.observe(f"pipeline.step.{result.step_id}", result.duration)
+        if result.cached:
+            metrics.incr("pipeline.cache.hits")
+        if result.rows_out is not None:
+            metrics.incr("pipeline.rows_out", result.rows_out)
