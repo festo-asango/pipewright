@@ -80,3 +80,61 @@ class InheritedOptions:
     @classmethod
     def accepts_extra_options(cls) -> bool:
         return cls._option_chain()[2]
+
+
+def record_read(ctx: Any, connector: str, rows: int, *, files: int = 0) -> None:
+    """Add read counters to ``ctx.metrics`` (no-op without a context)."""
+    metrics = getattr(ctx, "metrics", None)
+    if metrics is None:
+        return
+    metrics.incr("rows_read", rows)
+    metrics.incr(f"{connector or 'source'}.rows_read", rows)
+    if files:
+        metrics.incr("files_read", files)
+    logger = getattr(ctx, "logger", None)
+    if logger is not None:
+        logger.debug("read %d rows from %s", rows, connector)
+
+
+def record_write(ctx: Any, connector: str, rows: int, *, bytes_written: int | None = None, files: int = 0) -> None:
+    """Add write counters to ``ctx.metrics`` (no-op without a context)."""
+    metrics = getattr(ctx, "metrics", None)
+    if metrics is None:
+        return
+    metrics.incr("rows_written", rows)
+    metrics.incr(f"{connector or 'sink'}.rows_written", rows)
+    if bytes_written:
+        metrics.incr("bytes_written", bytes_written)
+    if files:
+        metrics.incr("files_written", files)
+    logger = getattr(ctx, "logger", None)
+    if logger is not None:
+        logger.debug("wrote %d rows with %s", rows, connector)
+
+
+def check_cancelled(ctx: Any) -> None:
+    """Raise :class:`~pipewright.core.errors.Cancelled` if the run was cancelled."""
+    checker = getattr(ctx, "check_cancelled", None)
+    if callable(checker):
+        checker()
+
+
+def merge_table_schemas(tables: Sequence[Table]) -> Schema:
+    """Union of the tables' schemas, widening conflicting types.
+
+    A column that holds only nulls in one table (for example an empty CSV
+    column, inferred as a string) does not widen the type it has elsewhere.
+    """
+    merged: Schema | None = None
+    declared: dict[str, DataType] = {}
+    for table in tables:
+        nulls = table.count_nulls()
+        schema = Schema(
+            field.with_type(DataType.NULL) if nulls[field.name] == len(table) else field for field in table.schema
+        )
+        for field in table.schema:
+            declared.setdefault(field.name, field.dtype)
+        merged = schema if merged is None else merged.merge(schema)
+    if merged is None:
+        return Schema()
+    return Schema(field.with_type(declared[field.name]) if field.dtype is DataType.NULL else field for field in merged)
