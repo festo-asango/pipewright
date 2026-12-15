@@ -116,3 +116,46 @@ class LineageStore:
 
     def graph(self, *, run_id: str | None = None, pipeline: str | None = None) -> "LineageGraph":
         return LineageGraph(self.edges(run_id=run_id, pipeline=pipeline))
+
+
+@dataclasses.dataclass(frozen=True)
+class ImpactReport:
+    """Everything downstream of a dataset."""
+
+    dataset: str
+    datasets: dict[str, int]
+    steps: list[str]
+    pipelines: list[str]
+
+    def to_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+
+def step_key(pipeline: str, step: str) -> str:
+    return f"{pipeline}:{step}" if pipeline else step
+
+
+class LineageGraph:
+    """In-memory bipartite graph of datasets and steps."""
+
+    def __init__(self, edges: Iterable[LineageEdge]) -> None:
+        unique = {dataclasses.replace(edge, run_id=None) for edge in edges}
+        self.edges = sorted(unique, key=lambda e: (e.pipeline, e.step, e.source, e.target))
+        self._consumers: dict[str, set[str]] = collections.defaultdict(set)
+        self._producers: dict[str, set[str]] = collections.defaultdict(set)
+        self._step_inputs: dict[str, set[str]] = collections.defaultdict(set)
+        self._step_outputs: dict[str, set[str]] = collections.defaultdict(set)
+        self._step_pipeline: dict[str, str] = {}
+        for edge in self.edges:
+            key = step_key(edge.pipeline, edge.step)
+            self._consumers[edge.source].add(key)
+            self._producers[edge.target].add(key)
+            self._step_inputs[key].add(edge.source)
+            self._step_outputs[key].add(edge.target)
+            self._step_pipeline[key] = edge.pipeline
+
+    def datasets(self) -> list[str]:
+        return sorted(set(self._consumers) | set(self._producers))
+
+    def steps(self) -> list[str]:
+        return sorted(self._step_pipeline)
