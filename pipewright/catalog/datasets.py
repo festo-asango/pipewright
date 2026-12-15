@@ -413,3 +413,34 @@ class DatasetStore:
     def latest_version(self, name: str) -> DatasetVersion | None:
         found = self.versions(name, limit=1)
         return found[0] if found else None
+
+    def get_version(self, name: str, version: int) -> DatasetVersion:
+        row = self.db.query_one(f"{_VERSION_SELECT} WHERE d.name = ? AND v.version = ?", (name, version))
+        if row is None:
+            available = [str(v.version) for v in self.versions(name)]
+            raise NotFoundError(f"version of dataset {name!r}", str(version), available)
+        return DatasetVersion.from_row(row)
+
+    def compare_versions(self, name: str, old: int, new: int) -> dict[str, Any]:
+        """Differences between two versions: rows, hash, schema and column stats."""
+        before, after = self.get_version(name, old), self.get_version(name, new)
+        schema_diff = (
+            before.schema.diff(after.schema) if before.schema is not None and after.schema is not None else None
+        )
+        changed_stats = {
+            column: {"before": before.column_stats.get(column), "after": stats}
+            for column, stats in after.column_stats.items()
+            if before.column_stats.get(column) != stats
+        }
+        row_delta = (
+            after.row_count - before.row_count if after.row_count is not None and before.row_count is not None else None
+        )
+        return {
+            "dataset": name,
+            "from": old,
+            "to": new,
+            "row_delta": row_delta,
+            "content_changed": before.content_hash != after.content_hash,
+            "schema": schema_diff,
+            "column_stats": changed_stats,
+        }
