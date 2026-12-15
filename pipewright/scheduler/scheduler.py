@@ -67,3 +67,100 @@ class _TickPlan:
     runs: list[PlannedRun] = dataclasses.field(default_factory=list)
     missed: list[tuple[Job, _dt.datetime, str]] = dataclasses.field(default_factory=list)
     events: list[tuple[str, dict[str, Any]]] = dataclasses.field(default_factory=list)
+
+
+def _iso(moment: _dt.datetime | None) -> str | None:
+    return moment.isoformat() if moment is not None else None
+
+
+class Scheduler:
+    """Coordinates a job store, a clock, a runner, history and events."""
+
+    def __init__(
+        self,
+        store: JobStore | None = None,
+        *,
+        runner: Runner | None = None,
+        clock: Clock | None = None,
+        events: EventBus | None = None,
+        history: ExecutionHistory | None = None,
+        misfire_grace: float = 1.0,
+        max_catch_up: int = 100,
+        max_sleep: float = 60.0,
+    ) -> None:
+        if misfire_grace < 0:
+            raise SchedulerError(f"misfire_grace must not be negative, got {misfire_grace}")
+        if max_catch_up < 1:
+            raise SchedulerError(f"max_catch_up must be at least 1, got {max_catch_up}")
+        if max_sleep <= 0:
+            raise SchedulerError(f"max_sleep must be positive, got {max_sleep}")
+        self.store = store if store is not None else MemoryJobStore()
+        self.clock = clock or (runner.clock if runner is not None else SystemClock())
+        self.runner = runner if runner is not None else ThreadPoolRunner(clock=self.clock)
+        self.runner.clock = self.clock
+        self.events = events if events is not None else EventBus()
+        self.history = history if history is not None else ExecutionHistory()
+        self.misfire_grace = misfire_grace
+        self.max_catch_up = max_catch_up
+        self.max_sleep = max_sleep
+        self._lock = threading.RLock()
+        self._running: collections.Counter[str] = collections.Counter()
+        self._backlog: dict[str, collections.deque[PlannedRun]] = {}
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # -- job management -------------------------------------------------------------
+
+    def add_job(self, job: Job, *, replace: bool = False) -> Job:
+        """Register ``job`` and compute its first fire time."""
+        now = self.clock.now()
+        if job.created_at is None:
+            job = job.replace(created_at=now)
+        with self._lock:
+            if replace:
+                self.store.upsert(job)
+            else:
+                self.store.add(job)
+            state = self.store.load_state(job.id)
+            state.next_fire = job.schedule.next_after(now)
+            self.store.save_state(job.id, state)
+        self._publish("job.added", self._job_payload(job))
+        self._publish("job.scheduled", {**self._job_payload(job), "next_fire": _iso(state.next_fire)})
+        return job
+
+    def schedule(
+        self,
+        target: str,
+        schedule: Schedule | str | Mapping[str, Any],
+        *,
+        id: str | None = None,
+        **options: Any,
+    ) -> Job:
+        """Create and add a job in one call; returns the new job."""
+        return self.add_job(Job.create(target, schedule, id=id, **options))
+
+    def update_job(self, job_id: str, **changes: Any) -> Job:
+        """Change job options; a new schedule or re-enabling recomputes the next fire."""
+        with self._lock:
+            old = self.store.get(job_id)
+            job = old.replace(**changes)
+            self.store.update(job)
+            state = self.store.load_state(job_id)
+            if "schedule" in changes or "timezone" in changes or (job.enabled and not old.enabled):
+                state.next_fire = job.schedule.next_after(self.clock.now())
+                self.store.save_state(job_id, state)
+        self._publish("job.scheduled", {**self._job_payload(job), "next_fire": _iso(state.next_fire)})
+        return job
+
+    def remove_job(self, job_id: str) -> None:
+        with self._lock:
+            job = self.store.get(job_id)
+            self.store.remove(job_id)
+            self._backlog.pop(job_id, None)
+        self._publish("job.removed", self._job_payload(job))
+
+    def get_job(self, job_id: str) -> Job:
+        return self.store.get(job_id)
+
+    def jobs(self, *, enabled: bool | None = None) -> list[Job]:
+        return self.store.list(enabled=enabled)
