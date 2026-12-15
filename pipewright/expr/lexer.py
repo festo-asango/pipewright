@@ -213,3 +213,67 @@ class Lexer:
         # Unknown escape: keep it verbatim (important for regex patterns).
         self.pos += 2
         return "\\" + nxt
+
+    def _quoted_identifier(self) -> Token:
+        start = self.pos
+        self.pos += 1
+        parts: list[str] = []
+        while True:
+            if self.pos >= self.length:
+                raise self.error("unterminated quoted identifier", start, end=self.length, hint="add a closing back tick")
+            ch = self.source[self.pos]
+            if ch == "`":
+                if self._peek(1) == "`":
+                    parts.append("`")
+                    self.pos += 2
+                    continue
+                self.pos += 1
+                break
+            parts.append(ch)
+            self.pos += 1
+        name = "".join(parts)
+        if not name:
+            raise self.error("empty quoted identifier", start, end=self.pos)
+        return Token(TokenKind.QUOTED_IDENTIFIER, name, start, self.pos, self.source[start:self.pos])
+
+    def _word(self) -> Token:
+        start = self.pos
+        while self.pos < self.length and _is_ident_part(self.source[self.pos]):
+            self.pos += 1
+        text = self.source[start:self.pos]
+        lowered = text.lower()
+        if lowered in KEYWORDS:
+            return Token(TokenKind.KEYWORD, lowered, start, self.pos, text)
+        return Token(TokenKind.IDENTIFIER, text, start, self.pos, text)
+
+    def _parameter(self) -> Token:
+        start = self.pos
+        self.pos += 1
+        if self.pos >= self.length or not _is_ident_start(self.source[self.pos]):
+            raise self.error("expected a parameter name after '$'", start, hint="write parameters as $name")
+        while self.pos < self.length and _is_ident_part(self.source[self.pos]):
+            self.pos += 1
+        text = self.source[start:self.pos]
+        return Token(TokenKind.PARAMETER, text[1:], start, self.pos, text)
+
+    def _operator(self) -> Token:
+        start = self.pos
+        source = self.source
+        for op in MULTI_CHAR_OPERATORS:
+            if source.startswith(op, start):
+                self.pos += len(op)
+                return Token(TokenKind.OPERATOR, op, start, self.pos, op)
+        ch = source[start]
+        if ch in SINGLE_CHAR_OPERATORS:
+            self.pos += 1
+            return Token(TokenKind.OPERATOR, ch, start, self.pos, ch)
+        hint = None
+        if ch == "!":
+            hint = "use 'not' for negation or '!=' for inequality"
+        elif ch == "&":
+            hint = "use 'and' to combine conditions"
+        elif ch == "|":
+            hint = "use 'or' to combine conditions or '||' to concatenate"
+        elif ch == ";":
+            hint = "an expression cannot contain statements"
+        raise self.error(f"unexpected character {ch!r}", start, hint=hint)
