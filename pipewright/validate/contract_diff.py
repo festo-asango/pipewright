@@ -239,3 +239,67 @@ def _rule_changes(old: Contract, new: Contract) -> list[ContractChange]:
         if rule_id not in before:
             changes.append(ContractChange("rule_added", rule_id, f"rule {rule_id!r} added", False, None, rule.to_config()))
     return changes
+
+
+def _rule_loosened(old: Rule, new: Rule, old_config: dict[str, Any], new_config: dict[str, Any]) -> bool:
+    if new.severity.rank < old.severity.rank or old.type_name != new.type_name:
+        return True
+    changed = {k for k in set(old_config) | set(new_config) if old_config.get(k) != new_config.get(k)}
+    changed.discard("severity")
+    changed.discard("description")
+    changed.discard("tags")
+    if not changed:
+        return False
+    for key in changed:
+        if key not in ("min", "max", "min_ratio", "max_ratio", "values"):
+            return True
+        if old_config.get(key) is None or new_config.get(key) is None:
+            return new_config.get(key) is None
+        if key == "values" and new.type_name == "forbidden_values":
+            # Forbidding fewer values is the loosening direction here.
+            if _loosened("allowed", new_config[key], old_config[key]):
+                return True
+            continue
+        mapped = {"min_ratio": "min", "max_ratio": "max", "values": "allowed"}.get(key, key)
+        if _loosened(mapped, old_config[key], new_config[key]):
+            return True
+    return False
+
+
+def _rule_change_note(old: Rule, new: Rule) -> str:
+    if old.severity is not new.severity:
+        direction = "lowered" if new.severity.rank < old.severity.rank else "raised"
+        return f" (severity {direction} from {old.severity.value} to {new.severity.value})"
+    return ""
+
+
+def _sla_changes(old: Contract, new: Contract) -> list[ContractChange]:
+    a, b = old.sla, new.sla
+    changes = []
+    if a.freshness != b.freshness or a.freshness_column != b.freshness_column:
+        if b.freshness is None:
+            loosened = True
+        elif a.freshness is None:
+            loosened = False
+        else:
+            loosened = b.freshness > a.freshness or a.freshness_column != b.freshness_column
+        before, after = a.to_dict().get("freshness"), b.to_dict().get("freshness")
+        changes.append(ContractChange("sla_changed", "sla.freshness",
+                                      f"freshness SLA changed from {before or 'none'} to {after or 'none'}",
+                                      loosened, before, after))
+    for key, looser in (("min_rows", lambda x, y: y is None or (x is not None and y < x)),
+                        ("max_rows", lambda x, y: y is None or (x is not None and y > x))):
+        x, y = getattr(a, key), getattr(b, key)
+        if x != y:
+            changes.append(ContractChange("sla_changed", f"sla.{key}", f"SLA {key} changed from {x} to {y}",
+                                          looser(x, y), x, y))
+    if a.severity is not b.severity and not b.is_empty():
+        changes.append(ContractChange("sla_changed", "sla.severity", f"SLA severity changed to {b.severity.value}",
+                                      b.severity.rank < a.severity.rank, a.severity.value, b.severity.value))
+    return changes
+
+
+def is_compatible(old: Contract, new: Contract) -> bool:
+    """True if ``new`` introduces no breaking change relative to ``old``."""
+    return not diff_contracts(old, new).breaking
+
