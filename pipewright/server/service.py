@@ -28,3 +28,68 @@ if TYPE_CHECKING:
     from ..catalog import Catalog
 
 log = logging.getLogger("pipewright.server")
+
+
+class Service(App):
+    """An :class:`App` with the API, the dashboard and the resources they share."""
+
+    def __init__(self, api: Api, *, token: str | None = None, cors_origins: Iterable[str] = (), title: str = "pipewright", owns_catalog: bool = False) -> None:
+        router = api.install(Router())
+        super().__init__(router, token=token, cors_origins=cors_origins)
+        self.api = api
+        self.title = title
+        self._owns_catalog = owns_catalog
+        page = render_dashboard(title=title, version=__version__)
+        router.add("GET", "/", lambda request: Response.html(page), name="dashboard")
+
+    @property
+    def hub(self) -> EventHub:
+        return self.api.hub
+
+    @property
+    def runs(self) -> RunManager:
+        return self.api.runs
+
+    def request(self, method: str, target: str, body: bytes = b"", headers: dict[str, str] | None = None) -> Response:
+        """Handle a request without a network round trip (for scripts and tests)."""
+        return self.handle(Request.from_target(method, target, headers, body))
+
+    def close(self, timeout: float = 10.0) -> None:
+        """End event streams, wait for running pipelines and close the catalog if owned."""
+        self.hub.close()
+        self.runs.shutdown(timeout)
+        if self._owns_catalog:
+            self.api.catalog.close()
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    catalog: "Catalog | None" = None,
+    pipelines_dir: str | Path | None = None,
+    jobs_path: str | Path | None = None,
+    token: str | None = None,
+    cors_origins: Iterable[str] = (),
+    max_concurrent_runs: int = 4,
+    title: str = "pipewright",
+) -> Service:
+    """Build the server application.
+
+    Without ``catalog`` the one at ``settings.catalog_file`` is opened (and
+    closed by :meth:`Service.close`).  ``pipelines_dir`` defaults to the
+    ``pipelines_dir`` setting (``pipelines``) relative to the working
+    directory; ``jobs_path`` is the scheduler's job file shown at
+    ``/api/schedules``.
+    """
+    settings = settings or Settings.load()
+    owns_catalog = catalog is None
+    if catalog is None:
+        from ..catalog import Catalog
+
+        settings.home.mkdir(parents=True, exist_ok=True)
+        catalog = Catalog(settings.catalog_file)
+    directory = Path(pipelines_dir if pipelines_dir is not None else str(settings.extra.get("pipelines_dir", "pipelines"))).expanduser()
+    hub = EventHub()
+    runs = RunManager(settings, catalog, hub, max_concurrent=max_concurrent_runs)
+    api = Api(settings, catalog, runs, hub, pipelines_dir=directory.resolve(), jobs_path=Path(jobs_path) if jobs_path else None)
+    return Service(api, token=token, cors_origins=cors_origins, title=title, owns_catalog=owns_catalog)
