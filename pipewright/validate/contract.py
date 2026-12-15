@@ -296,3 +296,73 @@ class Contract:
     def to_toml(self) -> str:
         """Render the contract as a TOML document readable by :meth:`loads`."""
         return dumps_toml(self.to_dict())
+
+    def save(self, path: str | os.PathLike[str]) -> None:
+        """Write the contract as TOML or JSON, chosen by the file suffix."""
+        target = os.fspath(path)
+        if target.endswith(".json"):
+            text = json.dumps(jsonable(self.to_dict()), indent=2) + "\n"
+        elif target.endswith(".toml"):
+            text = self.to_toml()
+        else:
+            raise ConfigError(f"contract files must end in .toml or .json: {target}", details={"path": target})
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+
+def dumps_toml(document: Mapping[str, Any]) -> str:
+    """Serialise a contract-shaped document to TOML.
+
+    Scalars and lists of scalars become key/value pairs, mappings become
+    ``[tables]`` and lists of mappings ``[[arrays of tables]]``.  Values
+    without a TOML representation (``None``) are omitted.
+    """
+    lines: list[str] = []
+    _toml_table(document, [], lines)
+    return "\n".join(lines).strip() + "\n"
+
+
+def _toml_table(table: Mapping[str, Any], path: list[str], lines: list[str]) -> None:
+    nested: list[tuple[str, Any]] = []
+    for key, value in table.items():
+        if value is None:
+            continue
+        if isinstance(value, Mapping) or (
+            isinstance(value, list) and value and all(isinstance(item, Mapping) for item in value)
+        ):
+            nested.append((key, value))
+            continue
+        lines.append(f"{_toml_key(key)} = {_toml_value(value)}")
+    for key, value in nested:
+        child = [*path, _toml_key(key)]
+        if isinstance(value, Mapping):
+            lines.extend(["", f"[{'.'.join(child)}]"])
+            _toml_table(value, child, lines)
+        else:
+            for item in value:
+                lines.extend(["", f"[[{'.'.join(child)}]]"])
+                _toml_table(item, child, lines)
+
+
+def _toml_key(key: str) -> str:
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key)
+
+
+def _toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, float) and not math.isfinite(value):
+            return ("-inf" if value < 0 else "inf") if math.isinf(value) else "nan"
+        return repr(value)
+    if isinstance(value, (_dt.datetime, _dt.date, _dt.time)):
+        return value.isoformat()
+    if isinstance(value, _dt.timedelta):
+        return json.dumps(format_duration(value))
+    if isinstance(value, (list, tuple)):
+        if any(isinstance(item, Mapping) for item in value):
+            return "[" + ", ".join(_toml_inline(item) for item in value) + "]"
+        return "[" + ", ".join(_toml_value(item) for item in value if item is not None) + "]"
+    if isinstance(value, Mapping):
+        return _toml_inline(value)
+    return json.dumps(str(jsonable(value)), ensure_ascii=False)
