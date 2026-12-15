@@ -222,3 +222,55 @@ _SHIFT_UNITS: dict[str, tuple[str, int]] = {
     )
     for alias in aliases
 }
+
+
+def parse_shift(spec: Any) -> tuple[int, _dt.timedelta]:
+    """Parse a shift into ``(months, timedelta)``.
+
+    Accepts ``"1y 2mo -3d"``, ``"+2 weeks"``, ISO/clock durations understood
+    by :func:`pipewright.core.types.parse_duration`, a ``timedelta``, a number
+    of days, or a mapping such as ``{"months": 1, "days": -2}``.
+    """
+    if isinstance(spec, _dt.timedelta):
+        return 0, spec
+    if isinstance(spec, (int, float)) and not isinstance(spec, bool):
+        return 0, _dt.timedelta(days=spec)
+    if isinstance(spec, Mapping):
+        months = int(spec.get("years", 0)) * 12 + int(spec.get("quarters", 0)) * 3 + int(spec.get("months", 0))
+        rest = {k: v for k, v in spec.items() if k not in ("years", "quarters", "months")}
+        try:
+            return months, _dt.timedelta(**rest)
+        except TypeError as exc:
+            raise TransformError(f"invalid shift {dict(spec)!r}: {exc}") from None
+    if isinstance(spec, str):
+        text = spec.strip().lower()
+        tokens = _SHIFT_RE.findall(text)
+        if tokens and _SHIFT_RE.sub("", text).replace(",", "").strip() == "":
+            months = 0
+            delta = _dt.timedelta()
+            for amount, unit in tokens:
+                if unit not in _SHIFT_UNITS:
+                    raise TransformError(f"unknown unit {unit!r} in shift {spec!r}", details={"shift": spec})
+                field, factor = _SHIFT_UNITS[unit]
+                if field == "months":
+                    if float(amount) != int(float(amount)):
+                        raise TransformError(f"month and year shifts must be whole numbers: {spec!r}")
+                    months += int(float(amount)) * factor
+                else:
+                    delta += _dt.timedelta(**{field: float(amount) * factor})
+            return months, delta
+        try:
+            return 0, parse_duration(spec)
+        except TypeCoercionError:
+            pass
+    raise TransformError(f"cannot understand shift {spec!r}", details={"shift": repr(spec)})
+
+
+def add_months(value: _dt.date, months: int) -> _dt.date:
+    """Calendar month arithmetic, clamping the day (Jan 31 + 1 month = Feb 28/29)."""
+    if not months:
+        return value
+    total = value.year * 12 + (value.month - 1) + months
+    year, month = divmod(total, 12)
+    day = min(value.day, calendar.monthrange(year, month + 1)[1])
+    return value.replace(year=year, month=month + 1, day=day)
