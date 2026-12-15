@@ -211,3 +211,61 @@ def parse_aggregation(output: str, spec: Any) -> AggregateSpec:
             function = "count_all"
         return AggregateSpec(output, function, column=column, source=f"{spec[0]}({column or '*'})")
     raise TransformError(f"aggregation {output!r} has an unsupported definition {spec!r}", details={"output": output})
+
+
+def _parse_string(output: str, text: str) -> AggregateSpec:
+    call = parse_call(text)
+    function = _resolve_function(call.name, output)
+    where = resolve(call.filter, option=f"{output} filter") if call.filter else None
+    if call.star or not call.args:
+        if function not in ("count", "count_all"):
+            raise TransformError(f"aggregation {output!r}: only count accepts '*' or no argument", details={"spec": text})
+        if call.distinct:
+            raise TransformError(f"aggregation {output!r}: count(distinct *) is not supported", details={"spec": text})
+        return AggregateSpec(output, "count_all", where=where, source=text)
+    column = call.column_arg(0)
+    expr = None if column is not None else resolve(call.args[0], option=f"aggregation {output!r}")
+    options = _positional_options(function, output, call.literal_args(1))
+    distinct = call.distinct
+    if distinct and function == "count":
+        function, distinct = "count_distinct", False
+    return AggregateSpec(
+        output, function, column=column, expr=expr, options=options, where=where, distinct=distinct, source=text
+    )
+
+
+def _parse_mapping(output: str, spec: Mapping[str, Any]) -> AggregateSpec:
+    allowed = {"function", "agg", "column", "expr", "options", "where", "distinct"}
+    unknown = sorted(set(spec) - allowed)
+    if unknown:
+        raise TransformError(
+            f"aggregation {output!r} has unknown key(s): {', '.join(unknown)}", details={"allowed": sorted(allowed)}
+        )
+    name = spec.get("function", spec.get("agg"))
+    if not name:
+        raise TransformError(f"aggregation {output!r} needs a 'function'")
+    function = _resolve_function(str(name), output)
+    column = spec.get("column")
+    if column == "*":
+        column = None
+    if column is not None and (not isinstance(column, str) or not column):
+        raise TransformError(f"aggregation {output!r} has an invalid column {column!r}")
+    expr = resolve(spec["expr"], option=f"aggregation {output!r}") if spec.get("expr") is not None else None
+    if column is not None and expr is not None:
+        raise TransformError(f"aggregation {output!r} takes 'column' or 'expr', not both")
+    if column is None and expr is None and function == "count":
+        function = "count_all"
+    where = resolve(spec["where"], option=f"{output} where") if spec.get("where") is not None else None
+    distinct = bool(spec.get("distinct", False))
+    if distinct and function == "count":
+        function, distinct = "count_distinct", False
+    return AggregateSpec(
+        output,
+        function,
+        column=column,
+        expr=expr,
+        options=spec.get("options"),
+        where=where,
+        distinct=distinct,
+        source=f"{name}({column or (expr.describe() if expr else '*')})",
+    )
