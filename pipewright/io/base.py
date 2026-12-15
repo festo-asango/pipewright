@@ -445,3 +445,50 @@ class FileSink(InheritedOptions, Sink):
             f"{self.name or type(self).__name__} sink cannot append to an existing file",
             details={"path": str(target)},
         )
+
+    def write(self, table: Table, ctx: Any = None) -> WriteResult:
+        target = self.target(ctx)
+        table = self.prepare_table(table)
+        if not prepare_target(target, self.mode):
+            return WriteResult(0, str(target), 0, {"skipped": True, "mode": self.mode.value})
+        mode = self.mode
+        appending = will_append(target, mode)
+        written_rows = len(table)
+        if appending and not self.streaming_append:
+            table = concat_tables([self.read_existing(target), table])
+            mode, appending = WriteMode.OVERWRITE, False
+        elif appending:
+            table = self.check_append(target, table)
+        size_before = target.stat().st_size if appending else 0
+        try:
+            with open_text_output(
+                target,
+                mode=mode,
+                encoding=self.encoding,
+                errors=self.encoding_errors,
+                bom=self.bom,
+                newline=self.newline,
+                compression=self.compression,
+                atomic=self.atomic,
+                compresslevel=self.compresslevel,
+            ) as stream:
+                self.write_stream(stream, table, appending=appending)
+        except UnicodeEncodeError as exc:
+            raise ConnectorError(
+                f"cannot encode data for {target} as {self.encoding}: {exc.reason}; use a UTF encoding or encoding_errors='replace'",
+                details={"path": str(target)},
+            ) from exc
+        except OSError as exc:
+            raise ConnectorError(f"cannot write {target}: {exc}", details={"path": str(target)}) from exc
+        size = target.stat().st_size - size_before
+        if self.schema_sidecar:
+            write_schema_sidecar(target, table.schema, fmt=self.name, rows=len(table))
+        record_write(ctx, self.name, written_rows, bytes_written=size, files=1)
+        codec = resolve_compression(target, self.compression, sniff=False)
+        metadata: dict[str, Any] = {"mode": self.mode.value, "appended": appending}
+        if codec != NONE:
+            metadata["compression"] = codec
+        return WriteResult(written_rows, str(target), size, metadata)
+
+    def describe(self) -> dict[str, Any]:
+        return {"type": self.name or type(self).__name__, "path": os.fspath(self.path), "mode": self.mode.value}
