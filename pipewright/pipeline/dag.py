@@ -212,3 +212,64 @@ class DAG:
         for node in self.topological_order():
             depth[node] = max((depth[u] + 1 for u in self._up[node]), default=0)
         return depth
+
+    def levels(self) -> list[list[str]]:
+        """Groups of nodes that can run in parallel, in execution order."""
+        depth = self.depths()
+        if not depth:
+            return []
+        levels: list[list[str]] = [[] for _ in range(max(depth.values()) + 1)]
+        for node in self._index:
+            levels[depth[node]].append(node)
+        return levels
+
+    def critical_path(self, durations: Mapping[str, float]) -> tuple[list[str], float]:
+        """Longest-duration chain given per-node durations (missing ones count as 0)."""
+        best: dict[str, tuple[float, str | None]] = {}
+        for node in self.topological_order():
+            cost = float(durations.get(node, 0.0))
+            previous = max(((best[u][0], u) for u in self._up[node]), default=(0.0, None))
+            best[node] = (previous[0] + cost, previous[1])
+        if not best:
+            return [], 0.0
+        end = max(best, key=lambda n: (best[n][0], -self._index[n]))
+        total = best[end][0]
+        path = [end]
+        while best[path[-1]][1] is not None:
+            path.append(best[path[-1]][1])  # type: ignore[arg-type]
+        return list(reversed(path)), total
+
+    # -- derived graphs -----------------------------------------------------
+
+    def subgraph(self, nodes: Iterable[str]) -> "DAG":
+        """Induced subgraph over ``nodes`` (edges between them only)."""
+        keep = set(nodes)
+        for node in keep:
+            self._require(node)
+        ordered = [n for n in self._index if n in keep]
+        edges = [(u, d) for u, d in self.edges if u in keep and d in keep]
+        return DAG(ordered, edges)
+
+    def with_upstream(self, nodes: Iterable[str]) -> set[str]:
+        nodes = set(nodes)
+        return nodes | self.ancestors(nodes)
+
+    def with_downstream(self, nodes: Iterable[str]) -> set[str]:
+        nodes = set(nodes)
+        return nodes | self.descendants(nodes)
+
+    def reversed(self) -> "DAG":
+        return DAG(self.nodes, [(d, u) for u, d in self.edges])
+
+    def transitive_reduction(self) -> "DAG":
+        """Graph without edges implied by longer paths (useful for diagrams)."""
+        reduced = DAG(self.nodes)
+        for node in self.topological_order():
+            direct = self._up[node]
+            implied: set[str] = set()
+            for upstream in direct:
+                implied |= self.ancestors(upstream)
+            for upstream in direct:
+                if upstream not in implied:
+                    reduced.add_edge(upstream, node)
+        return reduced
