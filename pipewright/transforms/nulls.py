@@ -148,3 +148,62 @@ class FillNull(TableTransform):
         if dtype is DataType.INT and isinstance(statistic, float):
             statistic = round(statistic)
         return self._fill_constant(list(rows), name, statistic)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        input_schema.require(self.values)
+        return input_schema
+
+
+def _typed(value: Any, dtype: DataType, column: str) -> Any:
+    """Coerce a fill constant to the column type so the schema stays valid."""
+    try:
+        return coerce(value, dtype)
+    except TypeCoercionError as exc:
+        raise TransformError(
+            f"fill value {value!r} does not fit column {column!r} of type {dtype.value}",
+            details={"column": column, "value": value},
+        ) from exc
+
+
+def _partition(rows: list[Row], keys: list[str]) -> list[list[Row]]:
+    if not keys:
+        return [rows]
+    groups: dict[tuple, list[Row]] = {}
+    for row in rows:
+        groups.setdefault(tuple(hashable(row[k]) for k in keys), []).append(row)
+    return list(groups.values())
+
+
+@TRANSFORMS.register("drop_nulls", aliases=("dropna",))
+class DropNulls(TableTransform):
+    """Remove rows with missing values.
+
+    Options:
+        columns: selection spec of the columns to inspect (default: all).
+        how: ``"any"`` (default) drops rows with a null in any inspected
+            column; ``"all"`` only drops rows where every inspected column is null.
+        min_non_null: keep rows with at least this many non-null inspected
+            values (overrides ``how``).
+    """
+
+    name = "drop_nulls"
+
+    def __init__(self, columns: SelectorSpec = None, how: str = "any", min_non_null: int | None = None) -> None:
+        self.columns = columns
+        self.how = check_choice(how, ("any", "all"), "how")
+        self.min_non_null = check_int(min_non_null, "min_non_null", minimum=0, allow_none=True)
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        names = select_columns(table.schema, self.columns, default_all=True)
+        if not names:
+            return table
+        if self.min_non_null is not None:
+            threshold = self.min_non_null
+        else:
+            threshold = len(names) if self.how == "any" else 1
+        kept = [row for row in table.rows if sum(not is_null(row[n]) for n in names) >= threshold]
+        incr_metric(ctx, f"transform.{self.label}.rows_removed", table.num_rows - len(kept))
+        return Table(table.schema, kept, validate=False)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        return input_schema
