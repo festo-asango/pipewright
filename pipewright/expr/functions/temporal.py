@@ -128,3 +128,75 @@ def add_months(value: _dt.date, months: int) -> _dt.date:
 def now() -> _dt.datetime:
     """Current time as a timezone-aware UTC timestamp."""
     return _dt.datetime.now(tz=_UTC)
+
+
+@scalar("today", returns=DataType.DATE, category="datetime", deterministic=False, aliases=("current_date",))
+def today() -> _dt.date:
+    """Current UTC date."""
+    return _dt.datetime.now(tz=_UTC).date()
+
+
+@scalar(
+    "date_trunc",
+    "unit:string",
+    "value:datetime",
+    returns=lambda types: _same_temporal(types, 1),
+    category="datetime",
+    validator=_unit_validator(0),
+)
+def date_trunc(unit: Any, value: Any) -> _dt.date:
+    """Truncate to the start of the unit (``week`` starts on Monday)."""
+    canonical = normalize_unit(unit)
+    moment = as_temporal(value, "date_trunc")
+    if canonical in ("year", "quarter", "month", "week", "day"):
+        day = moment.date() if isinstance(moment, _dt.datetime) else moment
+        if canonical == "year":
+            day = day.replace(month=1, day=1)
+        elif canonical == "quarter":
+            day = day.replace(month=(day.month - 1) // 3 * 3 + 1, day=1)
+        elif canonical == "month":
+            day = day.replace(day=1)
+        elif canonical == "week":
+            day = day - _dt.timedelta(days=day.weekday())
+        if isinstance(moment, _dt.datetime):
+            return _dt.datetime(day.year, day.month, day.day, tzinfo=moment.tzinfo)
+        return day
+    if not isinstance(moment, _dt.datetime):
+        return moment
+    if canonical == "hour":
+        return moment.replace(minute=0, second=0, microsecond=0)
+    if canonical == "minute":
+        return moment.replace(second=0, microsecond=0)
+    if canonical == "second":
+        return moment.replace(microsecond=0)
+    if canonical == "millisecond":
+        return moment.replace(microsecond=moment.microsecond // 1000 * 1000)
+    return moment
+
+
+@scalar(
+    "date_add",
+    "value:datetime",
+    "amount:number",
+    "unit:string?",
+    returns=lambda types: _same_temporal(types, 0),
+    category="datetime",
+    aliases=("dateadd", "timestampadd"),
+    validator=_unit_validator(2),
+)
+def date_add(value: Any, amount: Any, unit: Any = "day") -> _dt.date:
+    """Add ``amount`` units (default days); adding sub-day units to a date gives a timestamp."""
+    canonical = normalize_unit(unit)
+    moment = as_temporal(value, "date_add")
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+        raise ExpressionError(f"date_add() amount must be a number, got {amount!r}")
+    if canonical in _MONTHS_PER_UNIT:
+        if amount != int(amount):
+            raise ExpressionError(f"date_add() needs a whole number of {canonical}s, got {amount!r}")
+        return add_months(moment, int(amount) * _MONTHS_PER_UNIT[canonical])
+    if canonical in _SUB_DAY:
+        moment = _as_datetime(moment)
+    try:
+        return moment + _FIXED_UNITS[canonical] * amount
+    except OverflowError:
+        raise ExpressionError(f"date_add() result is out of range for {value!r} + {amount} {canonical}") from None
