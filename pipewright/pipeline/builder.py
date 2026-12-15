@@ -260,3 +260,25 @@ def resolve_function(reference: str | Callable[..., Any], *, step: str | None = 
     if not callable(target):
         raise ConfigError(f"{where}{reference!r} is not callable", details={"step": step, "option": "type"})
     return target if isinstance(target, StepFunction) else StepFunction(target)
+
+
+def normalize_result(value: Any, *, step: str) -> Table | None:
+    """Convert what a function step returned into a :class:`Table` (or ``None``)."""
+    if value is None or isinstance(value, Table):
+        return value
+    if isinstance(value, WriteResult):
+        return None
+    if isinstance(value, Mapping):
+        if all(isinstance(v, (list, tuple)) for v in value.values()):
+            return Table.from_columns({str(k): list(v) for k, v in value.items()})
+        raise PipelineError(
+            f"step {step!r} returned a mapping that is not a column table", details={"step": step}
+        )
+    if isinstance(value, (list, tuple)):
+        if all(isinstance(row, Mapping) for row in value):
+            return Table.from_rows(value)
+        raise PipelineError(f"step {step!r} returned a list that does not contain row dictionaries", details={"step": step})
+    raise PipelineError(
+        f"step {step!r} returned {type(value).__name__}; expected a Table, row dictionaries, a column mapping or None",
+        details={"step": step},
+    )
