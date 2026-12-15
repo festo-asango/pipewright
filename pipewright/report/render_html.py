@@ -317,3 +317,46 @@ class HtmlRenderer(Renderer):
         if block.caption:
             out.append(f'<p class="pw-caption">{inline_to_html(block.caption)}</p>')
         return "\n".join(out)
+
+    def render_key_value(self, block: KeyValue, depth: int) -> str:
+        items = "".join(f"<dt>{esc(k)}</dt><dd>{esc(v)}</dd>" for k, v in block.formatted())
+        title = f'<p class="pw-block-title">{inline_to_html(block.title)}</p>' if block.title else ""
+        return f'{title}<dl class="pw-meta">{items}</dl>'
+
+    def render_chart(self, block: Chart, depth: int) -> str:
+        if self.charts == "none":
+            return ""
+        self._chart_count += 1
+        svg = render_svg(block.spec, id_prefix=f"pw-chart-{self._chart_count}")
+        parts = [f'<figure class="pw-figure">{svg}']
+        if block.caption:
+            parts.append(f"<figcaption>{inline_to_html(block.caption)}</figcaption>")
+        if self.chart_data:
+            parts.append(self._chart_data(block.spec))
+        parts.append("</figure>")
+        return "".join(parts)
+
+    def _chart_data(self, spec: ChartSpec) -> str:
+        """Collapsible table with the numbers behind a chart (the accessible view)."""
+        if spec.categories:
+            head = [spec.x_label or "category"] + [s.name for s in spec.series]
+            body = [[c] + [format_value(s.values[i]) for s in spec.series] for i, c in enumerate(spec.categories)]
+        else:
+            head = ["series", "x", "y"]
+            body = [[s.name, format_value(x), format_value(y)] for s in spec.series for x, y in s.points()]
+        thead = "".join(f'<th scope="col">{esc(h)}</th>' for h in head)
+        tbody = "".join("<tr>" + "".join(f"<td>{esc(c)}</td>" for c in row) + "</tr>" for row in body[:500])
+        return f"<details><summary>Data</summary><table><thead><tr>{thead}</tr></thead><tbody>{tbody}</tbody></table></details>"
+
+    def render_code(self, block: CodeBlock, depth: int) -> str:
+        language = f' class="language-{esc(block.language)}"' if block.language else ""
+        title = f'<p class="pw-block-title">{inline_to_html(block.title)}</p>' if block.title else ""
+        return f"{title}<pre><code{language}>{esc(block.code)}</code></pre>"
+
+    def render_callout(self, block: Callout, depth: int) -> str:
+        role = ' role="alert"' if block.level == "error" else ' role="note"'
+        title = f'<p class="pw-callout-title">{_ICONS[block.level]} {inline_to_html(block.label)}</p>'
+        return f'<div class="pw-callout pw-{block.level}"{role}>{title}<p>{inline_to_html(block.text)}</p></div>'
+
+    def render_divider(self, block: Divider, depth: int) -> str:
+        return "<hr>"
