@@ -224,3 +224,68 @@ class RangeRule(RowRule):
         result = super().evaluate(table, indices)
         result.expected = self.expected_text()
         return result
+
+
+@register_rule("allowed_values", aliases=("in_set", "accepted_values", "enum"))
+class AllowedValuesRule(RowRule):
+    """Values belong to a fixed set.
+
+    String comparison can be made case-insensitive and whitespace tolerant.
+    Nulls pass unless ``allow_null`` is false.
+    """
+
+    name = "allowed_values"
+    _negate = False
+
+    def __init__(
+        self,
+        column: str,
+        *,
+        values: Iterable[Any],
+        case_sensitive: bool = True,
+        strip: bool = False,
+        allow_null: bool = True,
+        **common: Any,
+    ) -> None:
+        if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
+            raise ConfigError(f"{self.name}: 'values' must be a list of values", details={"values": values})
+        self._columns = resolve_columns(column, None, rule=self.name)
+        self.values = list(values)
+        if not self.values and not self._negate:
+            raise ConfigError(f"{self.name}: 'values' must not be empty", details={"column": column})
+        self.case_sensitive = bool(case_sensitive)
+        self.strip = bool(strip)
+        self.allow_null = bool(allow_null)
+        self._lookup = {self._normalise(v) for v in self.values if not is_null(v)}
+        super().__init__(**common)
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        return self._columns
+
+    def _normalise(self, value: Any) -> Any:
+        if isinstance(value, str):
+            if self.strip:
+                value = value.strip()
+            if not self.case_sensitive:
+                value = value.casefold()
+        return hashable(value)
+
+    def row_passes(self, row: Row) -> bool:
+        value = row[self._columns[0]]
+        if is_null(value):
+            return self.allow_null
+        try:
+            member = self._normalise(value) in self._lookup
+        except TypeError:
+            member = False
+        return member != self._negate
+
+    def describe_failure(self, failing: int, checked: int) -> str:
+        shown = ", ".join(format_value(v) for v in self.values[:8])
+        if len(self.values) > 8:
+            shown += ", ..."
+        return f"{failing} of {checked} values of {self._columns[0]} are not in {{{shown}}}"
+
+    def describe_success(self, checked: int) -> str:
+        return f"all values of {self._columns[0]} are allowed"
