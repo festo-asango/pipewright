@@ -79,3 +79,52 @@ class SearchQuery:
             values["name_terms"].append(value.lower())
         else:
             values[key] = value
+
+
+@dataclasses.dataclass(frozen=True)
+class SearchHit:
+    """One search result with its relevance score."""
+
+    dataset: DatasetRecord
+    score: float
+    matched: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"dataset": self.dataset.name, "score": self.score, "matched": list(self.matched)}
+
+
+def _like(term: str) -> str:
+    escaped = term.replace(_ESCAPE, _ESCAPE * 2).replace("%", _ESCAPE + "%").replace("_", _ESCAPE + "_")
+    return f"%{escaped}%"
+
+
+def _where(query: SearchQuery) -> tuple[str, list[Any]]:
+    conditions: list[str] = []
+    params: list[Any] = []
+    tag_exists = "EXISTS (SELECT 1 FROM dataset_tags t WHERE t.dataset_id = d.id AND t.tag {op})"
+    for term in query.terms:
+        conditions.append(
+            "(d.name LIKE ? ESCAPE '\\' OR d.description LIKE ? ESCAPE '\\' OR "
+            + tag_exists.format(op="LIKE ? ESCAPE '\\'")
+            + ")"
+        )
+        params.extend([_like(term), _like(term), _like(term)])
+    for term in query.name_terms:
+        conditions.append("d.name LIKE ? ESCAPE '\\'")
+        params.append(_like(term))
+    for term in query.exclude_terms:
+        conditions.append("NOT (d.name LIKE ? ESCAPE '\\' OR d.description LIKE ? ESCAPE '\\')")
+        params.extend([_like(term), _like(term)])
+    for tag in query.tags:
+        conditions.append(tag_exists.format(op="= ?"))
+        params.append(tag)
+    for tag in query.exclude_tags:
+        conditions.append("NOT " + tag_exists.format(op="= ?"))
+        params.append(tag)
+    if query.owner is not None:
+        conditions.append("d.owner = ?")
+        params.append(query.owner)
+    if query.format is not None:
+        conditions.append("lower(d.format) = lower(?)")
+        params.append(query.format)
+    return (" WHERE " + " AND ".join(conditions) if conditions else ""), params
