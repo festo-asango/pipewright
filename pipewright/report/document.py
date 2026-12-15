@@ -260,3 +260,82 @@ class Callout(Block):
     def label(self) -> str:
         """Title, or the capitalised level when no title is set."""
         return self.title or self.level.capitalize()
+
+
+@_block
+@dataclasses.dataclass
+class Divider(Block):
+    """A horizontal rule."""
+
+    kind: ClassVar[str] = "divider"
+
+
+class BlockContainer:
+    """Fluent builder methods shared by :class:`Report` and :class:`Section`."""
+
+    blocks: list[Block]
+
+    def add(self, *blocks: Block) -> "BlockContainer":
+        """Append blocks; returns ``self`` for chaining."""
+        for block in blocks:
+            if not isinstance(block, Block):
+                raise ConfigError(f"cannot add {type(block).__name__} to a report; expected a Block")
+            self.blocks.append(block)
+        return self
+
+    def _append(self, block: Any) -> Any:
+        self.blocks.append(block)
+        return block
+
+    def heading(self, text: str, level: int = 2, *, anchor: str | None = None) -> Heading:
+        return self._append(Heading(text, level, anchor))
+
+    def paragraph(self, text: str) -> Paragraph:
+        return self._append(Paragraph(text))
+
+    def bullets(self, items: Iterable[Any], *, ordered: bool = False) -> BulletList:
+        return self._append(BulletList([str(i) for i in items], ordered))
+
+    def table(self, table: Table, **options: Any) -> TableBlock:
+        return self._append(TableBlock(table, **options))
+
+    def key_values(self, items: Mapping[str, Any] | Sequence[tuple[str, Any]], **options: Any) -> KeyValue:
+        return self._append(KeyValue(items, **options))  # type: ignore[arg-type]
+
+    def chart(self, spec: ChartSpec, caption: str = "") -> Chart:
+        return self._append(Chart(spec, caption))
+
+    def code(self, code: str, language: str = "", *, title: str = "") -> CodeBlock:
+        return self._append(CodeBlock(code, language, title))
+
+    def callout(self, text: str, level: str = "info", *, title: str = "") -> Callout:
+        return self._append(Callout(text, level, title))
+
+    def note(self, text: str, *, title: str = "") -> Callout:
+        return self.callout(text, "info", title=title)
+
+    def warning(self, text: str, *, title: str = "") -> Callout:
+        return self.callout(text, "warning", title=title)
+
+    def error(self, text: str, *, title: str = "") -> Callout:
+        return self.callout(text, "error", title=title)
+
+    def divider(self) -> Divider:
+        return self._append(Divider())
+
+    def section(self, title: str, *, anchor: str | None = None) -> "Section":
+        """Append and return a nested section (usable as a context manager)."""
+        return self._append(Section(title, anchor=anchor))
+
+    def walk(self, depth: int = 0) -> Iterator[tuple[int, Block]]:
+        """Depth-first ``(depth, block)`` pairs; section contents are one level deeper."""
+        for block in self.blocks:
+            yield depth, block
+            if isinstance(block, Section):
+                yield from block.walk(depth + 1)
+
+    def find(self, kind: type[Block] | str) -> list[Block]:
+        """All blocks (at any depth) of a given class or kind name."""
+        if isinstance(kind, str):
+            return [b for _, b in self.walk() if b.kind == kind]
+        return [b for _, b in self.walk() if isinstance(b, kind)]
