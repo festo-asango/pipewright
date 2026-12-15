@@ -145,3 +145,74 @@ class Pipeline:
             self.add_step(step)
 
     # -- step collection ----------------------------------------------------
+
+    @property
+    def steps(self) -> list[Step]:
+        """Steps in insertion order."""
+        return list(self._steps.values())
+
+    @property
+    def step_ids(self) -> list[str]:
+        return list(self._steps)
+
+    def __len__(self) -> int:
+        return len(self._steps)
+
+    def __iter__(self) -> Iterator[Step]:
+        return iter(list(self._steps.values()))
+
+    def __contains__(self, step_id: object) -> bool:
+        return step_id in self._steps
+
+    def __getitem__(self, step_id: str) -> Step:
+        return self.get(step_id)
+
+    def get(self, step_id: str) -> Step:
+        """The step called ``step_id``; :class:`PipelineError` with a hint otherwise."""
+        try:
+            return self._steps[step_id]
+        except KeyError:
+            hint = suggest(step_id, self._steps)
+            message = f"pipeline {self.name!r} has no step {step_id!r}"
+            if hint:
+                message += f"; did you mean {hint!r}?"
+            raise PipelineError(message, details={"pipeline": self.name, "step": step_id}) from None
+
+    def find(self, step_id: str) -> Step | None:
+        return self._steps.get(step_id)
+
+    def add_step(self, step: Step, *, replace: bool = False) -> Step:
+        """Append ``step``; an existing id is an error unless ``replace``."""
+        if not isinstance(step, Step):
+            raise ConfigError(f"expected a Step, got {type(step).__name__}")
+        if step.id in self._steps and not replace:
+            raise ConfigError(
+                f"pipeline {self.name!r} already has a step {step.id!r}", details={"pipeline": self.name, "step": step.id}
+            )
+        self._steps[step.id] = step
+        return step
+
+    def replace_step(self, step: Step) -> Step:
+        """Swap in a new version of an existing step, keeping its position."""
+        self.get(step.id)
+        self._steps[step.id] = step
+        return step
+
+    def remove_step(self, step_id: str, *, cascade: bool = False) -> list[str]:
+        """Remove a step; with ``cascade`` also remove everything downstream.
+
+        Without ``cascade`` removing a step that others consume is an error.
+        Returns the removed ids.
+        """
+        self.get(step_id)
+        dag = self.dag(strict=False)
+        downstream = dag.ordered(dag.descendants(step_id))
+        if downstream and not cascade:
+            raise PipelineError(
+                f"cannot remove step {step_id!r}: {', '.join(repr(d) for d in downstream)} depend on it",
+                details={"step": step_id, "dependents": downstream},
+            )
+        removed = [step_id, *downstream]
+        for sid in removed:
+            self._steps.pop(sid, None)
+        return removed
