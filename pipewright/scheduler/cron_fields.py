@@ -265,3 +265,69 @@ def cron_weekday(day: _dt.date) -> int:
 
 def last_day_of_month(year: int, month: int) -> int:
     return calendar.monthrange(year, month)[1]
+
+
+def nearest_weekday(year: int, month: int, day: int) -> int | None:
+    """Day of the Monday-Friday date nearest to ``day`` within the month."""
+    last = last_day_of_month(year, month)
+    if day > last:
+        return None
+    weekday = _dt.date(year, month, day).weekday()
+    if weekday == 5:  # Saturday: prefer Friday unless that leaves the month
+        return day - 1 if day > 1 else day + 2
+    if weekday == 6:  # Sunday: prefer Monday unless that leaves the month
+        return day + 1 if day < last else day - 2
+    return day
+
+
+def last_weekday_of_month(year: int, month: int) -> int:
+    day = last_day_of_month(year, month)
+    while _dt.date(year, month, day).weekday() >= 5:
+        day -= 1
+    return day
+
+
+def nth_weekday_of_month(year: int, month: int, weekday: int, occurrence: int) -> int | None:
+    """Day of the ``occurrence``-th cron ``weekday`` in the month, or ``None``."""
+    first = cron_weekday(_dt.date(year, month, 1))
+    day = 1 + (weekday - first) % 7 + 7 * (occurrence - 1)
+    return day if day <= last_day_of_month(year, month) else None
+
+
+def last_dow_of_month(year: int, month: int, weekday: int) -> int:
+    last = last_day_of_month(year, month)
+    offset = (cron_weekday(_dt.date(year, month, last)) - weekday) % 7
+    return last - offset
+
+
+def day_of_month_days(field: CronField, year: int, month: int) -> set[int]:
+    """Days of the month selected by a day-of-month field."""
+    last = last_day_of_month(year, month)
+    days = {d for d in field.values if d <= last}
+    for item in field.specials:
+        if item.kind == "last_day":
+            candidate = last - (item.start or 0)
+            if candidate >= 1:
+                days.add(candidate)
+        elif item.kind == "nearest_weekday" and item.start is not None:
+            nearest = nearest_weekday(year, month, item.start)
+            if nearest is not None:
+                days.add(nearest)
+        elif item.kind == "last_weekday":
+            days.add(last_weekday_of_month(year, month))
+    return days
+
+
+def day_of_week_days(field: CronField, year: int, month: int) -> set[int]:
+    """Days of the month selected by a day-of-week field."""
+    last = last_day_of_month(year, month)
+    first_weekday = cron_weekday(_dt.date(year, month, 1))
+    days = {d for d in range(1, last + 1) if (first_weekday + d - 1) % 7 in field.values}
+    for item in field.specials:
+        if item.kind == "nth" and item.start is not None and item.end is not None:
+            day = nth_weekday_of_month(year, month, item.start, item.end)
+            if day is not None:
+                days.add(day)
+        elif item.kind == "last_dow" and item.start is not None:
+            days.add(last_dow_of_month(year, month, item.start))
+    return days
