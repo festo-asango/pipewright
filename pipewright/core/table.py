@@ -215,3 +215,82 @@ class Table:
         # keep column order consistent with the schema
         names = schema.names
         return Table(schema, [{n: r[n] for n in names} for r in rows], validate=False)
+
+    def cast(self, types: Mapping[str, DataType | str], *, strict: bool = False) -> "Table":
+        schema = self._schema.with_types(**{k: DataType.parse(v) for k, v in types.items()})
+        targets = {name: schema.field(name) for name in types}
+        rows = []
+        for row in self._rows:
+            new_row = dict(row)
+            for name, field in targets.items():
+                new_row[name] = field.coerce(row[name], strict=strict)
+            rows.append(new_row)
+        return Table(schema, rows, validate=False)
+
+    def with_schema(self, schema: Schema, *, coerce: bool = True, strict: bool = False) -> "Table":
+        if coerce:
+            return Table(schema, [schema.coerce_row(r, strict=strict) for r in self._rows], validate=False)
+        return Table(schema, self._rows)
+
+    # -- row operations -----------------------------------------------------
+
+    def filter(self, predicate: RowPredicate) -> "Table":
+        return Table(self._schema, [row for row in self._rows if predicate(row)], validate=False)
+
+    def map_rows(self, fn: Callable[[Row], Mapping[str, Any]], schema: Schema | None = None) -> "Table":
+        mapped = [dict(fn(row)) for row in self._rows]
+        if schema is None:
+            schema = Schema.infer(mapped, sample=None) if mapped else self._schema
+        return Table(schema, mapped)
+
+    def sort_by(self, keys: str | Sequence[str], descending: bool | Sequence[bool] = False) -> "Table":
+        """Stable multi-key sort; nulls sort first ascending, last descending."""
+        if isinstance(keys, str):
+            keys = [keys]
+        self._schema.require(keys)
+        if isinstance(descending, bool):
+            flags = [descending] * len(keys)
+        else:
+            flags = list(descending)
+            if len(flags) != len(keys):
+                raise ValueError("descending must match the number of sort keys")
+        rows = list(self._rows)
+        rows.sort(key=lambda r: tuple(SortKey(r[k], d) for k, d in zip(keys, flags)))
+        return Table(self._schema, rows, validate=False)
+
+    def distinct(self, columns: Sequence[str] | None = None) -> "Table":
+        names = list(columns) if columns else self.columns
+        self._schema.require(names)
+        seen: set[tuple] = set()
+        rows = []
+        for row in self._rows:
+            key = tuple(_hashable(row[n]) for n in names)
+            if key not in seen:
+                seen.add(key)
+                rows.append(row)
+        return Table(self._schema, rows, validate=False)
+
+    def concat(self, *others: "Table", widen: bool = True) -> "Table":
+        schema = self._schema
+        for other in others:
+            schema = schema.merge(other.schema, widen=widen)
+        rows = itertools.chain(self._rows, *(o.rows for o in others))
+        return Table(schema, rows)
+
+    def group_rows(self, keys: Sequence[str]) -> dict[tuple, list[Row]]:
+        """Partition rows by key columns, preserving first-seen key order."""
+        self._schema.require(keys)
+        groups: dict[tuple, list[Row]] = {}
+        for row in self._rows:
+            groups.setdefault(tuple(_hashable(row[k]) for k in keys), []).append(row)
+        return groups
+
+    def count_nulls(self) -> dict[str, int]:
+        counts = {name: 0 for name in self.columns}
+        for row in self._rows:
+            for name in counts:
+                if is_null(row[name]):
+                    counts[name] += 1
+        return counts
+
+    # -- rendering ----------------------------------------------------------
