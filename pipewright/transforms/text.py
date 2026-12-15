@@ -315,3 +315,66 @@ class UnicodeNormalize(TextTransform):
         if self.ascii_only:
             text = text.encode("ascii", "ignore").decode("ascii")
         return text
+
+
+@TRANSFORMS.register("pad")
+class Pad(TextTransform):
+    """Pad values to a fixed width (``side``: ``left``, ``right`` or ``center``).
+
+    ``truncate`` also shortens longer values to ``width``.  Non-string values
+    are converted with ``str`` first when ``stringify`` is set.
+    """
+
+    name = "pad"
+
+    def __init__(
+        self,
+        width: int,
+        columns: SelectorSpec = None,
+        fill: str = " ",
+        side: str = "left",
+        truncate: bool = False,
+        stringify: bool = False,
+        suffix: str | None = None,
+    ) -> None:
+        super().__init__(columns, suffix)
+        self.width = check_int(width, "width", minimum=0) or 0
+        if not isinstance(fill, str) or len(fill) != 1:
+            raise TransformError("pad 'fill' must be a single character", details={"fill": fill})
+        self.fill = fill
+        self.side = check_choice(side, ("left", "right", "center"), "side")
+        self.truncate = bool(truncate)
+        self.stringify = bool(stringify)
+
+    def targets(self, schema: Schema) -> list[str]:
+        if self.columns is None and not self.stringify:
+            return super().targets(schema)
+        return select_columns(schema, self.columns, default_all=self.columns is None, allow_empty=False)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        schema = super().output_schema(input_schema)
+        if self.stringify and not self.suffix:
+            for name in self.targets(input_schema):
+                schema = schema.replace(schema.field(name).with_type(DataType.STRING))
+        return schema
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        if self.stringify:
+            targets = set(self.targets(table.schema))
+            rows = [
+                {k: (str(v) if k in targets and not is_null(v) and not isinstance(v, str) else v) for k, v in row.items()}
+                for row in table.rows
+            ]
+            table = Table(table.schema, rows, validate=False)
+        return super().process(table, ctx)
+
+    def convert(self, text: str) -> str:
+        if self.side == "left":
+            padded = text.rjust(self.width, self.fill)
+        elif self.side == "right":
+            padded = text.ljust(self.width, self.fill)
+        else:
+            padded = text.center(self.width, self.fill)
+        if self.truncate and len(padded) > self.width:
+            return padded[: self.width]
+        return padded
