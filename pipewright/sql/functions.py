@@ -185,3 +185,64 @@ def _number(value: Any, fn: str) -> int | float | decimal.Decimal:
 
 
 # -- strings ----------------------------------------------------------------
+
+
+@sql_function("upper", "ucase", returns=DataType.STRING)
+def _upper(value: Any) -> str:
+    return to_text(value).upper()
+
+
+@sql_function("lower", "lcase", returns=DataType.STRING)
+def _lower(value: Any) -> str:
+    return to_text(value).lower()
+
+
+@sql_function("length", "len", "char_length", "character_length", returns=DataType.INT)
+def _length(value: Any) -> int:
+    if isinstance(value, (bytes, list, dict)):
+        return len(value)
+    return len(to_text(value))
+
+
+@sql_function("substr", "substring", returns=DataType.STRING)
+def _substr(value: Any, start: Any, count: Any = None) -> str:
+    text = to_text(value)
+    begin = _int(start, "substring start") - 1
+    end: int | None = None
+    if count is not None:
+        length = _int(count, "substring length")
+        if length < 0:
+            raise QueryError(f"negative substring length {length} is not allowed")
+        end = begin + length
+    if end is not None and end <= max(begin, 0):
+        return ""
+    return text[max(begin, 0):end]
+
+
+@sql_function("left", returns=DataType.STRING)
+def _left(value: Any, count: Any) -> str:
+    return to_text(value)[: _int(count, "left() length")]
+
+
+@sql_function("right", returns=DataType.STRING)
+def _right(value: Any, count: Any) -> str:
+    text = to_text(value)
+    n = _int(count, "right() length")
+    if n >= 0:
+        return text[max(len(text) - n, 0):]
+    return text[-n:]
+
+
+@sql_function("trim", "btrim", returns=DataType.STRING)
+def _trim(value: Any, characters: Any = None) -> str:
+    return to_text(value).strip(None if characters is None else to_text(characters))
+
+
+@sql_function("ltrim", returns=DataType.STRING)
+def _ltrim(value: Any, characters: Any = None) -> str:
+    return to_text(value).lstrip(None if characters is None else to_text(characters))
+
+
+@sql_function("rtrim", returns=DataType.STRING)
+def _rtrim(value: Any, characters: Any = None) -> str:
+    return to_text(value).rstrip(None if characters is None else to_text(characters))
