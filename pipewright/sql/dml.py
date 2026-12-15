@@ -139,3 +139,61 @@ class _Runner:
             new_rows.append(record)
         self.db.store(name, Table(schema, [*table.rows, *new_rows], validate=False))
         return len(new_rows)
+
+    def update(self, statement: Update) -> int:
+        name, table = self.db.lookup(statement.table)
+        schema = table.schema
+        scope = self.table_scope(name, statement.alias, schema)
+        ctx = self.context()
+        assignments = []
+        for column, expr in statement.assignments:
+            if column not in schema:
+                raise self.error(f"table {name!r} has no column {column!r}", statement)
+            bound = self.planner.bind(expr, scope, "UPDATE")
+            assignments.append((schema.field(column), compile_expr(bound, ctx)))
+        where = None
+        if statement.where is not None:
+            where = compile_predicate(self.planner.bind(statement.where, scope, "WHERE"), ctx)
+        names = schema.names
+        changed = 0
+        rows = []
+        for record in table.rows:
+            values = tuple(record[n] for n in names)
+            if where is not None and not where(values):
+                rows.append(record)
+                continue
+            updated = dict(record)
+            for field, fn in assignments:
+                updated[field.name] = self.coerce(field, fn(values), name)
+            rows.append(updated)
+            changed += 1
+        self.db.store(name, Table(schema, rows, validate=False))
+        return changed
+
+    def delete(self, statement: Delete) -> int:
+        name, table = self.db.lookup(statement.table)
+        if statement.where is None:
+            self.db.store(name, Table(table.schema, [], validate=False))
+            return table.num_rows
+        scope = self.table_scope(name, statement.alias, table.schema)
+        where = compile_predicate(self.planner.bind(statement.where, scope, "WHERE"), self.context())
+        names = table.schema.names
+        kept = [record for record in table.rows if not where(tuple(record[n] for n in names))]
+        self.db.store(name, Table(table.schema, kept, validate=False))
+        return table.num_rows - len(kept)
+
+
+def execute_statement(db: "Database", statement: Statement, *, sql: str | None = None, params: Any = None, run_context: Any = None) -> int:
+    """Execute a DDL or DML statement and return the number of affected rows."""
+    runner = _Runner(db, sql, params, run_context)
+    if isinstance(statement, CreateTable):
+        return runner.create(statement)
+    if isinstance(statement, DropTable):
+        return runner.drop(statement)
+    if isinstance(statement, Insert):
+        return runner.insert(statement)
+    if isinstance(statement, Update):
+        return runner.update(statement)
+    if isinstance(statement, Delete):
+        return runner.delete(statement)
+    raise QueryError(f"{type(statement).__name__} is not a data definition or manipulation statement")
