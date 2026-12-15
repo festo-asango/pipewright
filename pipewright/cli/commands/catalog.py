@@ -211,3 +211,87 @@ def list_runs(args: argparse.Namespace, app: "CliApp") -> int:
     schema = Schema.of(run_id="string", pipeline="string", status="string", started="string", duration="float", error="string")
     app.output.table(Table(schema, rows), "text", null="")
     return ExitCode.OK
+
+
+def show_run(args: argparse.Namespace, app: "CliApp") -> int:
+    catalog = app.catalog
+    run = catalog.runs.get_run(args.run_id)
+    steps = catalog.runs.steps(args.run_id)
+    datasets = catalog.lineage.datasets_of_run(args.run_id)
+    out = app.output
+    if out.json_mode:
+        out.json({**run.to_dict(), "steps": [s.to_dict() for s in steps], "datasets": datasets})
+        return ExitCode.OK
+    out.key_values(
+        [
+            ("pipeline", run.pipeline),
+            ("status", out.status(run.status.value)),
+            ("started", _when(run.started_at)),
+            ("finished", _when(run.finished_at) or None),
+            ("duration", None if run.duration is None else f"{run.duration:.3f}s"),
+            ("params", ", ".join(f"{k}={v}" for k, v in run.params.items()) or None),
+            ("error", run.error),
+        ],
+        title=f"run {run.run_id}",
+    )
+    if steps:
+        rows = [
+            {
+                "step": s.step,
+                "status": out.status(s.status.value),
+                "attempts": s.attempts,
+                "rows_in": s.rows_in,
+                "rows_out": s.rows_out,
+                "duration": None if s.duration is None else round(s.duration, 3),
+                "error": s.error,
+            }
+            for s in steps
+        ]
+        schema = Schema.of(step="string", status="string", attempts="int", rows_in="int", rows_out="int", duration="float", error="string")
+        out.print()
+        out.table(Table(schema, rows), "text", footer=False, null="-")
+    return ExitCode.OK
+
+
+# Lineage
+
+
+def show_lineage(args: argparse.Namespace, app: "CliApp") -> int:
+    catalog = app.catalog
+    graph = catalog.lineage.graph()
+    if args.dataset not in graph:
+        catalog.datasets.get(args.dataset)  # raises NotFoundError for unknown datasets
+        data = {"dataset": args.dataset, "upstream": {}, "downstream": {}, "producers": [], "consumers": []}
+        app.output.emit(data, f"{args.dataset}: no recorded lineage")
+        return ExitCode.OK
+    upstream = {} if args.downstream else graph.upstream(args.dataset, depth=args.depth)
+    downstream = {} if args.upstream else graph.downstream(args.dataset, depth=args.depth)
+    if args.format == "dot":
+        from ...catalog import LineageGraph
+
+        keep = {args.dataset, *upstream, *downstream}
+        subgraph = LineageGraph(e for e in graph.edges if e.source in keep and e.target in keep)
+        app.output.emit({"format": "dot", "diagram": subgraph.to_dot(highlight=[args.dataset])}, lambda: subgraph.to_dot(highlight=[args.dataset]).rstrip("\n"))
+        return ExitCode.OK
+    data = {
+        "dataset": args.dataset,
+        "upstream": upstream,
+        "downstream": downstream,
+        "producers": graph.producers(args.dataset),
+        "consumers": graph.consumers(args.dataset),
+    }
+    if app.output.json_mode:
+        app.output.json(data)
+        return ExitCode.OK
+    out = app.output
+    out.print(out.style(args.dataset, bold=True))
+    for label, hops in (("upstream", upstream), ("downstream", downstream)):
+        if (label == "upstream" and args.downstream) or (label == "downstream" and args.upstream):
+            continue
+        out.print(f"  {label}:" + ("" if hops else " (none)"))
+        for name, distance in hops.items():
+            out.print(f"    {'  ' * (distance - 1)}{name} ({distance} hop{'s' if distance != 1 else ''})")
+    for label in ("producers", "consumers"):
+        if data[label]:
+            out.print(f"  {label}: {', '.join(data[label])}")
+    return ExitCode.OK
