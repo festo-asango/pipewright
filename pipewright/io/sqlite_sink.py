@@ -157,3 +157,99 @@ class SqliteSink(InheritedOptions, Sink):
         if self.mode == "upsert":
             self._ensure_unique_key(connection)
         return existing
+
+    def _ensure_unique_key(self, connection: sqlite3.Connection) -> None:
+        name = _index_name(self.table, self.key, "ux")
+        columns = ", ".join(quote_identifier(k) for k in self.key)
+        try:
+            connection.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {quote_identifier(name)} ON {quote_table(self.table)} ({columns})")
+        except sqlite3.IntegrityError as exc:
+            raise ConnectorError(
+                f"cannot upsert into {self.table!r}: existing rows are not unique on {', '.join(self.key)}",
+                details={"table": self.table, "key": self.key},
+            ) from exc
+
+    # -- statements ------------------------------------------------------------
+
+    def insert_sql(self, columns: Sequence[str]) -> str:
+        """``INSERT`` (or upsert) statement for ``columns``."""
+        names = ", ".join(quote_identifier(c) for c in columns)
+        placeholders = ", ".join("?" for _ in columns)
+        if self.mode != "upsert":
+            return f"INSERT INTO {quote_table(self.table)} ({names}) VALUES ({placeholders})"
+        if sqlite3.sqlite_version_info < _UPSERT_MIN_VERSION:
+            return f"INSERT OR REPLACE INTO {quote_table(self.table)} ({names}) VALUES ({placeholders})"
+        conflict = ", ".join(quote_identifier(k) for k in self.key)
+        updates = [c for c in columns if c not in self.key]
+        if not updates:
+            action = "DO NOTHING"
+        else:
+            action = "DO UPDATE SET " + ", ".join(f"{quote_identifier(c)} = excluded.{quote_identifier(c)}" for c in updates)
+        return (
+            f"INSERT INTO {quote_table(self.table)} ({names}) VALUES ({placeholders}) "
+            f"ON CONFLICT ({conflict}) {action}"
+        )
+
+    def _parameters(self, table: Table, target_schema: Schema) -> list[tuple[Any, ...]]:
+        columns = table.columns
+        types = []
+        for name in columns:
+            field = target_schema.get(name)
+            dtype = field.dtype if field is not None and field.dtype is not DataType.ANY else table.schema.field(name).dtype
+            types.append(dtype)
+        key_positions = [columns.index(k) for k in self.key] if self.mode == "upsert" else []
+        rows = []
+        for number, row in enumerate(table.rows, start=1):
+            values = tuple(to_sqlite(row[name], dtype) for name, dtype in zip(columns, types))
+            for position in key_positions:
+                if values[position] is None:
+                    raise ConnectorError(
+                        f"row {number}: key column {columns[position]!r} is null; upserts need complete keys",
+                        details={"row": number, "column": columns[position]},
+                    )
+            rows.append(values)
+        return rows
+
+    # -- Sink API ----------------------------------------------------------------
+
+    def write(self, table: Table, ctx: Any = None) -> WriteResult:
+        table.schema.require(self.key)
+        location = database_path(self.path, ctx)
+        with connect(self.path, ctx, timeout=self.timeout) as connection:
+            before = connection.total_changes
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                raise ConnectorError(f"cannot lock database {location}: {exc}", details={"path": location}) from exc
+            try:
+                target_schema = self._prepare(connection, table.schema)
+                parameters = self._parameters(table, target_schema)
+                statement = self.insert_sql(table.columns)
+                for start in range(0, len(parameters), self.batch_size):
+                    check_cancelled(ctx)
+                    connection.executemany(statement, parameters[start:start + self.batch_size])
+                for columns in self.indexes:
+                    unknown = [c for c in columns if c not in target_schema]
+                    if unknown:
+                        raise ConnectorError(f"cannot index unknown column(s) {', '.join(unknown)}", details={"table": self.table})
+                    index = _index_name(self.table, columns, "ix")
+                    connection.execute(
+                        f"CREATE INDEX IF NOT EXISTS {quote_identifier(index)} ON {quote_table(self.table)} "
+                        f"({', '.join(quote_identifier(c) for c in columns)})"
+                    )
+                connection.execute("COMMIT")
+            except BaseException as exc:
+                connection.execute("ROLLBACK")
+                if isinstance(exc, sqlite3.Error):
+                    raise ConnectorError(
+                        f"writing to table {self.table!r} failed: {exc}", details={"table": self.table, "path": location}
+                    ) from exc
+                raise
+            changes = connection.total_changes - before
+        record_write(ctx, self.name, len(table))
+        return WriteResult(
+            len(table),
+            f"{location}#{self.table}",
+            None,
+            {"table": self.table, "mode": self.mode, "changes": changes},
+        )
