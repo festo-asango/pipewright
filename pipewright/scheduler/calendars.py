@@ -317,3 +317,83 @@ class CombinedCalendar(Calendar):
 
     def to_dict(self) -> dict[str, Any]:
         return {"type": self.kind, "name": self.name, "calendars": [c.to_dict() for c in self.calendars]}
+
+
+class BusinessDayCalendar(Calendar):
+    """Weekdays that are not holidays, with business-day arithmetic."""
+
+    kind = "business_days"
+
+    def __init__(
+        self,
+        holidays: Calendar | None = None,
+        *,
+        weekend: Iterable[int | str] = (5, 6),
+        name: str = "business days",
+    ) -> None:
+        super().__init__(name)
+        self.weekends = WeekendCalendar(weekend)
+        self.holidays = holidays
+
+    def is_excluded(self, day: _dt.date) -> bool:
+        return self.weekends.is_excluded(day) or (self.holidays is not None and self.holidays.is_excluded(day))
+
+    def is_business_day(self, day: _dt.date) -> bool:
+        return not self.is_excluded(day)
+
+    def add_business_days(self, day: _dt.date, count: int) -> _dt.date:
+        """Move ``count`` business days from ``day`` (negative moves back)."""
+        step = _ONE_DAY if count >= 0 else -_ONE_DAY
+        current = day
+        remaining = abs(count)
+        while remaining:
+            current += step
+            if self.is_business_day(current):
+                remaining -= 1
+        return current
+
+    def business_days_between(self, start: _dt.date, end: _dt.date) -> int:
+        """Business days in ``[start, end)`` (negative if ``end < start``)."""
+        if end < start:
+            return -self.business_days_between(end, start)
+        return len(self.days(start, end - _ONE_DAY)) if end > start else 0
+
+    def nth_business_day(self, year: int, month: int, n: int) -> _dt.date | None:
+        """The n-th business day of a month; ``n = -1`` is the last one."""
+        if n == 0:
+            raise SchedulerError("business day number must not be zero")
+        first = _dt.date(year, month, 1)
+        last = _dt.date(year + (month == 12), month % 12 + 1, 1) - _ONE_DAY
+        days = self.days(first, last)
+        index = n - 1 if n > 0 else n
+        return days[index] if -len(days) <= index < len(days) else None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "type": self.kind,
+            "name": self.name,
+            "weekend": sorted(self.weekends.weekend),
+            "holidays": self.holidays.to_dict() if self.holidays is not None else None,
+        }
+
+
+def calendar_from_dict(data: Mapping[str, Any]) -> Calendar:
+    """Rebuild a calendar from :meth:`Calendar.to_dict` output."""
+    kind = data.get("type")
+    name = data.get("name", "")
+    if kind == "holidays":
+        return HolidayCalendar(name or "holidays", data.get("dates", {}), [rule_from_dict(r) for r in data.get("rules", [])])
+    if kind == "weekends":
+        return WeekendCalendar(data.get("weekend", (5, 6)), name or "weekends")
+    if kind == "ranges":
+        return DateRangeCalendar([tuple(r) for r in data.get("ranges", [])], name or "blackout")
+    if kind == "combined":
+        return CombinedCalendar([calendar_from_dict(c) for c in data.get("calendars", [])], name or "combined")
+    if kind == "business_days":
+        holidays = data.get("holidays")
+        return BusinessDayCalendar(
+            calendar_from_dict(holidays) if holidays else None,
+            weekend=data.get("weekend", (5, 6)),
+            name=name or "business days",
+        )
+    raise SchedulerError(f"unknown calendar type {kind!r}")
