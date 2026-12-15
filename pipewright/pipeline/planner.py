@@ -165,3 +165,65 @@ class ExecutionPlan:
         if self.is_empty:
             lines.append("nothing to run")
         return "\n".join(lines)
+
+
+def plan_pipeline(
+    pipeline: Pipeline,
+    params: Mapping[str, Any] | None = None,
+    *,
+    select: str | Iterable[str] | None = None,
+    exclude: str | Iterable[str] | None = None,
+    completed: Iterable[str] = (),
+    provided: Iterable[str] = (),
+    resolved: bool = False,
+) -> ExecutionPlan:
+    """Build the :class:`ExecutionPlan` for one run.
+
+    ``params`` are validated and completed with defaults unless
+    ``resolved`` says they already are.  ``completed`` names steps restored
+    from a checkpoint and ``provided`` steps whose output the caller
+    supplies; both are reused instead of run.
+
+    Raises :class:`PipelineError` when a selected step needs the output of a
+    step that is neither selected nor available, and
+    :class:`~pipewright.core.errors.CycleError` for cyclic pipelines.
+    """
+    values = dict(params or {}) if resolved else pipeline.resolve_params(params)
+    dag = pipeline.dag()
+    order = dag.topological_order()
+    steps = {s.id: s for s in pipeline.steps}
+    selection = select_steps(steps, dag, select, exclude)
+    done = set(completed)
+    given = set(provided)
+    actions: dict[str, tuple[str, str | None]] = {}
+    missing: dict[str, list[str]] = {}
+
+    for sid in order:
+        step = steps[sid]
+        if sid in given:
+            actions[sid] = (REUSE, PROVIDED)
+        elif sid not in selection:
+            actions[sid] = (SKIP, NOT_SELECTED)
+        elif not step.enabled:
+            actions[sid] = (SKIP, DISABLED)
+        elif sid in done:
+            actions[sid] = (REUSE, FROM_CHECKPOINT)
+        elif step.condition and not evaluate_condition(step.condition, values, step=sid):
+            actions[sid] = (SKIP, f"condition {step.condition!r} is false")
+        else:
+            actions[sid] = _upstream_action(step, actions, done, missing)
+
+    if missing:
+        sid, gaps = next(iter(missing.items()))
+        names = ", ".join(repr(g) for g in gaps)
+        raise PipelineError(
+            f"step {sid!r} needs the output of {names}, which is not selected; "
+            f"select '+{sid}' to include its upstream steps",
+            details={"step": sid, "missing": gaps, "all_missing": missing},
+        )
+
+    active = [sid for sid in order if actions[sid][0] != SKIP]
+    levels = dag.subgraph(active).levels()
+    level_of = {sid: number for number, level in enumerate(levels) for sid in level}
+    planned = {sid: _planned(pipeline, steps[sid], actions[sid], level_of.get(sid)) for sid in order}
+    return ExecutionPlan(pipeline, values, order, levels, planned, selection, dag)
