@@ -268,3 +268,61 @@ class Schema(Sequence[Field]):
         return Schema(f.with_name(prefix + f.name) for f in self._fields)
 
     # -- comparison -----------------------------------------------------------
+
+    def diff(self, other: "Schema") -> dict[str, list[str]]:
+        """Describe how ``other`` differs from ``self``."""
+        added = [n for n in other.names if n not in self._index]
+        removed = [n for n in self.names if n not in other]
+        changed = [
+            n for n in self.names if n in other and self.field(n).dtype is not other.field(n).dtype
+        ]
+        return {"added": added, "removed": removed, "changed": changed}
+
+    def is_compatible_with(self, other: "Schema") -> bool:
+        """True if every column of ``other`` exists here with a castable type."""
+        for f in other:
+            mine = self.get(f.name)
+            if mine is None or not can_cast(mine.dtype, f.dtype):
+                return False
+        return True
+
+    # -- rows -----------------------------------------------------------------
+
+    def coerce_row(self, row: Mapping[str, Any], *, strict: bool = False, extra: str = "drop") -> dict[str, Any]:
+        """Coerce a mapping to this schema.
+
+        ``extra`` controls unknown keys: ``"drop"`` (default), ``"keep"`` or
+        ``"error"``.  Missing keys become ``None`` (and fail if not nullable).
+        """
+        result: dict[str, Any] = {}
+        for f in self._fields:
+            result[f.name] = f.coerce(row.get(f.name), strict=strict)
+        if extra != "drop":
+            unknown = [k for k in row if k not in self._index]
+            if unknown and extra == "error":
+                raise SchemaError(f"unexpected columns: {', '.join(map(repr, unknown))}", details={"columns": unknown})
+            if extra == "keep":
+                for key in unknown:
+                    result[key] = row[key]
+        return result
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"fields": [f.to_dict() for f in self._fields]}
+
+    def to_json(self, indent: int | None = 2) -> str:
+        return json.dumps(self.to_dict(), indent=indent)
+
+    def describe(self) -> str:
+        """Multi-line human readable rendering."""
+        if not self._fields:
+            return "(empty schema)"
+        width = max(len(f.name) for f in self._fields)
+        lines = []
+        for f in self._fields:
+            null = "" if f.nullable else "  NOT NULL"
+            desc = f"  -- {f.description}" if f.description else ""
+            lines.append(f"{f.name.ljust(width)}  {f.dtype.value}{null}{desc}")
+        return "\n".join(lines)
+
+
+EMPTY_SCHEMA = Schema()
