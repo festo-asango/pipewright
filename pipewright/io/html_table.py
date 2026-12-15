@@ -198,3 +198,87 @@ def parse_tables(markup: str) -> list[HtmlTable]:
     parser.feed(markup)
     parser.close()
     return parser.tables
+
+
+@SOURCES.register(aliases=("htm", "html_table"))
+class HtmlTableSource(FileSource):
+    """Read a table from an HTML document.
+
+    Choose the table with ``table_id`` (its ``id`` attribute), ``match``
+    (text that must appear in its caption or cells) and ``table_index``
+    among the remaining candidates.  ``header`` is ``auto`` (``<thead>`` or
+    leading rows of ``<th>`` cells), ``True`` (first row) or ``False``.
+    """
+
+    name = "html"
+
+    def __init__(
+        self,
+        path: Any,
+        *,
+        table_index: int = 0,
+        table_id: str | None = None,
+        match: str | None = None,
+        header: bool | str = "auto",
+        infer_types: bool = True,
+        null_values: Sequence[str] | str | None = ("",),
+        on_type_error: str = "raise",
+        **options: Any,
+    ) -> None:
+        super().__init__(path, **options)
+        self.table_index = check_non_negative("table_index", table_index, allow_none=False) or 0
+        self.table_id = table_id
+        self.match = match
+        if isinstance(header, str) and header != "auto":
+            raise ConfigError(f"header must be true, false or 'auto', got {header!r}")
+        self.header = header
+        self.infer_types = bool(infer_types)
+        self.null_values = NullValues(null_values)
+        self.on_type_error = check_choice("on_type_error", on_type_error, ("raise", "null"))
+
+    def select(self, tables: list[HtmlTable], label: str) -> HtmlTable:
+        """Apply the table selection options."""
+        candidates = tables
+        if self.table_id is not None:
+            candidates = [t for t in candidates if t.attrs.get("id") == self.table_id]
+        if self.match is not None:
+            needle = self.match.lower()
+            candidates = [t for t in candidates if needle in t.caption.lower() or needle in t.text().lower()]
+        if self.table_index >= len(candidates):
+            raise ConnectorError(
+                f"{label}: no matching table at index {self.table_index} ({len(candidates)} candidate(s) of {len(tables)})",
+                details={"source": label, "tables": len(tables), "candidates": len(candidates)},
+            )
+        return candidates[self.table_index]
+
+    def read_markup(self, markup: str, label: str = "<html>", explicit: Any = None) -> Table:
+        """Parse the selected table from an HTML string."""
+        found = self.select(parse_tables(markup), label)
+        rows = found.rows
+        if self.header == "auto":
+            header_count = found.header_rows
+        else:
+            header_count = 1 if self.header else 0
+        if header_count and rows:
+            # Several header rows are joined per column ("Sales 2024").
+            stacked = [" ".join(dict.fromkeys(part for part in column if part)) for column in zip(*rows[:header_count])]
+            columns = unique_names(stacked)
+        else:
+            columns = [f"column_{i}" for i in range(1, len(rows[0]) + 1)] if rows else []
+        records = [
+            {name: self.null_values.convert(value) for name, value in zip(columns, row)}
+            for row in rows[header_count:]
+        ]
+        if explicit is not None:
+            schema = explicit
+        elif self.infer_types:
+            schema = infer_text_schema(records, columns)
+        else:
+            schema = string_schema(columns)
+        typed = coerce_rows(records, schema, source=label, on_error=self.on_type_error, first_row=header_count + 1)
+        return Table(schema, list(typed), validate=False)
+
+    def read_file(self, path: Path, ctx: Any = None) -> Table:
+        with self.open_text(path, newline=None) as stream:
+            markup = stream.read()
+        return self.read_markup(markup, str(path), self.schema_for(path, ctx))
