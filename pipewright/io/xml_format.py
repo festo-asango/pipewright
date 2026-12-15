@@ -190,3 +190,31 @@ class XmlSource(FileSource):
             ) from exc
         except SyntaxError as exc:
             raise ConfigError(f"invalid record_path {self.record_path!r}: {exc}") from exc
+
+    def read_file(self, path: Path, ctx: Any = None) -> Table:
+        label = str(path)
+        with self.open_text(path, newline=None) as stream:
+            rows = self.records(stream, label)
+        explicit = self.schema_for(path, ctx)
+        if explicit is not None:
+            return Table(explicit, list(coerce_rows(rows, explicit, source=label, on_error=self.on_type_error)), validate=False)
+        inferred = Schema.infer(rows, sample=None)
+        if not self.infer_types:
+            return Table(inferred, rows)
+        fields = []
+        for field in inferred:
+            values = [row.get(field.name) for row in rows]
+            if all(value is None or isinstance(value, str) for value in values):
+                fields.append(field.with_type(infer_text_column(values)))
+            else:
+                fields.append(field)
+        schema = Schema(fields)
+        return Table(schema, list(coerce_rows(rows, schema, source=label, on_error=self.on_type_error)), validate=False)
+
+
+def safe_tag(name: str) -> str:
+    """Turn a column name into a valid XML element name."""
+    tag = _INVALID_TAG_CHARS.sub("_", name.strip()) or "field"
+    if not (tag[0].isalpha() or tag[0] == "_") or tag.lower().startswith("xml"):
+        tag = "_" + tag
+    return tag
