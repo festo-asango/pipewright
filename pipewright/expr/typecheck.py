@@ -385,3 +385,44 @@ class TypeChecker(NodeVisitor[DataType]):
         if function.propagate_nulls and _NULL in arg_types:
             return _NULL
         return function.return_type(arg_types)
+
+    def visit_When(self, node: When) -> DataType:
+        self.infer(node.condition)
+        return self.infer(node.result)
+
+    def visit_Case(self, node: Case) -> DataType:
+        operand = self.infer(node.operand) if node.operand is not None else None
+        result = _NULL
+        for when in node.whens:
+            condition = self.infer(when.condition)
+            if operand is not None and _equality_suspicious(operand, condition):
+                self.warn(when.condition, f"{condition.value} value can never equal a {operand.value} case operand")
+            branch = self.infer(when.result)
+            self.types[id(when)] = branch
+            result = unify(result, branch)
+        if node.default is not None:
+            result = unify(result, self.infer(node.default))
+        return result
+
+    def visit_Cast(self, node: Cast) -> DataType:
+        source = self.infer(node.operand)
+        if source is not _ANY and not can_cast(source, node.target) and not node.safe:
+            self.error(node, f"cannot cast {source.value} to {node.target.value}", hint="use try_cast to get null instead")
+        return node.target
+
+    def generic_visit(self, node: Node, *args: Any, **kwargs: Any) -> DataType:
+        for child in node.children():
+            self.infer(child)
+        return _ANY
+
+
+def check(node: Node, schema: Schema | None = None, *, source: str | None = None, require_columns: bool = True) -> TypeReport:
+    """Type check ``node`` and return a :class:`TypeReport`."""
+    return TypeChecker(schema, source=source, require_columns=require_columns).check(node)
+
+
+def infer_type(node: Node, schema: Schema | None = None) -> DataType:
+    """Inferred output type of ``node``; raises the first error found."""
+    report = check(node, schema)
+    report.raise_first()
+    return report.output_type
