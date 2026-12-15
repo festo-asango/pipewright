@@ -159,3 +159,72 @@ class TestDurations:
     )
     def test_format(self, delta, text):
         assert format_duration(delta) == text
+
+
+class TestInference:
+    def test_type_of(self):
+        assert type_of(True) is DataType.BOOL
+        assert type_of(3) is DataType.INT
+        assert type_of(dt.datetime.now()) is DataType.DATETIME
+        assert type_of(dt.date.today()) is DataType.DATE
+        assert type_of(None) is DataType.NULL
+        assert type_of((1, 2)) is DataType.LIST
+        assert type_of(object()) is DataType.ANY
+
+    @pytest.mark.parametrize(
+        "text, expected",
+        [
+            ("12", DataType.INT),
+            ("1.5e3", DataType.FLOAT),
+            ("true", DataType.BOOL),
+            ("2024-01-01", DataType.DATE),
+            ("2024-01-01T00:00:00Z", DataType.DATETIME),
+            ("12:30:00", DataType.TIME),
+            ("hello", DataType.STRING),
+            ("", DataType.NULL),
+        ],
+    )
+    def test_infer_string_type(self, text, expected):
+        assert infer_string_type(text) is expected
+
+    def test_infer_type_widens(self):
+        assert infer_type([1, 2.5, None]) is DataType.FLOAT
+        assert infer_type(["1", "2"], parse_strings=True) is DataType.INT
+        assert infer_type(["1", "x"], parse_strings=True) is DataType.STRING
+        assert infer_type([None, None]) is DataType.NULL
+
+    def test_common_supertype(self):
+        assert common_supertype(DataType.INT, DataType.FLOAT) is DataType.FLOAT
+        assert common_supertype(DataType.BOOL, DataType.INT) is DataType.INT
+        assert common_supertype(DataType.DECIMAL, DataType.FLOAT) is DataType.FLOAT
+        assert common_supertype(DataType.DATE, DataType.DATETIME) is DataType.DATETIME
+        assert common_supertype(DataType.INT, DataType.STRING) is DataType.STRING
+        assert common_supertype(DataType.LIST, DataType.INT) is DataType.ANY
+        assert common_supertype(DataType.NULL, DataType.TIME) is DataType.TIME
+
+    def test_can_cast(self):
+        assert can_cast(DataType.STRING, DataType.INT)
+        assert can_cast(DataType.INT, DataType.FLOAT)
+        assert can_cast(DataType.DATETIME, DataType.TIME)
+        assert not can_cast(DataType.DATE, DataType.BOOL)
+        assert not can_cast(DataType.MAP, DataType.INT)
+
+
+class TestOrdering:
+    def test_nulls_first(self):
+        assert compare_values(None, 1) == -1
+        assert compare_values(1, None) == 1
+        assert compare_values(None, None) == 0
+
+    def test_mixed_types_do_not_raise(self):
+        values = [3, "b", None, 1.5, "a"]
+        ordered = sorted(values, key=SortKey)
+        assert ordered[0] is None
+        assert ordered.index(1.5) < ordered.index(3)
+
+    def test_descending(self):
+        assert sorted([1, 3, 2], key=lambda v: SortKey(v, descending=True)) == [3, 2, 1]
+
+    def test_is_null(self):
+        assert is_null(float("nan"))
+        assert not is_null(0)
