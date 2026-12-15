@@ -81,3 +81,57 @@ SINGLE_CHAR_OPERATORS: frozenset[str] = frozenset("+-*/%<>=~()[],.")
 
 COMPARISON_OPERATORS: frozenset[str] = frozenset({"=", "==", "!=", "<>", "<", "<=", ">", ">="})
 REGEX_OPERATORS: frozenset[str] = frozenset({"~", "~*", "!~", "!~*"})
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Token:
+    """A lexical token.
+
+    ``value`` holds the decoded payload: an ``int``/``float`` for numbers, the
+    unescaped text for strings, the name for identifiers, the lower-cased word
+    for keywords and the operator text for operators.  ``text`` is the raw
+    source slice.
+    """
+
+    kind: TokenKind
+    value: Any
+    start: int
+    end: int
+    text: str = ""
+
+    def is_op(self, *ops: str) -> bool:
+        """True if this is an operator token matching one of ``ops`` (or any, if empty)."""
+        return self.kind is TokenKind.OPERATOR and (not ops or self.value in ops)
+
+    def is_keyword(self, *words: str) -> bool:
+        """True if this is a keyword token matching one of ``words`` (or any, if empty)."""
+        return self.kind is TokenKind.KEYWORD and (not words or self.value in words)
+
+    def is_word(self, *words: str) -> bool:
+        """True for identifiers or keywords whose lower-cased text is in ``words``."""
+        if self.kind not in (TokenKind.IDENTIFIER, TokenKind.KEYWORD):
+            return False
+        return not words or str(self.value).lower() in words
+
+    @property
+    def is_literal(self) -> bool:
+        return self.kind in (TokenKind.INTEGER, TokenKind.FLOAT, TokenKind.STRING)
+
+    def describe(self) -> str:
+        """Human readable description used in error messages."""
+        if self.kind is TokenKind.EOF:
+            return "end of expression"
+        if self.kind is TokenKind.STRING:
+            return f"string {self.text}"
+        if self.kind in (TokenKind.INTEGER, TokenKind.FLOAT):
+            return f"number {self.text}"
+        if self.kind is TokenKind.KEYWORD:
+            return f"keyword {self.text!r}"
+        if self.kind is TokenKind.OPERATOR:
+            return repr(self.text)
+        if self.kind is TokenKind.PARAMETER:
+            return f"parameter {self.text}"
+        return f"identifier {self.text!r}"
+
+    def __repr__(self) -> str:
+        return f"Token({self.kind.name}, {self.value!r}, {self.start}:{self.end})"
