@@ -374,3 +374,80 @@ class Window(TableTransform):
         schema = Schema(fields)
         order = schema.names
         return Table(schema, [{n: r[n] for n in order} for r in output_rows], validate=False)
+
+
+class _WindowShortcut(TableTransform):
+    """Base for single-purpose transforms that delegate to :class:`Window`."""
+
+    _window: Window
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        return self._window.process(table, ctx)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        return self._window.output_schema(input_schema)
+
+
+@TRANSFORMS.register("row_number")
+class RowNumber(_WindowShortcut):
+    """Number rows 1..n within each partition, in ``order_by`` order."""
+
+    name = "row_number"
+
+    def __init__(self, output: str = "row_number", partition_by: Any = None, order_by: Any = None, descending: bool = False) -> None:
+        self.output, self.partition_by, self.order_by, self.descending = output, partition_by, order_by, descending
+        self._window = Window({output: "row_number()"}, partition_by, order_by, descending)
+
+
+@TRANSFORMS.register("rank")
+class Rank(_WindowShortcut):
+    """Rank rows within partitions.
+
+    ``method`` is ``rank`` (gaps after ties), ``dense`` (no gaps),
+    ``percent`` (0..1), ``cume_dist`` or ``row_number``.
+    """
+
+    name = "rank"
+    _METHODS = {"rank": "rank", "dense": "dense_rank", "percent": "percent_rank", "cume_dist": "cume_dist", "row_number": "row_number"}
+
+    def __init__(
+        self,
+        order_by: Any,
+        output: str = "rank",
+        method: str = "rank",
+        partition_by: Any = None,
+        descending: bool = False,
+    ) -> None:
+        self.order_by, self.output, self.partition_by, self.descending = order_by, output, partition_by, descending
+        self.method = check_choice(method, self._METHODS, "method")
+        self._window = Window({output: f"{self._METHODS[self.method]}()"}, partition_by, order_by, descending)
+
+
+@TRANSFORMS.register("shift", aliases=("lag",))
+class Shift(_WindowShortcut):
+    """Copy values from ``periods`` rows earlier (positive) or later (negative).
+
+    Output columns are named ``<column><suffix>``; ``fill`` replaces values
+    shifted in from outside the partition.
+    """
+
+    name = "shift"
+
+    def __init__(
+        self,
+        columns: str | Sequence[str],
+        periods: int = 1,
+        suffix: str = "_prev",
+        fill: Any = None,
+        partition_by: Any = None,
+        order_by: Any = None,
+    ) -> None:
+        self.columns = as_list(columns, "columns", allow_empty=False)
+        self.periods = check_int(periods, "periods", minimum=None)
+        self.suffix, self.fill, self.partition_by, self.order_by = suffix, fill, partition_by, order_by
+        function = "lag" if (self.periods or 0) >= 0 else "lead"
+        specs = {
+            f"{c}{suffix}": {"function": function, "column": c, "args": [abs(self.periods or 0)], "default": fill}
+            for c in self.columns
+        }
+        self._window = Window(specs, partition_by, order_by)
