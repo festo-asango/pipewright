@@ -128,3 +128,47 @@ def diff_pipelines(old: Pipeline, new: Pipeline) -> PipelineDiff:
     )
     diff.settings = _diff_mappings(old.settings.to_dict(), new.settings.to_dict())
     return diff
+
+
+def diff_steps(old: Step, new: Step, old_pipeline: Pipeline | None = None, new_pipeline: Pipeline | None = None) -> list[FieldChange]:
+    """Field-level differences between two versions of one step.
+
+    With the owning pipelines given, options are compared with kind
+    defaults applied.
+    """
+    changes: list[FieldChange] = []
+    for name, old_value, new_value in _step_fields(old, new):
+        if old_value != new_value:
+            changes.append(FieldChange(name, old_value, new_value))
+    old_options = old_pipeline.effective_options(old) if old_pipeline else dict(old.options)
+    new_options = new_pipeline.effective_options(new) if new_pipeline else dict(new.options)
+    changes += _diff_mappings(old_options, new_options, prefix="options.")
+    return changes
+
+
+def _step_fields(old: Step, new: Step) -> Iterable[tuple[str, Any, Any]]:
+    yield "kind", old.kind.value, new.kind.value
+    yield "type", old.component, new.component
+    yield "inputs", [str(i) for i in old.inputs], [str(i) for i in new.inputs]
+    yield "condition", old.condition, new.condition
+    yield "enabled", old.enabled, new.enabled
+    yield "function", _function(old), _function(new)
+    yield "retry", old.retry.to_dict() if old.retry else None, new.retry.to_dict() if new.retry else None
+    yield "timeout", old.timeout, new.timeout
+    yield "cache", old.cache, new.cache
+    yield "tags", sorted(old.tags), sorted(new.tags)
+    yield "description", old.description, new.description
+
+
+def _function(step: Step) -> str | None:
+    return function_identity(step.function) if step.function is not None else None
+
+
+def _diff_mappings(old: dict[str, Any], new: dict[str, Any], *, prefix: str = "") -> list[FieldChange]:
+    keys = list(old) + [k for k in new if k not in old]
+    return [FieldChange(prefix + k, old.get(k), new.get(k)) for k in keys if old.get(k) != new.get(k)]
+
+
+def _show(value: Any, limit: int = 60) -> str:
+    text = "(unset)" if value is None else repr(value)
+    return text if len(text) <= limit else text[: limit - 3] + "..."
