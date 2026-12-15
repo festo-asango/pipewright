@@ -207,3 +207,96 @@ def _partial(text: str, source: str) -> tuple[int | None, int | None, int | None
     elif minor is None:
         patch = None
     return major, minor, patch, _split_identifiers(match.group("pre"), numeric=True)
+
+
+def _expand_comparator(op: str, text: str, source: str) -> list[_Comparator]:
+    major, minor, patch, pre = _partial(text, source)
+    if op in ("^", "~"):
+        if major is None:
+            return []
+        low = Version(major, minor or 0, patch or 0, pre)
+        if op == "~":
+            high = Version(major + 1, 0, 0) if minor is None else Version(major, minor + 1, 0)
+        elif major > 0 or minor is None:
+            high = Version(major + 1, 0, 0)
+        elif minor > 0 or patch is None:
+            high = Version(0, minor + 1, 0)
+        else:
+            high = Version(0, 0, patch + 1)
+        return [_Comparator(">=", low), _Comparator("<", high)]
+    if major is None:
+        return [] if op in ("", "=", ">=", "<=") else [_Comparator("<", Version(0, 0, 0))]
+    if minor is None or patch is None:
+        low = Version(major, minor or 0, 0)
+        high = Version(major + 1, 0, 0) if minor is None else Version(major, minor + 1, 0)
+        if op in ("", "="):
+            return [_Comparator(">=", low), _Comparator("<", high)]
+        if op == ">":
+            return [_Comparator(">=", high)]
+        if op == ">=":
+            return [_Comparator(">=", low)]
+        if op == "<":
+            return [_Comparator("<", low)]
+        return [_Comparator("<", high)]
+    return [_Comparator(op or "=", Version(major, minor, patch, pre))]
+
+
+_TOKEN_RE = re.compile(r"(?P<op>\^|~>?|>=|<=|>|<|=)?\s*(?P<version>v?[0-9xX*][0-9A-Za-z.+*-]*)")
+
+
+class VersionRange:
+    """A parsed range expression; test versions with ``in`` or :meth:`test`."""
+
+    def __init__(self, spec: str, *, include_prerelease: bool = False) -> None:
+        self.spec = spec
+        self.include_prerelease = include_prerelease
+        self.alternatives: list[list[_Comparator]] = [self._parse_set(part.strip()) for part in spec.split("||")]
+
+    def _parse_set(self, text: str) -> list[_Comparator]:
+        if not text or text in ("*", "x", "X"):
+            return []
+        hyphen = re.fullmatch(r"(\S+)\s+-\s+(\S+)", text)
+        if hyphen is not None:
+            low = _expand_comparator(">=", hyphen.group(1), self.spec)
+            major, minor, patch, pre = _partial(hyphen.group(2), self.spec)
+            if major is None:
+                return low
+            if minor is None or patch is None:
+                return low + _expand_comparator("<=", hyphen.group(2), self.spec)
+            return low + [_Comparator("<=", Version(major, minor, patch, pre))]
+        comparators: list[_Comparator] = []
+        pos = 0
+        compact = re.sub(r"(\^|~>?|>=|<=|>|<|=)\s+", r"\1", text)
+        while pos < len(compact):
+            if compact[pos].isspace() or compact[pos] == ",":
+                pos += 1
+                continue
+            match = _TOKEN_RE.match(compact, pos)
+            if match is None:
+                raise ParseError(f"invalid range {self.spec!r} near {compact[pos:]!r}", text=self.spec)
+            op = match.group("op") or ""
+            comparators.extend(_expand_comparator("~" if op == "~>" else op, match.group("version"), self.spec))
+            pos = match.end()
+        return comparators
+
+    def test(self, version: str | Version) -> bool:
+        """True if ``version`` satisfies any alternative of the range."""
+        candidate = Version.parse(version, loose=True)
+        for comparators in self.alternatives:
+            if not all(c.test(candidate) for c in comparators):
+                continue
+            if candidate.prerelease and not self.include_prerelease:
+                same_tuple = any(c.version.prerelease and c.version.release == candidate.release for c in comparators)
+                if not same_tuple:
+                    continue
+            return True
+        return False
+
+    def __contains__(self, version: object) -> bool:
+        return isinstance(version, (str, Version)) and self.test(version)
+
+    def __str__(self) -> str:
+        return " || ".join(" ".join(str(c) for c in alt) or "*" for alt in self.alternatives)
+
+    def __repr__(self) -> str:
+        return f"VersionRange({self.spec!r})"
