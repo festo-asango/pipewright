@@ -81,3 +81,51 @@ class Node(abc.ABC):
 
     def __str__(self) -> str:
         return self.to_sql()
+
+
+class Expr(Node):
+    """Marker base class for nodes that produce a value."""
+
+
+def _wrap(node: Node, precedence: int) -> str:
+    text = node.to_sql()
+    return f"({text})" if node.precedence < precedence else text
+
+
+@dataclasses.dataclass(frozen=True)
+class Literal(Expr):
+    """A constant value together with its logical type."""
+
+    value: Any
+    dtype: DataType = DataType.ANY
+
+    def to_sql(self) -> str:
+        value = self.value
+        if value is None:
+            return "NULL"
+        if isinstance(value, bool):
+            return "TRUE" if value else "FALSE"
+        if isinstance(value, str):
+            return quote_string(value)
+        if isinstance(value, _dt.datetime):
+            return f"TIMESTAMP {quote_string(value.isoformat(sep=' '))}"
+        if isinstance(value, _dt.date):
+            return f"DATE {quote_string(value.isoformat())}"
+        if isinstance(value, _dt.time):
+            return f"TIME {quote_string(value.isoformat())}"
+        if isinstance(value, _dt.timedelta):
+            return f"CAST('{value.total_seconds()!r}s' AS INTERVAL)"
+        if isinstance(value, (int, float, decimal.Decimal)):
+            return repr(value) if isinstance(value, float) else str(value)
+        return quote_string(str(value))
+
+    @property
+    def precedence(self) -> int:
+        if isinstance(self.value, (int, float, decimal.Decimal)) and not isinstance(self.value, bool) and self.value < 0:
+            return _PRECEDENCE["*"] + 1
+        return _ATOM_PRECEDENCE
+
+
+def literal(value: Any, dtype: DataType | None = None, *, pos: int = -1) -> Literal:
+    """Build a :class:`Literal`, inferring its type from the Python value."""
+    return Literal(value, dtype if dtype is not None else type_of(value), pos=pos)
