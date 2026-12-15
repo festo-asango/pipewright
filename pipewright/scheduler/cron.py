@@ -314,3 +314,67 @@ class CronExpression:
                 continue
             return _dt.datetime(year, month, day, hour, minute, found_second)
         return None
+
+    def _walls_from(self, cursor: _dt.datetime) -> Iterator[_dt.datetime]:
+        while True:
+            wall = self._next_wall(cursor)
+            if wall is None:
+                return
+            yield wall
+            cursor = wall + _ONE_SECOND
+
+    def _walls_before(self, cursor: _dt.datetime) -> Iterator[_dt.datetime]:
+        while True:
+            wall = self._previous_wall(cursor)
+            if wall is None:
+                return
+            yield wall
+            cursor = wall - _ONE_SECOND
+
+    # -- instants ---------------------------------------------------------------------
+
+    def next(self, after: _dt.datetime | None = None) -> _dt.datetime:
+        """First fire time strictly after ``after`` (default: now).
+
+        ``after`` may be aware (any zone) or naive (wall time in the
+        expression's zone).  The result is aware, in the expression's zone.
+        """
+        after = after if after is not None else utcnow()
+        found = next_instant(self._walls_from, after, self.timezone, in_gap=self.in_gap, in_overlap=self.in_overlap)
+        if found is None:
+            raise SchedulerError(
+                f"cron expression {self.source!r} has no fire time after {to_utc(after, self.timezone).isoformat()}",
+                details={"expression": self.source},
+            )
+        return found.astimezone(self.timezone)
+
+    def previous(self, before: _dt.datetime | None = None) -> _dt.datetime:
+        """Last fire time strictly before ``before`` (default: now)."""
+        before = before if before is not None else utcnow()
+        found = previous_instant(
+            self._walls_before, before, self.timezone, in_gap=self.in_gap, in_overlap=self.in_overlap
+        )
+        if found is None:
+            raise SchedulerError(
+                f"cron expression {self.source!r} has no fire time before {to_utc(before, self.timezone).isoformat()}",
+                details={"expression": self.source},
+            )
+        return found.astimezone(self.timezone)
+
+    def iter(self, start: _dt.datetime | None = None, *, reverse: bool = False) -> Iterator[_dt.datetime]:
+        """Yield fire times after ``start`` (or before it with ``reverse``)."""
+        current = start if start is not None else utcnow()
+        step = self.previous if reverse else self.next
+        while True:
+            current = step(current)
+            yield current
+
+    def next_n(self, count: int, after: _dt.datetime | None = None) -> list[_dt.datetime]:
+        """The next ``count`` fire times after ``after``."""
+        if count < 0:
+            raise SchedulerError(f"count must not be negative, got {count}")
+        result: list[_dt.datetime] = []
+        iterator = self.iter(after)
+        while len(result) < count:
+            result.append(next(iterator))
+        return result
