@@ -77,3 +77,58 @@ def substr(s: Any, start: Any, length: Any = None) -> str:
     if count < 0:
         raise ExpressionError(f"substr() length must not be negative, got {count}")
     return text[index:index + count]
+
+
+@scalar("left", "s:text", "n:int", returns=_STRING, category="string")
+def left(s: Any, n: Any) -> str:
+    """First ``n`` characters (all but the last ``-n`` when negative)."""
+    count = _int(n, "left() length")
+    text = to_text(s)
+    return text[:count] if count >= 0 else text[:max(len(text) + count, 0)]
+
+
+@scalar("right", "s:text", "n:int", returns=_STRING, category="string")
+def right(s: Any, n: Any) -> str:
+    """Last ``n`` characters (all but the first ``-n`` when negative)."""
+    count = _int(n, "right() length")
+    text = to_text(s)
+    if count >= 0:
+        return text[len(text) - count:] if count else ""
+    return text[-count:]
+
+
+@scalar("replace", "s:text", "old:text", "new:text", returns=_STRING, category="string")
+def replace(s: Any, old: Any, new: Any) -> str:
+    """Replace every occurrence of ``old`` with ``new``."""
+    needle = to_text(old)
+    if not needle:
+        return to_text(s)
+    return to_text(s).replace(needle, to_text(new))
+
+
+@scalar("split", "s:text", "separator:string?", "limit:int?", returns=DataType.LIST, category="string")
+def split(s: Any, separator: str | None = None, limit: Any = None) -> list[str]:
+    """Split into a list on ``separator`` (runs of whitespace by default), at most ``limit`` parts.
+
+    A missing or non-positive ``limit`` splits at every separator.
+    """
+    if separator == "":
+        raise ExpressionError("split() separator must not be empty")
+    text = to_text(s)
+    count = 0 if limit is None else _int(limit, "split() limit")
+    if count <= 0:
+        return text.split(separator)
+    return text.split(separator, count - 1)
+
+
+@scalar("split_part", "s:text", "separator:string", "n:int", returns=_STRING, category="string")
+def split_part(s: Any, separator: str, n: Any) -> str | None:
+    """The ``n``-th (1-based, negative from the end) field after splitting; null if absent."""
+    if not separator:
+        raise ExpressionError("split_part() separator must not be empty")
+    parts = to_text(s).split(separator)
+    index = _int(n, "split_part() field number")
+    if index == 0:
+        raise ExpressionError("split_part() field numbers start at 1")
+    position = index - 1 if index > 0 else len(parts) + index
+    return parts[position] if 0 <= position < len(parts) else None
