@@ -164,3 +164,46 @@ class Version:
                     return Version(self.major, self.minor, self.patch, tuple(parts))
             return Version(self.major, self.minor, self.patch, (*parts, 1))
         raise ParseError(f"unknown version part {part!r}; expected major, minor, patch or prerelease", text=part)
+
+
+def parse_version(text: str | Version, *, loose: bool = False) -> Version:
+    """Shorthand for :meth:`Version.parse`."""
+    return Version.parse(text, loose=loose)
+
+
+def compare(a: str | Version, b: str | Version) -> int:
+    """``-1``, ``0`` or ``1`` according to SemVer precedence."""
+    va, vb = Version.parse(a, loose=True), Version.parse(b, loose=True)
+    return (va > vb) - (va < vb)
+
+
+_OPERATORS = {"=": operator.eq, ">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le}
+
+
+@dataclasses.dataclass(frozen=True)
+class _Comparator:
+    op: str
+    version: Version
+
+    def test(self, version: Version) -> bool:
+        return _OPERATORS[self.op](version, self.version)
+
+    def __str__(self) -> str:
+        return f"{self.op}{self.version}"
+
+
+def _partial(text: str, source: str) -> tuple[int | None, int | None, int | None, tuple[str | int, ...]]:
+    match = _PARTIAL_RE.match(text)
+    if match is None:
+        raise ParseError(f"invalid version {text!r} in range {source!r}", text=source)
+
+    def number(group: str) -> int | None:
+        value = match.group(group)
+        return None if value is None or value in ("x", "X", "*") else int(value)
+
+    major, minor, patch = number("major"), number("minor"), number("patch")
+    if major is None:
+        minor = patch = None
+    elif minor is None:
+        patch = None
+    return major, minor, patch, _split_identifiers(match.group("pre"), numeric=True)
