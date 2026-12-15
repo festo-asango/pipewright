@@ -381,3 +381,19 @@ class MonotonicRule(Rule):
                 expected=kind,
             )
         return self.make_result(True, f"{name} is {kind}", observed=0, checked_count=checked, expected=kind)
+
+
+def _bound_for(bound: Any, dtype: DataType, option: str) -> Any:
+    """Convert a configured range bound to the column's type where sensible."""
+    if bound is None or dtype in (DataType.ANY, DataType.NULL):
+        return bound
+    if isinstance(bound, str) and dtype is not DataType.STRING:
+        try:
+            return coerce(bound, dtype)
+        except TypeCoercionError:
+            raise ConfigError(
+                f"range: cannot interpret {option} {bound!r} as {dtype.value}",
+                details={"option": option, "value": bound, "dtype": dtype.value},
+            ) from None
+    return bound
+
