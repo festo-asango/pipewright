@@ -81,3 +81,73 @@ def test_with_column_sequence_and_callable(people):
     assert replaced.schema.dtype_of("id") is DataType.STRING
     with pytest.raises(SchemaError):
         people.with_column("bad", [1])
+
+
+def test_with_column_does_not_mutate(people):
+    people.with_column("x", lambda r: 1)
+    assert "x" not in people.rows[0]
+
+
+def test_cast(people):
+    cast = people.cast({"id": "string"})
+    assert cast.column("id") == ["1", "2", "3", "4"]
+    assert people.column("id") == [1, 2, 3, 4]
+
+
+def test_filter_and_map(people):
+    assert people.filter(lambda r: r["team"] == "red").column("id") == [1, 3]
+    mapped = people.map_rows(lambda r: {"id": r["id"], "upper": r["name"].upper()})
+    assert mapped.columns == ["id", "upper"]
+
+
+def test_sort_by(people):
+    assert people.sort_by("score").column("id") == [2, 3, 4, 1]
+    assert people.sort_by("score", descending=True).column("id") == [1, 4, 3, 2]
+    assert people.sort_by(["team", "id"], [False, True]).column("id") == [4, 2, 3, 1]
+    with pytest.raises(ValueError):
+        people.sort_by(["team", "id"], [True])
+
+
+def test_distinct_and_groups(people):
+    assert people.distinct(["team"]).column("team") == ["red", "blue"]
+    groups = people.group_rows(["team"])
+    assert list(groups) == [("red",), ("blue",)]
+    assert [r["id"] for r in groups[("blue",)]] == [2, 4]
+
+
+def test_distinct_handles_unhashable():
+    table = Table.from_rows([{"v": [1, 2]}, {"v": [1, 2]}, {"v": {"a": 1}}])
+    assert len(table.distinct()) == 2
+
+
+def test_concat_widens(people):
+    other = Table.from_rows([{"id": 5.5, "extra": True}])
+    combined = people.concat(other)
+    assert combined.num_rows == 5
+    assert combined.schema.dtype_of("id") is DataType.FLOAT
+    assert combined.rows[-1]["name"] is None
+
+
+def test_count_nulls(people):
+    assert people.count_nulls()["score"] == 1
+
+
+def test_exports(people):
+    assert people.to_records()[0] == (1, "ada", "red", 9.5)
+    assert people.to_columns()["team"] == ["red", "blue", "red", "blue"]
+    copy = people.to_dicts()
+    copy[0]["id"] = 99
+    assert people.rows[0]["id"] == 1
+
+
+def test_pretty(people):
+    text = people.pretty(max_rows=2)
+    assert "| id | name |" in text.replace("  ", " ")
+    assert "2 more rows" in text
+    assert "null" in Table.from_rows([{"a": None}]).pretty()
+
+
+def test_empty():
+    table = Table.empty(Schema.of(a="int"))
+    assert table.num_rows == 0 and table.columns == ["a"]
+    assert repr(table).startswith("<Table 0 rows")
