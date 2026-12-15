@@ -472,3 +472,82 @@ _STEP_UNITS: dict[str, tuple[int, _dt.timedelta]] = {
     "quarter": (3, _dt.timedelta()),
     "year": (12, _dt.timedelta()),
 }
+
+
+@TRANSFORMS.register("fill_dates", aliases=("complete_dates",))
+class FillDates(TableTransform):
+    """Insert rows for missing periods so a date series has no gaps.
+
+    For each partition the series runs from its first to its last value of
+    ``column`` (or from ``start`` to ``end`` when given) in steps of
+    ``every``.  Existing rows are kept as they are; inserted rows get the
+    partition values, the date, and ``fill`` values (null elsewhere).
+    Output is sorted by partition (first-seen) and date.
+
+    Options:
+        column: the date or datetime column.
+        every: ``day`` (default), ``week``, ``month``, ``quarter``, ``year``,
+            ``hour`` or ``minute``.
+        partition_by: column(s) identifying independent series.
+        start / end: optional fixed bounds for every partition.
+        fill: mapping of column -> value for inserted rows.
+    """
+
+    name = "fill_dates"
+
+    def __init__(
+        self,
+        column: str,
+        every: str = "day",
+        partition_by: str | Sequence[str] | None = None,
+        start: Any = None,
+        end: Any = None,
+        fill: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.column = column
+        self.every = check_choice(every, _STEP_UNITS, "every")
+        self.partition_by = as_list(partition_by, "partition_by")
+        self.start, self.end = start, end
+        self.fill = dict(fill or {})
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        require_dtype(input_schema, self.column, _DATE_TYPES, "fill_dates")
+        input_schema.require([*self.partition_by, *self.fill])
+        return input_schema
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = self.output_schema(table.schema)
+        dtype = schema.field(self.column).dtype
+        start = coerce(self.start, dtype) if self.start is not None else None
+        end = coerce(self.end, dtype) if self.end is not None else None
+        months, step = _STEP_UNITS[self.every]
+        groups: dict[tuple, list[Row]] = {}
+        for row in table.rows:
+            groups.setdefault(tuple(hashable(row[c]) for c in self.partition_by), []).append(row)
+        rows: list[Row] = []
+        inserted = 0
+        for members in groups.values():
+            key = tuple(members[0][c] for c in self.partition_by)
+            present = {row[self.column]: row for row in members if row[self.column] is not None}
+            dates = sorted(present)
+            first = start if start is not None else (dates[0] if dates else None)
+            last = end if end is not None else (dates[-1] if dates else None)
+            if first is None or last is None:
+                rows.extend(members)
+                continue
+            current, count = first, 0
+            while current <= last:
+                if current in present:
+                    rows.append(present.pop(current))
+                else:
+                    new_row = {name: None for name in schema.names}
+                    new_row.update(self.fill)
+                    new_row.update(zip(self.partition_by, key))
+                    new_row[self.column] = current
+                    rows.append(new_row)
+                    inserted += 1
+                count += 1
+                current = add_months(first, months * count) if months else first + step * count
+            rows.extend(present.values())
+        incr_metric(ctx, f"transform.{self.label}.rows_inserted", inserted)
+        return make_table(schema, rows)
