@@ -300,3 +300,28 @@ def resolve_formats(
         fmt = base.merged(_from_metadata(field)).merged(ColumnFormat.coerce(overrides.get(field.name)))
         resolved[field.name] = fmt
     return resolved
+
+
+def _sniff_type(values: Iterable[Any]) -> DataType:
+    """Type of the first non-null value, for columns declared ``any``."""
+    for value in values:
+        if not is_null(value):
+            return type_of(value)
+    return DataType.ANY
+
+
+def format_rows(
+    rows: Iterable[Mapping[str, Any]], columns: Sequence[str], formats: Mapping[str, ColumnFormat]
+) -> list[list[str]]:
+    """Format every cell of ``rows`` for the given columns."""
+    plain = ColumnFormat()
+    return [[formats.get(name, plain).format(row.get(name)) for name in columns] for row in rows]
+
+
+def header_labels(columns: Sequence[str], formats: Mapping[str, ColumnFormat]) -> list[str]:
+    """Header text per column, honouring ``ColumnFormat.header``."""
+    labels = []
+    for name in columns:
+        fmt = formats.get(name)
+        labels.append(fmt.header if fmt is not None and fmt.header is not None else name)
+    return labels
