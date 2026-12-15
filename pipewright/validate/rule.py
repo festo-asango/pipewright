@@ -334,3 +334,59 @@ class Rule(Configurable, abc.ABC):
             result = self.error_result(f"{type(exc).__name__}: {exc}")
         result.elapsed = time.perf_counter() - started
         return result
+
+    def select_rows(self, table: Table) -> list[int]:
+        """Indices of the rows the rule applies to (all rows without ``where``)."""
+        if self._where_expr is None:
+            return list(range(table.num_rows))
+        expr = self._where_expr
+        selected = []
+        for index, row in enumerate(table.rows):
+            outcome = expr.evaluate(row)
+            # A null condition (SQL "unknown") does not select the row.
+            if outcome is not None and bool(outcome):
+                selected.append(index)
+        return selected
+
+    @abc.abstractmethod
+    def evaluate(self, table: Table, indices: Sequence[int]) -> CheckResult:
+        """Check the rows at ``indices`` of ``table`` and build a result."""
+
+    # -- result helpers -------------------------------------------------------
+
+    def make_result(
+        self,
+        passed: bool,
+        message: str,
+        *,
+        failing_indices: Iterable[int] = (),
+        failing_values: Iterable[Any] = (),
+        failing_count: int | None = None,
+        observed: Any = None,
+        expected: Any = None,
+        checked_count: int = 0,
+        details: Mapping[str, Any] | None = None,
+    ) -> CheckResult:
+        """Build a :class:`CheckResult` carrying this rule's identity."""
+        indices = list(failing_indices)
+        sample = []
+        for value in failing_values:
+            if len(sample) >= self.sample_size:
+                break
+            sample.append(value)
+        return CheckResult(
+            rule_id=self.rule_id,
+            rule_type=self.type_name,
+            passed=passed,
+            severity=self.severity,
+            columns=self.columns,
+            message=message,
+            failing_count=len(indices) if failing_count is None else failing_count,
+            failing_indices=indices,
+            failing_values=sample,
+            observed=observed,
+            expected=expected,
+            checked_count=checked_count,
+            row_level=self.row_level,
+            details=dict(details or {}),
+        )
