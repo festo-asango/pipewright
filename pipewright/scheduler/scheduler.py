@@ -370,3 +370,56 @@ class Scheduler:
         self._update_state(
             record.job_id, lambda state: state.record_result(record.status, record.finished_at, record.error)
         )
+
+    def _drain_backlog(self, job_id: str) -> None:
+        with self._lock:
+            queue = self._backlog.get(job_id)
+            if not queue or self._running[job_id] >= queue[0].job.max_concurrent:
+                return
+            planned = queue.popleft()
+            if not queue:
+                del self._backlog[job_id]
+        if job_id in self.store:
+            self._dispatch(planned)
+
+    def _update_state(self, job_id: str, change: Any) -> None:
+        with self._lock:
+            if job_id not in self.store:
+                return
+            state = self.store.load_state(job_id)
+            change(state)
+            self.store.save_state(job_id, state)
+
+    # -- events -------------------------------------------------------------------------
+
+    def _publish(self, kind: str, payload: dict[str, Any]) -> None:
+        self.events.publish(kind, payload)
+
+    @staticmethod
+    def _job_payload(job: Job) -> dict[str, Any]:
+        return {"job_id": job.id, "job_name": job.name, "target": job.target}
+
+    def _run_payload(self, execution: Execution) -> dict[str, Any]:
+        record = execution.record
+        return {
+            **self._job_payload(execution.job),
+            "run_id": record.run_id,
+            "scheduled_for": _iso(record.scheduled_for),
+            "started_at": _iso(record.started_at),
+            "trigger": record.trigger,
+        }
+
+    # -- loop -----------------------------------------------------------------------------
+
+    def next_wakeup(self) -> _dt.datetime | None:
+        """Earliest effective fire time over all active jobs."""
+        earliest: _dt.datetime | None = None
+        with self._lock:
+            for job in self.store.list(enabled=True):
+                state = self.store.load_state(job.id)
+                if state.paused or state.next_fire is None:
+                    continue
+                moment = self._effective(job, state.next_fire)
+                if earliest is None or moment < earliest:
+                    earliest = moment
+        return earliest
