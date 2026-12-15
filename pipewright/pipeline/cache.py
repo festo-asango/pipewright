@@ -94,3 +94,103 @@ def file_fingerprints(options: Mapping[str, Any], workdir: str | Path | None = N
             if path.is_file():
                 found[str(path)] = [stat.st_size, stat.st_mtime_ns]
     return found
+
+
+def cache_key(
+    step: Step,
+    options: Mapping[str, Any],
+    input_fingerprints: Mapping[str, str],
+    *,
+    workdir: str | Path | None = None,
+    salt: str = "",
+) -> str:
+    """Deterministic key for running ``step`` with ``options`` on the given inputs."""
+    signature = step.signature()
+    signature["options"] = dict(options)
+    payload: dict[str, Any] = {
+        "version": CACHE_FORMAT_VERSION,
+        "step": signature,
+        "inputs": dict(sorted(input_fingerprints.items())),
+    }
+    if not step.inputs:
+        payload["files"] = file_fingerprints(options, workdir)
+    if salt:
+        payload["salt"] = salt
+    return stable_hash(payload, length=32)
+
+
+class StepCache:
+    """Directory-backed store of step outputs keyed by :func:`cache_key`.
+
+    ``max_entries`` and ``max_age`` (seconds) bound the cache; :meth:`prune`
+    applies them, evicting least recently used entries first, and runs
+    automatically after each write when either limit is set.
+    """
+
+    def __init__(self, directory: str | Path, *, max_entries: int | None = None, max_age: float | None = None) -> None:
+        self.directory = Path(directory).expanduser()
+        self.max_entries = max_entries
+        self.max_age = max_age
+        self.stats = CacheStats()
+        self._lock = threading.RLock()
+
+    def _entry_dir(self, key: str) -> Path:
+        if len(key) < 3 or not key.isalnum():
+            raise PipelineError(f"invalid cache key {key!r}", details={"key": key})
+        return self.directory / key[:2] / key
+
+    def __contains__(self, key: object) -> bool:
+        return isinstance(key, str) and (self._entry_dir(key) / META_FILE).exists()
+
+    def key_for(
+        self,
+        step: Step,
+        options: Mapping[str, Any],
+        inputs: Mapping[str, Table],
+        *,
+        workdir: str | Path | None = None,
+    ) -> str:
+        """:func:`cache_key` for running ``step`` with ``options`` on the ``inputs`` tables."""
+        return cache_key(step, options, input_fingerprints(inputs), workdir=workdir)
+
+    def get(self, key: str) -> Table | None:
+        """Cached table for ``key`` or ``None``; corrupt entries are dropped."""
+        entry_dir = self._entry_dir(key)
+        with self._lock:
+            if not (entry_dir / META_FILE).exists():
+                self.stats.misses += 1
+                return None
+            try:
+                table = read_table(entry_dir)
+                meta = read_json(entry_dir / META_FILE)
+            except PipelineError:
+                self.stats.errors += 1
+                self.stats.misses += 1
+                shutil.rmtree(entry_dir, ignore_errors=True)
+                return None
+            meta["accessed_at"] = time.time()
+            write_json(entry_dir / META_FILE, meta)
+            self.stats.hits += 1
+            return table
+
+    def put(self, key: str, table: Table, *, step: str, metadata: Mapping[str, Any] | None = None) -> CacheEntry:
+        """Store ``table`` under ``key`` (replacing any previous entry)."""
+        entry_dir = self._entry_dir(key)
+        with self._lock:
+            stored = write_table(table, entry_dir)
+            now = time.time()
+            meta = {
+                "key": key,
+                "step": step,
+                "created_at": now,
+                "accessed_at": now,
+                "rows": stored.rows,
+                "size_bytes": stored.bytes,
+                "version": CACHE_FORMAT_VERSION,
+                "metadata": dict(metadata or {}),
+            }
+            write_json(entry_dir / META_FILE, meta)
+            self.stats.writes += 1
+            if self.max_entries is not None or self.max_age is not None:
+                self.prune()
+            return self._entry_from_meta(meta, entry_dir)
