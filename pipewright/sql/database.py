@@ -85,3 +85,64 @@ class Database:
         """Names of the registered tables, sorted."""
         with self._lock:
             return sorted(self._tables)
+
+    def table(self, name: str) -> Table:
+        """The current contents of table ``name``."""
+        return self.lookup(name)[1]
+
+    def defaults(self, name: str) -> dict[str, Expr]:
+        """Column ``DEFAULT`` expressions declared for ``name`` by ``CREATE TABLE``."""
+        key, _ = self.lookup(name)
+        return self._defaults.get(key, {})
+
+    def snapshot(self) -> dict[str, Table]:
+        """A consistent copy of the name-to-table mapping."""
+        with self._lock:
+            return dict(self._tables)
+
+    def register(self, name: str, table: Table, *, replace: bool = True) -> None:
+        """Add ``table`` under ``name``; replacing an existing table drops its column defaults."""
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError("table name must be a non-empty string", details={"name": name})
+        if not isinstance(table, Table):
+            raise ConfigError(f"cannot register {type(table).__name__} as table {name!r}; expected a Table")
+        with self._lock:
+            existing = self._find(name)
+            if existing is not None:
+                if not replace:
+                    raise QueryError(f"table {name!r} already exists", details={"table": name})
+                self._drop(existing)
+            self._tables[name] = table
+
+    def unregister(self, name: str) -> Table:
+        """Remove table ``name`` and return it."""
+        with self._lock:
+            key, table = self.lookup(name)
+            self._drop(key)
+            return table
+
+    def _drop(self, key: str) -> None:
+        self._tables.pop(key, None)
+        self._defaults.pop(key, None)
+
+    def store(self, name: str, table: Table, defaults: dict[str, Expr] | None = None) -> None:
+        """Replace the contents of ``name``; ``defaults`` replaces its column defaults.
+
+        Used by the statement executor; ``defaults=None`` keeps the current ones.
+        """
+        with self._lock:
+            key = self._find(name) or name
+            self._tables[key] = table
+            if defaults is not None:
+                self._defaults[key] = defaults
+
+    # -- queries ------------------------------------------------------------------
+
+    def plan(self, sql: str, params: Any = None, *, optimized: bool | None = None) -> PlanNode:
+        """Plan a query without running it."""
+        statement = parse(sql)
+        if isinstance(statement, Explain):
+            statement = statement.statement
+        if not isinstance(statement, Query):
+            raise QueryError(f"only queries can be planned, not {type(statement).__name__.upper()}", source=sql, position=statement.pos)
+        return self._plan(statement, sql, params, self.optimize if optimized is None else optimized)
