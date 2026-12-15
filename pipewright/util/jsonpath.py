@@ -272,3 +272,80 @@ class _Parser:
         if bounds[2] == 0:
             raise self.error("slice step cannot be zero", start)
         return _Slice(*bounds)
+
+    def parse_string(self) -> str:
+        quote, start = self.text[self.pos], self.pos
+        self.pos += 1
+        out: list[str] = []
+        while self.pos < len(self.text):
+            ch = self.text[self.pos]
+            if ch == "\\" and self.pos + 1 < len(self.text):
+                out.append({"n": "\n", "t": "\t"}.get(self.text[self.pos + 1], self.text[self.pos + 1]))
+                self.pos += 2
+                continue
+            self.pos += 1
+            if ch == quote:
+                return "".join(out)
+            out.append(ch)
+        raise self.error("unterminated string", start)
+
+    def _logical(self, token: str, operand: Callable[[], Predicate], combine: Callable[[bool, Callable[[], bool]], bool]) -> Predicate:
+        left = operand()
+        while True:
+            self.skip_ws()
+            if self.peek(2) != token:
+                return left
+            self.pos += 2
+            right = operand()
+            left = (lambda a, b: lambda cur, root: combine(_truth(a(cur, root)), lambda: _truth(b(cur, root))))(left, right)
+
+    def parse_or(self) -> Predicate:
+        return self._logical("||", self.parse_and, lambda a, b: a or b())
+
+    def parse_and(self) -> Predicate:
+        return self._logical("&&", self.parse_not, lambda a, b: a and b())
+
+    def parse_not(self) -> Predicate:
+        self.skip_ws()
+        if self.peek() == "!" and self.peek(2) != "!=":
+            self.pos += 1
+            inner = self.parse_not()
+            return lambda cur, root: not _truth(inner(cur, root))
+        return self.parse_comparison()
+
+    def parse_comparison(self) -> Predicate:
+        left = self.parse_operand()
+        self.skip_ws()
+        for token, op in _COMPARISONS:
+            if self.text.startswith(token, self.pos):
+                self.pos += len(token)
+                right = self.parse_operand()
+                return lambda cur, root: _compare(op, left(cur, root), right(cur, root))
+        return left
+
+    def parse_operand(self) -> Predicate:
+        self.skip_ws()
+        ch = self.peek()
+        if ch in ("@", "$"):
+            self.pos += 1
+            selectors = self.parse_segments()
+            return lambda cur, root: _resolve(root if ch == "$" else cur, selectors, root)
+        if ch in ("'", '"'):
+            literal = self.parse_string()
+            return lambda cur, root: literal
+        if ch == "(":
+            self.pos += 1
+            inner = self.parse_or()
+            self.expect(")")
+            return inner
+        match = _NUMBER_RE.match(self.text, self.pos)
+        if match is not None:
+            self.pos = match.end()
+            text = match.group(0)
+            number = float(text) if any(c in text for c in ".eE") else int(text)
+            return lambda cur, root: number
+        for word, value in (("true", True), ("false", False), ("null", None)):
+            if self.text.startswith(word, self.pos):
+                self.pos += len(word)
+                return lambda cur, root, value=value: value
+        raise self.error("expected '@', '$', a literal or '(' in filter expression")
