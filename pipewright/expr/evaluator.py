@@ -274,3 +274,8 @@ class _Thunk:
 
     def __call__(self) -> Any:
         return self.evaluator.visit(self.node, self.row)
+
+
+def evaluate_tree(node: Node, row: Row | None = None, *, source: str | None = None) -> Any:
+    """Evaluate ``node`` once with a fresh :class:`Evaluator`."""
+    return Evaluator(source).evaluate(node, row)
