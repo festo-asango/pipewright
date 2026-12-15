@@ -95,3 +95,29 @@ def pattern_to_regex(pattern: str, *, case_sensitive: bool = False, collapsed: b
         parts.append(token if count == 1 else f"{token}{{{count}}}")
         i += count
     return "".join(parts)
+
+
+def semantic_type(value: str) -> str:
+    """Best-guess semantic class of a string (``email``, ``uuid``, ``iso_date``...) or ``"text"``."""
+    stripped = value.strip()
+    if not stripped:
+        return "blank"
+    for label, regex in _SEMANTIC_PATTERNS:
+        if regex.match(stripped):
+            return label
+    return "text"
+
+
+def top_patterns(values: Iterable[str], k: int = 10, *, collapse: bool = False, case_sensitive: bool = False) -> list[tuple[str, int]]:
+    """The ``k`` most frequent patterns with their counts (ties by first appearance)."""
+    counts: Counter[str] = Counter()
+    for value in values:
+        counts[pattern_of(value, case_sensitive=case_sensitive, collapse=collapse)] += 1
+    return counts.most_common(k)
+
+
+def semantic_summary(values: Iterable[str]) -> dict[str, int]:
+    """Counts of :func:`semantic_type` labels, most frequent first."""
+    counts: Counter[str] = Counter(semantic_type(v) for v in values)
+    return dict(counts.most_common())
+
