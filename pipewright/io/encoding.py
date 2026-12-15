@@ -159,3 +159,9 @@ def writer_encoding(encoding: str, *, bom: bool = False, appending: bool = False
             raise ConfigError(f"cannot write a byte-order mark for {name} on a {sys.byteorder}-endian platform")
         return generic
     return name
+
+
+def is_unicode(encoding: str) -> bool:
+    """True for UTF-8/16/32 codecs, which can represent every character."""
+    name = normalize_encoding(encoding)
+    return name == AUTO or name in _UNICODE_FAMILIES
