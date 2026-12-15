@@ -196,3 +196,76 @@ def clamp(x: Any, low: Any, high: Any) -> Any:
     if gt(x, high):
         return high
     return x
+
+
+def _trig(name: str, fn: Any, domain: tuple[float, float] | None = None) -> None:
+    """Register a one-argument float function; inputs outside ``domain`` give null."""
+
+    def apply(x: Any) -> float | None:
+        value = float(_number(x, name))
+        if domain is not None and not domain[0] <= value <= domain[1]:
+            return None
+        return fn(value)
+
+    apply.__name__ = name
+    apply.__doc__ = f"{name}(x) on floats" + (f"; null outside [{domain[0]}, {domain[1]}]." if domain else ".")
+    scalar(name, "x:number", returns=DataType.FLOAT, category="math")(apply)
+
+
+for _name, _fn in (("sin", math.sin), ("cos", math.cos), ("tan", math.tan), ("atan", math.atan)):
+    _trig(_name, _fn)
+_trig("asin", math.asin, (-1.0, 1.0))
+_trig("acos", math.acos, (-1.0, 1.0))
+_trig("degrees", math.degrees)
+_trig("radians", math.radians)
+
+
+@scalar("atan2", "y:number", "x:number", returns=DataType.FLOAT, category="math")
+def atan2(y: Any, x: Any) -> float:
+    """Angle in radians between the positive x axis and the point ``(x, y)``."""
+    return math.atan2(float(_number(y, "atan2")), float(_number(x, "atan2")))
+
+
+@scalar("cbrt", "x:number", returns=DataType.FLOAT, category="math")
+def cbrt(x: Any) -> float:
+    """Real cube root (defined for negative numbers too)."""
+    value = float(_number(x, "cbrt"))
+    root = abs(value) ** (1.0 / 3.0)
+    nearest = round(root)
+    if nearest**3 == abs(value):
+        root = float(nearest)
+    return math.copysign(root, value)
+
+
+@scalar("width_bucket", "x:number", "low:number", "high:number", "buckets:int", returns=DataType.INT, category="math")
+def width_bucket(x: Any, low: Any, high: Any, buckets: Any) -> int:
+    """Histogram bucket (1..``buckets``) of ``x`` for equal-width buckets over ``[low, high)``.
+
+    Values below ``low`` give 0 and values at or above ``high`` give ``buckets + 1``.
+    """
+    count = int(buckets)
+    lower, upper, value = float(low), float(high), float(_number(x, "width_bucket"))
+    if count <= 0:
+        raise ExpressionError(f"width_bucket() needs a positive bucket count, got {buckets!r}")
+    if lower >= upper:
+        raise ExpressionError("width_bucket() lower bound must be below the upper bound")
+    if value < lower:
+        return 0
+    if value >= upper:
+        return count + 1
+    return int((value - lower) / (upper - lower) * count) + 1
+
+
+@scalar("pi", returns=DataType.FLOAT, category="math")
+def pi() -> float:
+    """The constant π."""
+    return math.pi
+
+
+@scalar("random", "low:number?", "high:number?", returns=DataType.FLOAT, category="math", deterministic=False, aliases=("rand",))
+def random(low: Any = None, high: Any = None) -> float:
+    """Uniform random float in ``[0, 1)``, or in ``[low, high)`` when bounds are given."""
+    if low is None:
+        return _random.random()
+    upper = 1.0 if high is None else float(high)
+    return _random.uniform(float(low), upper)
