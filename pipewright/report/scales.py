@@ -89,3 +89,68 @@ def nice_ticks(low: float, high: float, max_ticks: int = 6, *, include_zero: boo
         start = math.floor(low / step + 1e-9) * step
         stop = math.ceil(high / step - 1e-9) * step
     return Ticks(_clean(start, step), _clean(stop, step), step)
+
+
+class LinearScale:
+    """Map a numeric domain linearly onto an output range (pixels or cells)."""
+
+    def __init__(self, domain: tuple[float, float], output: tuple[float, float], *, clamp: bool = False) -> None:
+        low, high = domain
+        if low == high:
+            low, high = low - 1, high + 1
+        self.domain = (float(low), float(high))
+        self.range = (float(output[0]), float(output[1]))
+        self.clamp = clamp
+
+    @classmethod
+    def nice(
+        cls, values: Iterable[float], output: tuple[float, float], *, max_ticks: int = 6, include_zero: bool = False
+    ) -> tuple["LinearScale", Ticks]:
+        """Scale whose domain is widened to nice tick bounds around ``values``."""
+        finite = [float(v) for v in values if not is_null(v) and math.isfinite(float(v))]
+        if not finite:
+            finite = [0.0, 1.0]
+        ticks = nice_ticks(min(finite), max(finite), max_ticks, include_zero=include_zero)
+        return cls((ticks.start, ticks.stop), output), ticks
+
+    def __call__(self, value: float) -> float:
+        d0, d1 = self.domain
+        r0, r1 = self.range
+        t = (float(value) - d0) / (d1 - d0)
+        if self.clamp:
+            t = min(1.0, max(0.0, t))
+        return r0 + t * (r1 - r0)
+
+
+class BandScale:
+    """Evenly spaced bands for categorical axes (bar charts).
+
+    ``padding`` is the fraction of each step left empty between bands and
+    ``outer`` the fraction of a step kept free at both ends.
+    """
+
+    def __init__(self, categories: Sequence[Any], output: tuple[float, float], *, padding: float = 0.2, outer: float = 0.1) -> None:
+        if not 0 <= padding < 1:
+            raise ConfigError("band padding must be in [0, 1)", details={"padding": padding})
+        self.categories = list(categories)
+        self.index = {self._key(c): i for i, c in enumerate(self.categories)}
+        start, stop = output
+        count = max(len(self.categories), 1)
+        self.step = (stop - start) / (count + 2 * outer - padding) if count else 0.0
+        self.bandwidth = self.step * (1 - padding)
+        self.start = start + self.step * outer
+
+    @staticmethod
+    def _key(category: Any) -> Any:
+        return category if isinstance(category, (str, int, float)) else repr(category)
+
+    def __call__(self, category: Any) -> float:
+        """Start position of the band for ``category``."""
+        try:
+            position = self.index[self._key(category)]
+        except KeyError:
+            raise ConfigError(f"unknown category {category!r}") from None
+        return self.start + position * self.step
+
+    def center(self, category: Any) -> float:
+        return self(category) + self.bandwidth / 2
