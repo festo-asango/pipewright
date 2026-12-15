@@ -151,3 +151,8 @@ class Derive(TableTransform):
         for definition, hint in zip(self.definitions, hints):
             schema = schema.replace(_field(schema, definition.name, hint))
         return schema
+
+
+def _field(schema: Schema, name: str, dtype: DataType) -> Field:
+    existing = schema.get(name)
+    return existing.with_type(dtype).with_nullable(True) if existing else Field(name, dtype)
