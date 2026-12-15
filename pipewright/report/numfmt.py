@@ -356,3 +356,13 @@ def format_significant(value: Number, digits: int = 3, *, style: NumberStyle | s
     places = max(0, digits - 1 - exponent)
     rounded = round_decimal(exact, digits - 1 - exponent)
     return _assemble(rounded, places, resolved, grouping=True, sign=False, trim=True, min_decimals=0)
+
+
+def decimals_for_step(step: float, extra: int = 0) -> int:
+    """Number of decimals needed to tell values ``step`` apart (used for axis ticks)."""
+    if step <= 0 or not math.isfinite(step):
+        return 0
+    exact = to_decimal(float(step)).normalize()
+    exponent = exact.as_tuple().exponent
+    places = -exponent if isinstance(exponent, int) and exponent < 0 else 0
+    return min(places + extra, 12)
