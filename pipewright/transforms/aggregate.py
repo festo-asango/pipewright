@@ -91,3 +91,40 @@ class Aggregate(TableTransform):
         check_unique([*self.by, *(s.output for s in self.specs), *([grouping_column] if grouping_column else [])], "aggregate")
 
     # -- schema -----------------------------------------------------------
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        fields: list[Field] = []
+        for key in self.by:
+            field = input_schema.field(key)
+            if self.rollup:
+                field = field.with_nullable(True)
+                if self.rollup_label is not None and field.dtype not in (DataType.STRING, DataType.ANY):
+                    field = field.with_type(DataType.ANY)
+            fields.append(field)
+        for spec in self.specs:
+            bound = spec.bind(input_schema)
+            fields.append(Field(spec.output, bound.output_type(input_schema)))
+        if self.grouping_column:
+            fields.append(Field(self.grouping_column, DataType.INT, nullable=False))
+        schema = Schema(fields)
+        if self.having is not None:
+            self.having.bind(schema)
+        return schema
+
+    # -- execution --------------------------------------------------------
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = self.output_schema(table.schema)
+        specs = [spec.bind(table.schema) for spec in self.specs]
+        groups = self._accumulate(table, specs)
+        if self.rollup:
+            rows = self._rollup_rows(groups, specs)
+        else:
+            rows = [self._row(group, 0) for group in groups.values()]
+        if self.sort and self.by:
+            rows = sort_rows(rows, parse_sort_keys(self.by, nulls="last"))
+        schema = self._refine(schema, rows)
+        if self.having is not None:
+            having = self.having.bind(schema)
+            rows = [row for index, row in enumerate(rows) if having.test(row, index)]
+        return Table(schema, rows, validate=False)
