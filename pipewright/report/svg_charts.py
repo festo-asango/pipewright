@@ -69,3 +69,98 @@ def describe(spec: ChartSpec) -> str:
         show = _formatter(spec)
         text += f" Values range from {show(min(values))} to {show(max(values))}."
     return text
+
+
+class _Chart:
+    """Shared layout state for one chart being drawn."""
+
+    def __init__(self, spec: ChartSpec, width: int, height: int, prefix: str) -> None:
+        if len(spec.series) > MAX_SERIES:
+            raise ConfigError(f"charts support at most {MAX_SERIES} series", details={"series": len(spec.series)})
+        self.spec = spec
+        self.width = width
+        self.height = height
+        self.svg = root(width, height, spec.title, describe(spec), prefix)
+        self.show = _formatter(spec)
+        self.top = 14.0
+        if spec.title:
+            self.svg.add(Element("text", spec.title, class_="pw-title", x=16, y=24))
+            self.top += 26
+
+    def add_legend(self, names: list[str], colours: list[str | None], *, left: float = 16) -> None:
+        if len(names) < 2:
+            return
+        available = self.width - left - 16
+        self.svg.add(legend(names, colours, left, self.top + 10, available))
+        self.top += legend_height(names, available) + 4
+
+    def frame(self, left: float, bottom: float, right: float = 16.0) -> Frame:
+        frame = Frame(left, self.top + 6, self.width - left - right, self.height - self.top - 6 - bottom)
+        if frame.width < 40 or frame.height < 40:
+            raise ConfigError("chart is too small for its labels", details={"width": self.width, "height": self.height})
+        return frame
+
+    def tick_labels(self, ticks: Ticks) -> list[str]:
+        if self.spec.value_format:
+            return [self.show(v) for v in ticks.values]
+        return ticks.labels(compact=True)
+
+
+def _colours(series: list[Series]) -> list[str | None]:
+    return [s.color for s in series]
+
+
+def _bar(spec: ChartSpec, width: int, height: int, prefix: str) -> Element:
+    chart = _Chart(spec, width, height, prefix)
+    chart.add_legend([s.name for s in spec.series], _colours(spec.series))
+    low, high = spec.value_range()
+    if low < 0 and len(spec.series) == 1:
+        low -= (high - low) * 0.08  # room for value labels below negative bars
+    ticks = nice_ticks(low, high, 6, include_zero=True)
+    labels = chart.tick_labels(ticks)
+    label_room = max(estimate_width(t) for t in labels) + 14 + (20 if spec.y_label else 0)
+    if spec.horizontal:
+        return _horizontal_bars(chart, ticks, labels)
+    bottom = 30.0 + (20 if spec.x_label else 0)
+    frame = chart.frame(label_room, bottom)
+    band = BandScale(spec.categories, (frame.left, frame.right), padding=0.25)
+    extra = category_axis(band, frame)[1]
+    if extra:
+        # Rotated labels hang below the axis and to the left of their bar.
+        label_room = max(label_room, extra * 1.19 - band.step / 2 + 8)
+        frame = chart.frame(label_room, bottom + extra)
+        band = BandScale(spec.categories, (frame.left, frame.right), padding=0.25)
+    y = LinearScale((ticks.start, ticks.stop), (frame.bottom, frame.top))
+    svg = chart.svg
+    svg.add(value_axis(y, ticks, frame, labels=labels))
+    svg.add(category_axis(band, frame)[0])
+    bars = Element("g", class_="pw-bars")
+    count = len(spec.series)
+    inner = band.bandwidth if spec.stacked else band.bandwidth / count
+    gap = 2.0 if count > 1 and not spec.stacked else 0.0
+    for i, category in enumerate(spec.categories):
+        base = 0.0
+        last_stacked = max((j for j, s in enumerate(spec.series) if s.values[i]), default=-1)
+        for j, series in enumerate(spec.series):
+            value = series.values[i]
+            if value is None:
+                continue
+            x = band(category) + (0 if spec.stacked else j * inner)
+            start, end = (base, base + value) if spec.stacked else (0.0, value)
+            y0, y1 = y(start), y(end)
+            top, size = min(y0, y1), abs(y0 - y1)
+            radius = 4.0 if not spec.stacked or j == last_stacked else 0.0
+            path = rounded_bar(x + gap / 2, top, max(inner - gap, 1.0), size, radius=radius, end="top" if value >= 0 else "bottom")
+            label = f"{category} · {series.name}: {chart.show(value)}" if count > 1 else f"{category}: {chart.show(value)}"
+            bars.add(Element("path", d=path, **mark("bar", j, series.color)).add(tooltip(label)))
+            if spec.stacked:
+                base += value
+        if count == 1 and len(spec.categories) <= 16 and spec.series[0].values[i] is not None:
+            value = spec.series[0].values[i]
+            assert value is not None
+            ty = y(value) - 6 if value >= 0 else y(value) + 14
+            bars.add(Element("text", chart.show(value), class_="pw-value", x=band.center(category), y=ty, text_anchor="middle"))
+    svg.add(bars)
+    svg.add(axis_line(frame, y(0.0)))
+    svg.extend(axis_titles(frame, spec.x_label, spec.y_label, height=height))
+    return svg
