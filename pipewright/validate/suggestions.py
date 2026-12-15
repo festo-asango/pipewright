@@ -74,3 +74,113 @@ class SuggestOptions:
         if unknown:
             raise ConfigError(f"unknown suggest option(s): {', '.join(unknown)}", details={"allowed": sorted(known)})
         return cls(**dict(value))
+
+
+@dataclasses.dataclass
+class Suggestion:
+    """A proposed rule with the evidence behind it."""
+
+    rule: Rule
+    reason: str
+    confidence: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"rule": self.rule.to_config(), "reason": self.reason, "confidence": round(self.confidence, 3)}
+
+
+def suggest(profile: TableProfile, options: SuggestOptions | Mapping[str, Any] | None = None) -> list[Suggestion]:
+    """All suggestions for ``profile``, table rules first, then column by column."""
+    opts = SuggestOptions.from_mapping(options)
+    found: list[Suggestion] = []
+    if opts.include_row_count and profile.row_count > 0:
+        found.append(_make({"type": "row_count", "min": 1, "severity": opts.severity},
+                           f"the profiled table had {profile.row_count} rows", 0.9))
+    for column in profile:
+        found.extend(_column_suggestions(column, opts))
+    return found
+
+
+def suggest_rules(
+    profile: TableProfile,
+    options: SuggestOptions | Mapping[str, Any] | None = None,
+    *,
+    name: str | None = None,
+    min_confidence: float = 0.0,
+) -> Suite:
+    """Suite of the suggestions with at least ``min_confidence``."""
+    suite = Suite(name=name or f"suggested:{profile.name or 'table'}",
+                  description="rules suggested from a data profile")
+    for item in suggest(profile, options):
+        if item.confidence >= min_confidence:
+            suite.add(item.rule)
+    return suite
+
+
+def suggest_for_table(
+    table: Table,
+    options: SuggestOptions | Mapping[str, Any] | None = None,
+    *,
+    profile_options: ProfileOptions | Mapping[str, Any] | None = None,
+    name: str | None = None,
+) -> Suite:
+    """Profile ``table`` and return the suggested suite."""
+    profile_opts = ProfileOptions.from_mapping(profile_options)
+    if profile_opts.top_k < 50:
+        profile_opts = dataclasses.replace(profile_opts, top_k=50)
+    return suggest_rules(profile_table(table, profile_opts, name=name), options, name=name)
+
+
+def draft_contract(
+    profile: TableProfile,
+    dataset: str,
+    options: SuggestOptions | Mapping[str, Any] | None = None,
+    *,
+    owner: str | None = None,
+    version: str = "0.1.0",
+    min_confidence: float = 0.5,
+) -> Contract:
+    """Draft a data contract from a profile.
+
+    Column-level suggestions become field constraints (``nullable = false``,
+    ``unique``, ``min``/``max``, ``allowed``, ``pattern``, lengths); other
+    suggestions (row count, completeness, type checks) become contract rules.
+    The draft is meant to be reviewed and saved with :meth:`Contract.save`.
+    """
+    opts = SuggestOptions.from_mapping(options)
+    nullable = {column.name: column.nulls > 0 or column.count == 0 for column in profile}
+    constraints: dict[str, dict[str, Any]] = {}
+    rules: list[Rule] = []
+    for item in suggest(profile, opts):
+        if item.confidence < min_confidence:
+            continue
+        config = item.rule.to_config()
+        column = config.get("column")
+        spec = constraints.setdefault(column, {}) if column else {}
+        kind = config["type"]
+        if kind == "not_null" and column:
+            nullable[column] = False
+        elif kind == "unique" and column:
+            spec["unique"] = True
+        elif kind == "range" and column:
+            spec.update({k: config[k] for k in ("min", "max") if k in config})
+        elif kind == "allowed_values" and column:
+            spec["allowed"] = config["values"]
+        elif kind == "regex" and column:
+            spec["pattern"] = config["pattern"]
+        elif kind == "length" and column:
+            spec.update({"min_length": config.get("min"), "max_length": config.get("max")})
+        else:
+            rules.append(item.rule)
+    fields = [
+        Field(column.name, DataType.parse(column.dtype), nullable=nullable[column.name])
+        for column in profile
+    ]
+    return Contract(
+        dataset=dataset,
+        schema=Schema(fields),
+        version=version,
+        owner=owner,
+        description=f"drafted from a profile of {profile.row_count} rows",
+        constraints={name: spec for name, spec in constraints.items() if spec},
+        rules=rules,
+    )
