@@ -67,3 +67,75 @@ def to_ascii(text: str, replacement: str = "") -> str:
 def collapse_whitespace(text: str) -> str:
     """Replace every run of whitespace with a single space and trim the ends."""
     return " ".join(text.split())
+
+
+def split_words(text: str) -> list[str]:
+    """Split identifiers or prose into words for case conversion.
+
+    Boundaries are non-alphanumeric characters, lower-to-upper changes, the
+    end of an acronym (``"HTTPServer"`` -> ``HTTP``, ``Server``) and
+    letter/digit changes; apostrophes inside words are dropped (``"don't"``).
+    """
+    text = re.sub(r"(?<=\w)['’](?=\w)", "", text)
+    words: list[str] = []
+    current: list[str] = []
+    previous = ""
+
+    def flush() -> None:
+        if current:
+            words.append("".join(current))
+            current.clear()
+
+    for ch in text:
+        if current and unicodedata.combining(ch):
+            current.append(ch)
+            continue
+        if ch.isdigit():
+            kind = "digit"
+        elif ch.isupper():
+            kind = "upper"
+        elif ch.isalpha():
+            kind = "lower"
+        else:
+            flush()
+            previous = ""
+            continue
+        if current:
+            if (kind == "digit") != (previous == "digit"):
+                flush()
+            elif kind == "upper" and previous == "lower":
+                flush()
+            elif kind == "lower" and previous == "upper" and len(current) > 1:
+                last = current.pop()
+                flush()
+                current.append(last)
+        current.append(ch)
+        previous = kind
+    flush()
+    return words
+
+
+def snake_case(text: str) -> str:
+    """``"Hello World"`` -> ``"hello_world"``."""
+    return "_".join(word.lower() for word in split_words(text))
+
+
+def kebab_case(text: str) -> str:
+    """``"Hello World"`` -> ``"hello-world"``."""
+    return "-".join(word.lower() for word in split_words(text))
+
+
+def constant_case(text: str) -> str:
+    """``"Hello World"`` -> ``"HELLO_WORLD"``."""
+    return "_".join(word.upper() for word in split_words(text))
+
+
+def pascal_case(text: str) -> str:
+    """``"hello world"`` -> ``"HelloWorld"``."""
+    return "".join(word[:1].upper() + word[1:].lower() for word in split_words(text))
+
+
+def camel_case(text: str) -> str:
+    """``"hello world"`` -> ``"helloWorld"``."""
+    pascal = pascal_case(text)
+    return pascal[:1].lower() + pascal[1:]
