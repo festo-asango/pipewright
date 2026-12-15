@@ -287,3 +287,48 @@ class TableProfile:
                 parts.append(f"pattern {profile.patterns[0][0]!r}")
             lines.append(f"  {profile.name.ljust(width)}  " + "  ".join(parts))
         return "\n".join(lines)
+
+
+def profile_column(
+    name: str,
+    values: Sequence[Any],
+    dtype: DataType | str = DataType.ANY,
+    options: ProfileOptions | Mapping[str, Any] | None = None,
+) -> ColumnProfile:
+    """Profile a single column of values."""
+    opts = ProfileOptions.from_mapping(options)
+    dtype = DataType.parse(dtype)
+    present = [v for v in values if not is_null(v)]
+    counts: Counter[Any] = Counter()
+    originals: dict[Any, Any] = {}
+    type_counts: Counter[str] = Counter()
+    for value in present:
+        key = hashable(value)
+        counts[key] += 1
+        originals.setdefault(key, value)
+        type_counts[type_of(value).value] += 1
+    resolved = dtype if dtype is not DataType.ANY else infer_type(present)
+    profile = ColumnProfile(
+        name=name,
+        dtype=(resolved if resolved is not DataType.NULL else DataType.ANY).value,
+        count=len(values),
+        nulls=len(values) - len(present),
+        distinct=len(counts),
+        top_values=[(originals[k], c) for k, c in counts.most_common(opts.top_k)] if opts.top_k else [],
+        value_types=dict(type_counts.most_common()),
+    )
+    if present:
+        low = high = present[0]
+        for value in present[1:]:
+            if compare_values(value, low) < 0:
+                low = value
+            if compare_values(value, high) > 0:
+                high = value
+        profile.min, profile.max = low, high
+    numbers = [as_float(v) for v in present]
+    if present and all(n is not None for n in numbers):
+        _numeric_profile(profile, [n for n in numbers if n is not None], opts)
+    texts = [v for v in present if isinstance(v, str)]
+    if texts and len(texts) == len(present):
+        _text_profile(profile, texts, opts)
+    return profile
