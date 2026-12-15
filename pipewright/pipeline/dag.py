@@ -81,3 +81,65 @@ class DAG:
         for downstream in self._down.pop(node):
             self._up[downstream].remove(node)
         del self._index[node]
+
+    def copy(self) -> "DAG":
+        return DAG(self.nodes, self.edges)
+
+    # -- basic queries ------------------------------------------------------
+
+    def _require(self, node: str) -> None:
+        if node not in self._index:
+            hint = suggest(node, self._index)
+            message = f"unknown step {node!r}"
+            if hint:
+                message += f"; did you mean {hint!r}?"
+            raise PipelineError(message, details={"step": node})
+
+    @property
+    def nodes(self) -> list[str]:
+        return list(self._index)
+
+    @property
+    def edges(self) -> list[tuple[str, str]]:
+        return [(up, node) for node in self._index for up in self._up[node]]
+
+    def __contains__(self, node: object) -> bool:
+        return node in self._index
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._index)
+
+    def __len__(self) -> int:
+        return len(self._index)
+
+    def __repr__(self) -> str:
+        return f"<DAG {len(self)} nodes, {len(self.edges)} edges>"
+
+    def upstream(self, node: str) -> list[str]:
+        """Direct dependencies of ``node``."""
+        self._require(node)
+        return list(self._up[node])
+
+    def downstream(self, node: str) -> list[str]:
+        """Steps that consume ``node`` directly."""
+        self._require(node)
+        return list(self._down[node])
+
+    def roots(self) -> list[str]:
+        return [n for n in self._index if not self._up[n]]
+
+    def leaves(self) -> list[str]:
+        return [n for n in self._index if not self._down[n]]
+
+    def _walk(self, starts: Iterable[str], adjacency: dict[str, list[str]]) -> set[str]:
+        seen: set[str] = set()
+        stack = []
+        for start in starts:
+            self._require(start)
+            stack.extend(adjacency[start])
+        while stack:
+            node = stack.pop()
+            if node not in seen:
+                seen.add(node)
+                stack.extend(adjacency[node])
+        return seen
