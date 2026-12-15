@@ -109,3 +109,72 @@ class Bin(TableTransform):
         self.right = bool(right)
         self.clamp = bool(clamp)
         self.precision = check_int(precision, "precision", minimum=0) or 0
+
+    def _label_type(self) -> DataType:
+        if self.labels == "index":
+            return DataType.INT
+        if isinstance(self.labels, (list, tuple)):
+            types = {type(label) for label in self.labels}
+            if types <= {int}:
+                return DataType.INT
+            return DataType.STRING if types <= {str} else DataType.ANY
+        return DataType.STRING
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        require_dtype(input_schema, self.column, NUMERIC_TYPES | {DataType.BOOL}, "bin")
+        return input_schema.replace(Field(self.output, self._label_type()))
+
+    def compute_edges(self, values: Sequence[float]) -> list[float]:
+        if self.edges is not None:
+            return self.edges
+        if not values:
+            return []
+        assert self.bins is not None
+        return equal_width_edges(values, self.bins) if self.method == "equal_width" else quantile_edges(values, self.bins)
+
+    def labels_for(self, edges: Sequence[float]) -> list[Any]:
+        count = len(edges) - 1
+        if self.labels == "index":
+            return list(range(count))
+        if isinstance(self.labels, (list, tuple)):
+            if len(self.labels) != count:
+                raise TransformError(
+                    f"bin produced {count} bins (duplicate quantile edges were merged) but {len(self.labels)} labels were given"
+                )
+            return list(self.labels)
+        result = []
+        for i, (low, high) in enumerate(zip(edges, edges[1:])):
+            a, b = _format_edge(low, self.precision), _format_edge(high, self.precision)
+            if self.right:
+                result.append(f"{'[' if i == 0 else '('}{a}, {b}]")
+            else:
+                result.append(f"[{a}, {b}{']' if i == count - 1 else ')'}")
+        return result
+
+    def locate(self, value: float, edges: Sequence[float]) -> int | None:
+        """Index of the bin containing ``value`` (``None`` if outside)."""
+        count = len(edges) - 1
+        if value < edges[0] or value > edges[-1]:
+            if not self.clamp:
+                return None
+            return 0 if value < edges[0] else count - 1
+        if self.right:
+            index = bisect.bisect_left(edges, value) - 1
+            return max(index, 0)
+        index = bisect.bisect_right(edges, value) - 1
+        return min(index, count - 1)
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = self.output_schema(table.schema)
+        numbers = [float(row[self.column]) for row in table.rows if not is_null(row[self.column])]
+        edges = self.compute_edges(numbers)
+        labels = self.labels_for(edges) if edges else []
+        names = schema.names
+        rows: list[Row] = []
+        for row in table.rows:
+            value = row[self.column]
+            out = dict(row)
+            index = None if is_null(value) or not edges else self.locate(float(value), edges)
+            out[self.output] = None if index is None else labels[index]
+            rows.append({n: out[n] for n in names})
+        return Table(schema, rows, validate=False)
