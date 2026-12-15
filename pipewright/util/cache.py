@@ -1,0 +1,156 @@
+"""In-memory and on-disk caches.
+
+* :class:`LRUCache`: thread-safe least-recently-used cache with optional expiry.
+* :func:`memoize`: caches function results, with a pluggable key function.
+* :class:`DiskCache`: JSON or pickle files under a directory, keyed by
+  :func:`~pipewright.core.ids.stable_hash`, surviving process restarts.
+"""
+
+from __future__ import annotations
+
+import collections
+import contextlib
+import dataclasses
+import functools
+import json
+import math
+import os
+import pickle
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Generic, Hashable, Iterator, TypeVar
+
+from ..core.errors import ConfigError
+from ..core.ids import stable_hash
+from .fs import atomic_write
+
+__all__ = ["CacheStats", "DiskCache", "LRUCache", "make_key", "memoize"]
+
+K = TypeVar("K", bound=Hashable)
+V = TypeVar("V")
+F = TypeVar("F", bound=Callable[..., Any])
+
+_MISSING = object()
+# What reading a truncated, foreign or corrupt entry file can raise.
+_UNREADABLE = (OSError, ValueError, KeyError, TypeError, EOFError, pickle.UnpicklingError)
+
+
+@dataclasses.dataclass
+class CacheStats:
+    """Counters describing cache effectiveness."""
+
+    hits: int = 0
+    misses: int = 0
+    evictions: int = 0
+    expirations: int = 0
+    size: int = 0
+    maxsize: int | None = None
+
+    @property
+    def hit_rate(self) -> float:
+        """Fraction of lookups that were hits (0 when there were none)."""
+        total = self.hits + self.misses
+        return self.hits / total if total else 0.0
+
+
+class LRUCache(Generic[K, V]):
+    """Thread-safe least-recently-used cache.
+
+    ``maxsize`` bounds the entry count and ``ttl`` gives entries a default
+    lifetime in seconds (``None`` means unbounded / never expires).  Expired
+    entries are dropped lazily on access and by :meth:`purge_expired`.
+    """
+
+    def __init__(self, maxsize: int | None = 128, ttl: float | None = None, *, clock: Callable[[], float] = time.monotonic) -> None:
+        if maxsize is not None and maxsize < 1:
+            raise ConfigError("cache maxsize must be at least 1 (or None for unbounded)", details={"maxsize": maxsize})
+        if ttl is not None and ttl <= 0:
+            raise ConfigError("cache ttl must be positive", details={"ttl": ttl})
+        self.maxsize = maxsize
+        self.ttl = ttl
+        self._clock = clock
+        self._data: collections.OrderedDict[K, tuple[V, float | None]] = collections.OrderedDict()
+        self._lock = threading.RLock()
+        self._stats = CacheStats(maxsize=maxsize)
+
+    def _expired(self, expires: float | None, now: float) -> bool:
+        return expires is not None and now >= expires
+
+    def get(self, key: K, default: Any = None) -> V | Any:
+        """Return the cached value (marking it recently used) or ``default``."""
+        with self._lock:
+            entry = self._data.get(key, _MISSING)
+            if entry is _MISSING:
+                self._stats.misses += 1
+                return default
+            value, expires = entry  # type: ignore[misc]
+            if self._expired(expires, self._clock()):
+                del self._data[key]
+                self._stats.expirations += 1
+                self._stats.misses += 1
+                return default
+            self._data.move_to_end(key)
+            self._stats.hits += 1
+            return value
+
+    def set(self, key: K, value: V, ttl: float | None | object = _MISSING) -> None:
+        """Store ``value``; ``ttl`` overrides the cache default for this entry (``None`` = no expiry)."""
+        lifetime = self.ttl if ttl is _MISSING else ttl
+        if lifetime is not None and lifetime <= 0:  # type: ignore[operator]
+            raise ConfigError("entry ttl must be positive", details={"ttl": lifetime})
+        with self._lock:
+            expires = None if lifetime is None else self._clock() + lifetime  # type: ignore[operator]
+            self._data[key] = (value, expires)
+            self._data.move_to_end(key)
+            if self.maxsize is not None:
+                while len(self._data) > self.maxsize:
+                    self._data.popitem(last=False)
+                    self._stats.evictions += 1
+
+    def get_or_set(self, key: K, factory: Callable[[], V], ttl: float | None | object = _MISSING) -> V:
+        """Return the cached value or compute, store and return ``factory()``.
+
+        The factory runs while the cache lock is held, so concurrent callers
+        asking for the same key compute it only once.
+        """
+        with self._lock:
+            value = self.get(key, _MISSING)
+            if value is _MISSING:
+                value = factory()
+                self.set(key, value, ttl)
+            return value  # type: ignore[return-value]
+
+    def delete(self, key: K) -> bool:
+        """Remove ``key``; returns whether it was present."""
+        with self._lock:
+            return self._data.pop(key, _MISSING) is not _MISSING
+
+    def clear(self) -> None:
+        """Remove every entry (statistics are kept)."""
+        with self._lock:
+            self._data.clear()
+
+    def purge_expired(self) -> int:
+        """Drop all expired entries now and return how many were removed."""
+        with self._lock:
+            now = self._clock()
+            stale = [key for key, (_, expires) in self._data.items() if self._expired(expires, now)]
+            for key in stale:
+                del self._data[key]
+            self._stats.expirations += len(stale)
+            return len(stale)
+
+    def stats(self) -> CacheStats:
+        """A copy of the current counters."""
+        with self._lock:
+            return dataclasses.replace(self._stats, size=len(self._data))
+
+    def __contains__(self, key: object) -> bool:
+        with self._lock:
+            entry = self._data.get(key)  # type: ignore[call-overload]
+            return entry is not None and not self._expired(entry[1], self._clock())
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._data)
