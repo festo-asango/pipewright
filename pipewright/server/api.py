@@ -101,3 +101,29 @@ class Api:
         ):
             router.add(method, path, handler)
         return router
+
+    def health(self, request: Request) -> Response:
+        return Response.json(
+            {
+                "status": "ok",
+                "version": __version__,
+                "uptime": round(time.time() - self.started, 3),
+                "active_runs": len(self.runs.list(active_only=True)),
+                "event_subscribers": self.hub.subscriber_count,
+            }
+        )
+
+    def components(self, request: Request) -> Response:
+        """Names, aliases and modules; classes are imported only with ``?details=1``."""
+        ensure_builtin_components()
+        kind = request.arg("kind")
+        if kind is not None and kind not in ALL_REGISTRIES:
+            raise HTTPError(400, f"unknown component kind {kind!r}", code="bad_parameter", details={"kinds": sorted(ALL_REGISTRIES)})
+        details = request.arg("details", False, _flag)
+        kinds = [kind] if kind else sorted(ALL_REGISTRIES)
+        entries = [
+            describe_entry(k, ALL_REGISTRIES[k], name, load=details)
+            for k in kinds
+            for name in ALL_REGISTRIES[k].names()
+        ]
+        return Response.json({"components": entries, "count": len(entries)})
