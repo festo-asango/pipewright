@@ -451,3 +451,43 @@ class Shift(_WindowShortcut):
             for c in self.columns
         }
         self._window = Window(specs, partition_by, order_by)
+
+
+@TRANSFORMS.register("cumulative", aliases=("running",))
+class Cumulative(_WindowShortcut):
+    """Running aggregates such as cumulative sums; outputs ``<column>_cum_<op>``."""
+
+    name = "cumulative"
+
+    def __init__(self, columns: str | Sequence[str], ops: str | Sequence[str] = "sum", partition_by: Any = None, order_by: Any = None) -> None:
+        self.columns = as_list(columns, "columns", allow_empty=False)
+        self.ops = as_list(ops, "ops", allow_empty=False)
+        self.partition_by, self.order_by = partition_by, order_by
+        specs = {f"{c}_cum_{op}": f"cum_{op}(`{c}`)" for c in self.columns for op in self.ops}
+        self._window = Window(specs, partition_by, order_by)
+
+
+@TRANSFORMS.register("rolling", aliases=("moving",))
+class Rolling(_WindowShortcut):
+    """Aggregates over the last ``size`` rows; outputs ``<column>_rolling_<op>``."""
+
+    name = "rolling"
+
+    def __init__(
+        self,
+        columns: str | Sequence[str],
+        size: int,
+        ops: str | Sequence[str] = "mean",
+        min_periods: int = 1,
+        partition_by: Any = None,
+        order_by: Any = None,
+    ) -> None:
+        self.columns = as_list(columns, "columns", allow_empty=False)
+        self.size = check_int(size, "size", minimum=1)
+        self.ops = as_list(ops, "ops", allow_empty=False)
+        self.min_periods = check_int(min_periods, "min_periods", minimum=0)
+        self.partition_by, self.order_by = partition_by, order_by
+        specs = {
+            f"{c}_rolling_{op}": f"rolling_{op}(`{c}`, {self.size}, {self.min_periods})" for c in self.columns for op in self.ops
+        }
+        self._window = Window(specs, partition_by, order_by)
