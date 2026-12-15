@@ -140,3 +140,57 @@ class FixedDateRule(HolidayRule):
 
     def to_dict(self) -> dict[str, Any]:
         return {"rule": "fixed", "month": self.month, "day": self.day, "name": self.name, "observance": self.observance}
+
+
+class NthWeekdayRule(HolidayRule):
+    """The n-th weekday of a month (``n = -1`` for the last one)."""
+
+    def __init__(self, month: int, weekday: int | str, n: int, name: str = "") -> None:
+        if not 1 <= month <= 12:
+            raise SchedulerError(f"month {month} out of range 1-12")
+        if n == 0 or not -5 <= n <= 5:
+            raise SchedulerError(f"occurrence {n} must be 1..5 or -1..-5")
+        self.month, self.weekday, self.n = month, _weekday_number(weekday), n
+        super().__init__(name or f"{n} {_WEEKDAY_NAMES[self.weekday]} of month {month}")
+
+    def dates(self, year: int) -> list[_dt.date]:
+        if self.n > 0:
+            first = _dt.date(year, self.month, 1)
+            day = first + _dt.timedelta(days=(self.weekday - first.weekday()) % 7 + 7 * (self.n - 1))
+        else:
+            following = _dt.date(year + (self.month == 12), self.month % 12 + 1, 1)
+            last = following - _ONE_DAY
+            day = last - _dt.timedelta(days=(last.weekday() - self.weekday) % 7 + 7 * (-self.n - 1))
+        return [day] if day.month == self.month else []
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"rule": "nth_weekday", "month": self.month, "weekday": self.weekday, "n": self.n, "name": self.name}
+
+
+def easter_sunday(year: int) -> _dt.date:
+    """Western (Gregorian) Easter Sunday, anonymous Gregorian algorithm."""
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7  # noqa: E741 - name from the published algorithm
+    m = (a + 11 * h + 22 * l) // 451
+    month, day = divmod(h + l - 7 * m + 114, 31)
+    return _dt.date(year, month, day + 1)
+
+
+class EasterRule(HolidayRule):
+    """A date relative to Western Easter Sunday (``offset=-2`` is Good Friday)."""
+
+    def __init__(self, offset: int = 0, name: str = "") -> None:
+        super().__init__(name or f"easter{offset:+d}")
+        self.offset = offset
+
+    def dates(self, year: int) -> list[_dt.date]:
+        return [easter_sunday(year) + _dt.timedelta(days=self.offset)]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"rule": "easter", "offset": self.offset, "name": self.name}
