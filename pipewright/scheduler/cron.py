@@ -1,0 +1,107 @@
+"""Cron expressions with time zone aware next/previous fire time search.
+
+:class:`CronExpression` accepts the classic five field syntax
+(``minute hour day-of-month month day-of-week``), a six field variant with a
+leading seconds field, and the ``@yearly``/``@monthly``/``@weekly``/
+``@daily``/``@hourly`` macros.  Field syntax is documented in
+:mod:`pipewright.scheduler.cron_fields`.
+
+Day matching follows Vixie cron: when both day fields are restricted and
+neither starts with ``*`` or ``?`` a day matches if *either* field matches;
+otherwise both must match.
+
+Daylight saving time
+--------------------
+Fire times are searched in wall-clock time of the expression's time zone and
+then mapped to instants.  Like cronie, expressions that fire at specific
+times of day behave differently from periodic ones (a ``*`` or ``*/n`` in the
+minute or hour field):
+
+* a specific time that falls into a DST gap fires once, at the end of the
+  gap; a periodic time in the gap is skipped (the next period covers it);
+* a specific time inside a repeated hour fires once, on its first
+  occurrence; a periodic time fires on both occurrences.
+
+Both policies can be overridden with ``in_gap`` and ``in_overlap``.
+"""
+
+from __future__ import annotations
+
+import bisect
+import datetime as _dt
+from typing import Any, Iterator
+
+from ..core.errors import SchedulerError, suggest
+from ..core.ids import utcnow
+from . import cron_fields as cf
+from .tzutil import UTC, get_timezone, local_wall, next_instant, previous_instant, to_utc, zone_name
+
+MACROS: dict[str, str] = {
+    "@yearly": "0 0 1 1 *",
+    "@annually": "0 0 1 1 *",
+    "@monthly": "0 0 1 * *",
+    "@weekly": "0 0 * * 0",
+    "@daily": "0 0 * * *",
+    "@midnight": "0 0 * * *",
+    "@hourly": "0 * * * *",
+}
+
+_SEARCH_YEARS = 400
+_ONE_SECOND = _dt.timedelta(seconds=1)
+_FEBRUARY_MAX = 29
+
+
+class CronExpression:
+    """A parsed cron expression bound to a time zone.
+
+    >>> expr = CronExpression("0 9 * * mon-fri", timezone="Europe/Berlin")
+    >>> expr.next(datetime(2024, 3, 1, 12, tzinfo=UTC))  # doctest: +SKIP
+    """
+
+    def __init__(
+        self,
+        expression: str,
+        *,
+        timezone: str | _dt.tzinfo | None = None,
+        in_gap: str | None = None,
+        in_overlap: str | None = None,
+    ) -> None:
+        if not isinstance(expression, str):
+            raise SchedulerError(f"cron expression must be a string, got {type(expression).__name__}")
+        self.source = expression
+        self.timezone = get_timezone(timezone)
+        text = expression.strip()
+        self.macro: str | None = None
+        if text.startswith("@"):
+            text = self._expand_macro(text)
+        parts = text.split()
+        if len(parts) == 5:
+            parts.insert(0, "0")
+            self.has_seconds = False
+        elif len(parts) == 6:
+            self.has_seconds = True
+        else:
+            raise SchedulerError(
+                f"cron expression {expression!r} has {len(parts)} field(s); expected 5 "
+                "(minute hour day month weekday) or 6 (with leading seconds)",
+                details={"expression": expression},
+            )
+        try:
+            self.seconds = cf.parse_field(parts[0], cf.SECOND)
+            self.minutes = cf.parse_field(parts[1], cf.MINUTE)
+            self.hours = cf.parse_field(parts[2], cf.HOUR)
+            self.days = cf.parse_field(parts[3], cf.DAY_OF_MONTH)
+            self.months = cf.parse_field(parts[4], cf.MONTH)
+            self.weekdays = cf.parse_field(parts[5], cf.DAY_OF_WEEK)
+        except SchedulerError as exc:
+            raise exc.with_details(expression=expression)
+        self._days_or = not (self.days.text.startswith(("*", "?")) or self.weekdays.text.startswith(("*", "?")))
+        periodic = self._is_periodic(self.minutes) or self._is_periodic(self.hours)
+        self.in_gap = in_gap or ("skip" if periodic else "shift")
+        self.in_overlap = in_overlap or ("both" if periodic else "first")
+        if self.in_gap not in ("skip", "shift"):
+            raise SchedulerError(f"unknown gap policy {self.in_gap!r}; expected 'shift' or 'skip'")
+        if self.in_overlap not in ("first", "last", "both"):
+            raise SchedulerError(f"unknown overlap policy {self.in_overlap!r}; expected 'first', 'last' or 'both'")
+        self._day_cache: dict[tuple[int, int], tuple[int, ...]] = {}
+        self._check_satisfiable()
