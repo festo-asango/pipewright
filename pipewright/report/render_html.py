@@ -122,3 +122,75 @@ SORT_SCRIPT = """
 def esc(text: Any) -> str:
     """Escape text for element content and attribute values."""
     return html.escape(str(text), quote=True)
+
+
+def inline_to_html(text: str) -> str:
+    """Inline markup as HTML (``<strong>``, ``<em>``, ``<code>``, ``<a>``)."""
+
+    def link(label: str, href: str) -> str:
+        target = safe_href(href)
+        if target is None:
+            return label
+        return f'<a href="{esc(target)}">{label}</a>'
+
+    return render_spans(
+        parse_inline(text),
+        text=esc,
+        code=lambda t: f"<code>{esc(t)}</code>",
+        em=lambda t: f"<em>{t}</em>",
+        strong=lambda t: f"<strong>{t}</strong>",
+        link=link,
+    )
+
+
+def sort_key(value: Any) -> str | None:
+    """Machine-sortable representation stored in ``data-sort`` (``None`` keeps the text)."""
+    if is_null(value):
+        return ""
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, (int, float, decimal.Decimal)):
+        return repr(float(value))
+    if isinstance(value, (_dt.date, _dt.time)):
+        return value.isoformat()
+    if isinstance(value, _dt.timedelta):
+        return repr(value.total_seconds())
+    return None
+
+
+@RENDERERS.register("html", aliases=("htm",))
+class HtmlRenderer(Renderer):
+    """Single-file HTML page.
+
+    Options: ``toc`` (``True``, ``False`` or ``None`` for automatic when the
+    report has three or more sections/headings), ``sortable`` tables,
+    ``charts`` (``svg`` or ``none``), ``chart_data`` (collapsible data table
+    under each chart), ``fragment`` (only the ``<main>`` element, for
+    embedding), ``lang`` and ``extra_css``.
+    """
+
+    name = "html"
+    extensions = (".html", ".htm")
+    media_type = "text/html"
+
+    def __init__(
+        self,
+        toc: bool | None = None,
+        sortable: bool = True,
+        charts: str = "svg",
+        chart_data: bool = True,
+        fragment: bool = False,
+        lang: str = "en",
+        extra_css: str = "",
+    ) -> None:
+        super().__init__()
+        if charts not in ("svg", "none"):
+            raise ConfigError(f"unknown chart mode {charts!r}; expected 'svg' or 'none'")
+        self.toc = toc
+        self.sortable = sortable
+        self.charts = charts
+        self.chart_data = chart_data
+        self.fragment = fragment
+        self.lang = lang
+        self.extra_css = extra_css
+        self._chart_count = 0
