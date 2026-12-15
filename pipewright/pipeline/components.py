@@ -61,3 +61,71 @@ def load_builtin_components(*, force: bool = False) -> dict[str, bool]:
             else:
                 _loaded[package] = True
         return {package: _loaded.get(package, False) for package in OPTIONAL_PACKAGES}
+
+
+def registry_for(kind: StepKind) -> Registry[Any] | None:
+    """Registry holding components of ``kind`` (``None`` for custom steps)."""
+    return {
+        StepKind.SOURCE: SOURCES,
+        StepKind.TRANSFORM: TRANSFORMS,
+        StepKind.SINK: SINKS,
+        StepKind.VALIDATE: TRANSFORMS,
+    }.get(kind)
+
+
+def _unknown_type(step: Step, candidates: Sequence[str], what: str) -> ConfigError:
+    hint = suggest(step.type, candidates)
+    message = f"step {step.id!r}: unknown {what} {step.type!r}"
+    if hint:
+        message += f"; did you mean {hint!r}?"
+    elif not candidates:
+        message += " (no components of this kind are registered; is the providing package installed?)"
+    return ConfigError(message, details={"step": step.id, "option": "type", "type": step.type})
+
+
+def resolve_component_class(step: Step) -> Any:
+    """Class (or step function) implementing ``step``.
+
+    Raises :class:`ConfigError` naming the step and suggesting close names
+    when the component type is unknown.
+    """
+    if step.kind is StepKind.CUSTOM:
+        if step.function is not None:
+            return step.function if isinstance(step.function, StepFunction) else StepFunction(step.function)
+        return resolve_function(step.type, step=step.id)
+    if step.kind is StepKind.VALIDATE:
+        found = TRANSFORMS.find(step.type) or RULES.find(step.type)
+        if found is None:
+            raise _unknown_type(step, TRANSFORMS.names() + RULES.names(), "validator")
+        return found
+    registry = registry_for(step.kind)
+    assert registry is not None
+    try:
+        return registry.get(step.type)
+    except NotFoundError:
+        raise _unknown_type(step, registry.names(), f"{step.kind.value} type") from None
+
+
+def is_rule(cls: Any) -> bool:
+    """True if ``cls`` came from the rule registry rather than the transforms."""
+    return not (isinstance(cls, type) and issubclass(cls, Transform))
+
+
+def split_validate_options(options: Mapping[str, Any], *, step: str) -> tuple[dict[str, Any], str]:
+    """Separate the reserved ``on_failure`` option from component options."""
+    remaining = dict(options)
+    mode = str(remaining.pop("on_failure", "fail")).lower()
+    if mode not in VALIDATE_ON_FAILURE:
+        raise ConfigError(
+            f"step {step!r}: on_failure must be one of {', '.join(VALIDATE_ON_FAILURE)}, got {mode!r}",
+            details={"step": step, "option": "on_failure"},
+        )
+    return remaining, mode
+
+
+@dataclasses.dataclass(frozen=True)
+class OptionProblem:
+    """A constructor option that is missing or not accepted by a component."""
+
+    option: str
+    message: str
