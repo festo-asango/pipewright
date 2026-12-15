@@ -64,3 +64,66 @@ def windowed(iterable: Iterable[T], n: int, *, step: int = 1, fill: Any = _MISSI
 def pairwise(iterable: Iterable[T]) -> Iterator[tuple[T, T]]:
     """Overlapping pairs: ``s0, s1, s2`` -> ``(s0, s1), (s1, s2)``."""
     return itertools.pairwise(iterable)
+
+
+def flatten(iterable: Iterable[Any], *, depth: int | None = None, types: tuple[type, ...] = (list, tuple)) -> Iterator[Any]:
+    """Flatten nested ``types`` (lists and tuples by default) up to ``depth`` levels (``None`` = fully).
+
+    Strings and mappings are never flattened unless listed in ``types``.
+    """
+    if depth is not None and depth < 0:
+        raise ConfigError("flatten depth must be non-negative", details={"depth": depth})
+    for item in iterable:
+        if isinstance(item, types) and (depth is None or depth > 0):
+            yield from flatten(item, depth=None if depth is None else depth - 1, types=types)
+        else:
+            yield item
+
+
+def unique_everseen(iterable: Iterable[T], key: Callable[[T], Any] | None = None) -> Iterator[T]:
+    """Yield items not seen before, preserving order; unhashable keys fall back to a slower list scan."""
+    seen_hashable: set[Hashable] = set()
+    seen_other: list[Any] = []
+    for item in iterable:
+        marker = key(item) if key is not None else item
+        try:
+            if marker in seen_hashable:
+                continue
+            seen_hashable.add(marker)
+        except TypeError:
+            if marker in seen_other:
+                continue
+            seen_other.append(marker)
+        yield item
+
+
+def partition(predicate: Callable[[T], Any], iterable: Iterable[T]) -> tuple[list[T], list[T]]:
+    """Split into ``(matching, non_matching)`` lists in one pass."""
+    matching: list[T] = []
+    other: list[T] = []
+    for item in iterable:
+        (matching if predicate(item) else other).append(item)
+    return matching, other
+
+
+def interleave(*iterables: Iterable[T], longest: bool = False) -> Iterator[T]:
+    """Round-robin items; stops at the shortest input, or skips exhausted ones with ``longest``."""
+    if not longest:
+        for group in zip(*iterables):
+            yield from group
+        return
+    active = collections.deque(iter(it) for it in iterables)
+    while active:
+        iterator = active.popleft()
+        try:
+            yield next(iterator)
+        except StopIteration:
+            continue
+        active.append(iterator)
+
+
+def take(n: int, iterable: Iterable[T]) -> list[T]:
+    """The first ``n`` items as a list."""
+    if n < 0:
+        raise ConfigError("take count must be non-negative", details={"n": n})
+    return list(itertools.islice(iterable, n))
