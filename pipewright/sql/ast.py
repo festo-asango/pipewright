@@ -403,3 +403,88 @@ class InSubquery(Expr):
     def to_sql(self) -> str:
         keyword = "NOT IN" if self.negated else "IN"
         return f"{_wrap(self.operand, 5)} {keyword} ({self.query.to_sql()})"
+
+
+@dataclasses.dataclass(frozen=True)
+class ScalarSubquery(Expr):
+    """A parenthesised query used as a single value."""
+
+    query: Any
+
+    def to_sql(self) -> str:
+        return f"({self.query.to_sql()})"
+
+
+# ---------------------------------------------------------------------------
+# Bound nodes, produced by the binder and found only in logical plans.
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class InputRef(Expr):
+    """Reference to position ``index`` of the operator's input row.
+
+    Only ``index`` takes part in equality; ``name``, ``table`` and ``dtype``
+    are carried for display and type inference.  ``derived`` marks a
+    reference to a computed column (an aggregate, a window function or a
+    grouping expression) whose ``name`` is the SQL text of that expression.
+    """
+
+    index: int
+    name: str = dataclasses.field(default="", compare=False)
+    dtype: DataType = dataclasses.field(default=DataType.ANY, compare=False)
+    table: str | None = dataclasses.field(default=None, compare=False)
+    derived: bool = dataclasses.field(default=False, compare=False)
+
+    def to_sql(self) -> str:
+        if self.derived and self.name:
+            return self.name
+        name = quote_identifier(self.name) if self.name else f"#{self.index}"
+        return f"{quote_identifier(self.table)}.{name}" if self.table else name
+
+
+@dataclasses.dataclass(frozen=True)
+class OuterRef(Expr):
+    """Reference to the row of the query ``depth`` levels out (correlation)."""
+
+    depth: int
+    index: int
+    name: str = dataclasses.field(default="", compare=False)
+    dtype: DataType = dataclasses.field(default=DataType.ANY, compare=False)
+    table: str | None = dataclasses.field(default=None, compare=False)
+
+    def to_sql(self) -> str:
+        name = quote_identifier(self.name) if self.name else f"#{self.index}"
+        prefix = f"{quote_identifier(self.table)}." if self.table else ""
+        return f"{prefix}{name}"
+
+
+@dataclasses.dataclass(frozen=True)
+class SubqueryExpr(Expr):
+    """A planned subquery.
+
+    ``kind`` is ``scalar``, ``exists`` or ``in``; ``operand`` is the left side
+    of ``IN``.  ``correlated`` subqueries reference enclosing rows and are
+    re-evaluated per row; others are evaluated once and cached.  ``sql`` is
+    the original text used for display.
+    """
+
+    kind: str
+    plan: Any
+    operand: Expr | None = None
+    negated: bool = False
+    correlated: bool = False
+    sql: str = dataclasses.field(default="", compare=False)
+
+    @property
+    def precedence(self) -> int:
+        return _PREDICATE_PRECEDENCE if self.kind == "in" else _ATOM_PRECEDENCE
+
+    def to_sql(self) -> str:
+        body = f"({self.sql or 'subquery'})"
+        if self.kind == "exists":
+            return ("NOT " if self.negated else "") + "EXISTS " + body
+        if self.kind == "in":
+            assert self.operand is not None
+            return f"{_wrap(self.operand, 5)} {'NOT IN' if self.negated else 'IN'} {body}"
+        return body
