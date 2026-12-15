@@ -161,3 +161,48 @@ class MemorySource(InheritedOptions, Source):
         elif self._table is not None:
             info["rows"] = len(self._table)
         return info
+
+
+@SINKS.register()
+class MemorySink(InheritedOptions, Sink):
+    """Collect written tables in memory.
+
+    Every write is kept in :attr:`tables`; :attr:`result` concatenates them.
+    With a ``key`` the data is also published to the shared store, replacing
+    earlier content (``mode="overwrite"``) or adding to it (``append``).
+    """
+
+    name = "memory"
+    path_option: ClassVar[str] = "key"
+
+    def __init__(self, key: str | None = None, *, mode: str = "append") -> None:
+        if mode not in ("append", "overwrite"):
+            raise ConfigError(f"invalid memory sink mode {mode!r}; expected 'append' or 'overwrite'")
+        self.key = key
+        self.mode = mode
+        self.tables: list[Table] = []
+
+    def write(self, table: Table, ctx: Any = None) -> WriteResult:
+        if self.mode == "overwrite":
+            self.tables = [table]
+        else:
+            self.tables.append(table)
+        if self.key is not None:
+            (STORE.replace if self.mode == "overwrite" else STORE.append)(self.key, table)
+        record_write(ctx, self.name, len(table))
+        return WriteResult(len(table), f"memory:{self.key}" if self.key else "memory", None, {"writes": len(self.tables)})
+
+    @property
+    def result(self) -> Table:
+        """Everything written so far, concatenated."""
+        return concat_tables(self.tables)
+
+    @property
+    def rows_written(self) -> int:
+        return sum(len(t) for t in self.tables)
+
+    def clear(self) -> None:
+        """Forget collected tables (and the shared entry, if keyed)."""
+        self.tables = []
+        if self.key is not None:
+            STORE.discard(self.key)
