@@ -184,3 +184,44 @@ def draft_contract(
         constraints={name: spec for name, spec in constraints.items() if spec},
         rules=rules,
     )
+
+
+def _make(config: dict[str, Any], reason: str, confidence: float) -> Suggestion:
+    config.setdefault("description", f"suggested: {reason}")
+    return Suggestion(build_rule(config), reason, max(0.0, min(1.0, confidence)))
+
+
+def _evidence(column: ColumnProfile, opts: SuggestOptions) -> float:
+    """Confidence factor growing with the number of observed values."""
+    if column.non_null <= 0:
+        return 0.0
+    return min(1.0, math.log10(1 + column.non_null) / math.log10(1 + max(opts.min_rows * 10, 10)))
+
+
+def _column_suggestions(column: ColumnProfile, opts: SuggestOptions) -> list[Suggestion]:
+    if column.count == 0 or column.non_null == 0:
+        return []
+    evidence = _evidence(column, opts)
+    name = column.name
+    out: list[Suggestion] = []
+    if column.nulls == 0:
+        out.append(_make({"type": "not_null", "column": name, "severity": opts.severity},
+                         f"{name} had no nulls in {column.count} rows", 0.95 * evidence))
+    elif column.completeness >= opts.completeness_floor:
+        floor = math.floor(column.completeness * 100) / 100
+        out.append(_make({"type": "completeness", "column": name, "min_ratio": floor, "severity": opts.soft_severity},
+                         f"{name} was {column.completeness:.1%} complete", 0.8 * evidence))
+    if _key_like(column, opts):
+        out.append(_make({"type": "unique", "column": name, "severity": opts.severity},
+                         f"all {column.non_null} values of {name} were distinct", 0.9 * evidence))
+    categorical = _categorical(column, opts)
+    if categorical is not None:
+        out.append(_make({"type": "allowed_values", "column": name, "values": categorical, "severity": opts.severity},
+                         f"{name} took only {len(categorical)} distinct values", 0.85 * evidence))
+    if opts.include_ranges and column.dtype in _NUMERIC_TYPES + _TEMPORAL_TYPES and categorical is None:
+        suggestion = _range(column, opts, evidence)
+        if suggestion is not None:
+            out.append(suggestion)
+    if column.is_text and categorical is None:
+        out.extend(_text_suggestions(column, opts, evidence))
+    return out
