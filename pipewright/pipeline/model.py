@@ -216,3 +216,91 @@ class Pipeline:
         for sid in removed:
             self._steps.pop(sid, None)
         return removed
+
+    def rename_step(self, old: str, new: str) -> Step:
+        """Rename a step and update every input that refers to it."""
+        step = self.get(old)
+        if new in self._steps:
+            raise ConfigError(f"pipeline {self.name!r} already has a step {new!r}", details={"step": new})
+        renamed = step.evolve(id=new)
+        self._steps = {
+            (new if sid == old else sid): (renamed if sid == old else s.renamed_input(old, new))
+            for sid, s in self._steps.items()
+        }
+        return renamed
+
+    def steps_of_kind(self, kind: str | StepKind) -> list[Step]:
+        wanted = StepKind.parse(kind)
+        return [s for s in self._steps.values() if s.kind is wanted]
+
+    def steps_with_tag(self, *tags: str) -> list[Step]:
+        return [s for s in self._steps.values() if s.has_tag(*tags)]
+
+    @property
+    def sources(self) -> list[Step]:
+        return self.steps_of_kind(StepKind.SOURCE)
+
+    @property
+    def sinks(self) -> list[Step]:
+        return self.steps_of_kind(StepKind.SINK)
+
+    def dependents(self, step_id: str) -> list[str]:
+        """Steps that read ``step_id`` directly."""
+        self.get(step_id)
+        return [s.id for s in self._steps.values() if s.depends_on(step_id)]
+
+    def dag(self, *, strict: bool = True) -> DAG:
+        """Dependency graph; ``strict`` rejects inputs naming unknown steps."""
+        return DAG.from_steps(self._steps.values(), strict=strict)
+
+    # -- fluent building ----------------------------------------------------
+
+    def add(
+        self,
+        kind: str | StepKind,
+        step_id: str,
+        type: str = "",
+        *,
+        input: Any = None,
+        inputs: Any = None,
+        options: Mapping[str, Any] | None = None,
+        retry: Any = None,
+        timeout: Any = None,
+        cache: bool | None = None,
+        when: str | None = None,
+        condition: str | None = None,
+        tags: Iterable[str] | str = (),
+        description: str = "",
+        enabled: bool = True,
+        function: Callable[..., Any] | None = None,
+        **component_options: Any,
+    ) -> StepHandle:
+        """Add a step and return a :class:`StepHandle` for further configuration.
+
+        Keyword arguments that are not step settings become component
+        options; use ``options={...}`` for options whose names clash with a
+        setting (``timeout``, ``description`` ...).
+        """
+        if input is not None and inputs is not None:
+            raise ConfigError(f"step {step_id!r}: pass either input= or inputs=, not both", details={"step": step_id})
+        if when is not None and condition is not None:
+            raise ConfigError(f"step {step_id!r}: pass either when= or condition=, not both", details={"step": step_id})
+        merged = dict(options or {})
+        merged.update(component_options)
+        step = Step(
+            id=step_id,
+            kind=kind,  # type: ignore[arg-type]
+            type=type,
+            inputs=input if input is not None else inputs,
+            options=merged,
+            retry=retry,
+            timeout=timeout,
+            cache=cache,
+            condition=when if when is not None else condition,
+            tags=tags,  # type: ignore[arg-type]
+            description=description,
+            enabled=enabled,
+            function=function,
+        )
+        self.add_step(step)
+        return StepHandle(self, step.id)
