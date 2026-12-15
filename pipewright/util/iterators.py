@@ -127,3 +127,65 @@ def take(n: int, iterable: Iterable[T]) -> list[T]:
     if n < 0:
         raise ConfigError("take count must be non-negative", details={"n": n})
     return list(itertools.islice(iterable, n))
+
+
+def drop(n: int, iterable: Iterable[T]) -> Iterator[T]:
+    """Skip the first ``n`` items."""
+    if n < 0:
+        raise ConfigError("drop count must be non-negative", details={"n": n})
+    return itertools.islice(iterable, n, None)
+
+
+class Peekable(Generic[T]):
+    """Iterator wrapper that can look ahead without consuming and push items back.
+
+    >>> p = Peekable([1, 2, 3])
+    >>> p.peek(), next(p), p.peek_many(2)
+    (1, 1, [2, 3])
+    """
+
+    def __init__(self, iterable: Iterable[T]) -> None:
+        self._iterator = iter(iterable)
+        self._buffer: collections.deque[T] = collections.deque()
+
+    def __iter__(self) -> "Peekable[T]":
+        return self
+
+    def __next__(self) -> T:
+        if self._buffer:
+            return self._buffer.popleft()
+        return next(self._iterator)
+
+    def __bool__(self) -> bool:
+        return self.peek(_EXHAUSTED) is not _EXHAUSTED
+
+    def peek(self, default: Any = _MISSING) -> T | Any:
+        """Next item without consuming it; :class:`StopIteration` at the end unless ``default``."""
+        if not self._buffer:
+            try:
+                self._buffer.append(next(self._iterator))
+            except StopIteration:
+                if default is _MISSING:
+                    raise
+                return default
+        return self._buffer[0]
+
+    def peek_many(self, n: int) -> list[T]:
+        """Up to ``n`` upcoming items without consuming them."""
+        while len(self._buffer) < n:
+            try:
+                self._buffer.append(next(self._iterator))
+            except StopIteration:
+                break
+        return list(itertools.islice(self._buffer, n))
+
+    def prepend(self, *items: T) -> None:
+        """Push ``items`` back so they are returned next, in the given order."""
+        self._buffer.extendleft(reversed(items))
+
+    def next_if(self, predicate: Callable[[T], bool], default: Any = None) -> T | Any:
+        """Consume and return the next item only if it satisfies ``predicate``; otherwise ``default``."""
+        item = self.peek(_EXHAUSTED)
+        if item is not _EXHAUSTED and predicate(item):
+            return next(self)
+        return default
