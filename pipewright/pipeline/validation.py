@@ -226,3 +226,36 @@ class _Checker:
                 )
         elif len(step.inputs) != 1:
             self.add(ERROR, f"{step.type!r} takes exactly one input, got {len(step.inputs)}", step.id, "inputs", "input_count")
+
+    def check_usage(self) -> None:
+        consumers: dict[str, list[Step]] = {sid: [] for sid in self.steps}
+        for step in self.steps.values():
+            for upstream in step.input_ids:
+                if upstream in consumers:
+                    consumers[upstream].append(step)
+        for step in self.steps.values():
+            readers = consumers[step.id]
+            if step.kind in (StepKind.SOURCE, StepKind.TRANSFORM) and not readers:
+                self.add(WARNING, "output is never used by another step", step.id, code="unused_output")
+            if not step.enabled:
+                for reader in readers:
+                    if reader.enabled:
+                        self.add(
+                            WARNING,
+                            f"depends on disabled step {step.id!r} and will be skipped",
+                            reader.id,
+                            "inputs",
+                            "disabled_input",
+                        )
+
+
+def validate_pipeline(pipeline: Any, *, check_components: bool = True, load_components: bool = True) -> ValidationReport:
+    """Inspect ``pipeline`` and return a :class:`ValidationReport`.
+
+    ``check_components`` verifies component types and options against the
+    registries (after importing built-in component packages when
+    ``load_components`` is true).
+    """
+    if check_components and load_components:
+        load_builtin_components()
+    return _Checker(pipeline, check_components).run()
