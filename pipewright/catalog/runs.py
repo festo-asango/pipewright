@@ -215,3 +215,65 @@ class RunStore:
             (run_id, step, RunStatus.RUNNING.value, when),
         )
         return self.get_step(run_id, step)
+
+    def finish_step(
+        self,
+        run_id: str,
+        step: str,
+        status: RunStatus | str = RunStatus.SUCCESS,
+        *,
+        error: str | None = None,
+        metrics: Mapping[str, Any] | None = None,
+        rows_in: int | None = None,
+        rows_out: int | None = None,
+        finished_at: _dt.datetime | str | None = None,
+    ) -> StepRunRecord:
+        """Close a step; an unknown step is created on the fly."""
+        final = RunStatus.parse(status)
+        if self.find_step(run_id, step) is None:
+            self.start_step(run_id, step, started_at=finished_at)
+        current = self.get_step(run_id, step)
+        self.db.execute(
+            "UPDATE step_runs SET status = ?, error = ?, metrics_json = ?, rows_in = COALESCE(?, rows_in), "
+            "rows_out = COALESCE(?, rows_out), finished_at = ? WHERE run_id = ? AND step = ?",
+            (
+                final.value,
+                error,
+                dumps({**current.metrics, **dict(metrics or {})}),
+                rows_in,
+                rows_out,
+                to_timestamp(finished_at if finished_at is not None else self.clock()),
+                run_id,
+                step,
+            ),
+        )
+        return self.get_step(run_id, step)
+
+    def save_step(self, record: StepRunRecord) -> None:
+        """Insert or replace a step record verbatim (used by imports)."""
+        self.db.execute(
+            "INSERT OR REPLACE INTO step_runs (run_id, step, status, started_at, finished_at, error, metrics_json,"
+            " rows_in, rows_out, attempts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                record.run_id,
+                record.step,
+                record.status.value,
+                to_timestamp(record.started_at),
+                to_timestamp(record.finished_at),
+                record.error,
+                dumps(record.metrics),
+                record.rows_in,
+                record.rows_out,
+                record.attempts,
+            ),
+        )
+
+    def find_step(self, run_id: str, step: str) -> StepRunRecord | None:
+        row = self.db.query_one("SELECT * FROM step_runs WHERE run_id = ? AND step = ?", (run_id, step))
+        return StepRunRecord.from_row(row) if row is not None else None
+
+    def get_step(self, run_id: str, step: str) -> StepRunRecord:
+        record = self.find_step(run_id, step)
+        if record is None:
+            raise NotFoundError(f"step of run {run_id!r}", step, [s.step for s in self.steps(run_id)])
+        return record
