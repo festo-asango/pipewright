@@ -64,3 +64,70 @@ class HTTPError(Exception):
         if self.details:
             payload["details"] = self.details
         return payload
+
+
+def status_for(exc: BaseException) -> int:
+    """The HTTP status that reports ``exc``."""
+    if isinstance(exc, HTTPError):
+        return exc.status
+    for cls in type(exc).__mro__:
+        if cls in ERROR_STATUS:
+            return ERROR_STATUS[cls]
+    return 500
+
+
+@dataclass
+class Request:
+    """One parsed HTTP request; ``params`` holds the values matched from the route."""
+
+    method: str
+    path: str
+    query: dict[str, list[str]] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict)
+    body: bytes = b""
+    params: dict[str, str] = field(default_factory=dict)
+    client: str = ""
+
+    @classmethod
+    def from_target(cls, method: str, target: str, headers: Mapping[str, str] | None = None, body: bytes = b"", client: str = "") -> "Request":
+        """Build a request from the raw request target (path plus query string)."""
+        parts = urlsplit(target)
+        return cls(
+            method=method.upper(),
+            path=parts.path or "/",
+            query=parse_qs(parts.query, keep_blank_values=True),
+            headers={k.lower(): v for k, v in (headers or {}).items()},
+            body=body,
+            client=client,
+        )
+
+    def header(self, name: str, default: str | None = None) -> str | None:
+        return self.headers.get(name.lower(), default)
+
+    def arg(self, name: str, default: Any = None, type: Callable[[str], Any] = str) -> Any:
+        """The last value of query parameter ``name`` converted with ``type``; 400 on bad values."""
+        values = self.query.get(name)
+        if not values or values[-1] == "":
+            return default
+        try:
+            return type(values[-1])
+        except (TypeError, ValueError) as exc:
+            raise HTTPError(400, f"invalid value for query parameter {name!r}: {values[-1]!r}", code="bad_parameter", details={"parameter": name}) from exc
+
+    def args(self, name: str) -> list[str]:
+        """All non-empty values of a repeatable query parameter."""
+        return [v for v in self.query.get(name, []) if v]
+
+    def json(self, *, required: bool = True) -> dict[str, Any]:
+        """The body parsed as a JSON object (``{}`` when empty and not ``required``)."""
+        if not self.body.strip():
+            if required:
+                raise HTTPError(400, "request body must be a JSON object", code="bad_request")
+            return {}
+        try:
+            data = json.loads(self.body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPError(400, f"request body is not valid JSON: {exc}", code="bad_json") from exc
+        if not isinstance(data, dict):
+            raise HTTPError(400, "request body must be a JSON object", code="bad_request")
+        return data
