@@ -69,3 +69,64 @@ def to_decimal(value: Any, scale: int | None = None) -> decimal.Decimal | None:
         return result
     quantum = decimal.Decimal(1).scaleb(-int(scale))
     return result.quantize(quantum, rounding=decimal.ROUND_HALF_UP)
+
+
+@scalar("to_string", "value:any", returns=DataType.STRING, category="conversion", aliases=("to_str", "to_char"))
+def to_string(value: Any) -> str | None:
+    """Canonical text form (ISO dates, ``true``/``false``, JSON for lists and maps)."""
+    return _try(value, DataType.STRING)
+
+
+@scalar("to_bool", "value:any", returns=DataType.BOOL, category="conversion", aliases=("to_boolean",))
+def to_bool(value: Any) -> bool | None:
+    """Boolean conversion accepting ``yes``/``no``, ``1``/``0``, ``on``/``off`` ...; else null."""
+    return _try(value, DataType.BOOL)
+
+
+def _check_format(args: list[Any]) -> str | None:
+    fmt = constant_string(args, 1)
+    if fmt is not None and "%" not in fmt:
+        return f"date format {fmt!r} contains no strftime directives such as %Y or %d"
+    return None
+
+
+@scalar("to_date", "value:any", "format:string?", returns=DataType.DATE, category="conversion", validator=_check_format)
+def to_date(value: Any, fmt: str | None = None) -> _dt.date | None:
+    """Date conversion, optionally with an explicit ``strptime`` format; null on failure."""
+    if fmt is not None:
+        if not isinstance(value, str):
+            return _try(value, DataType.DATE)
+        try:
+            return _dt.datetime.strptime(value.strip(), fmt).date()
+        except ValueError:
+            return None
+    return _try(value, DataType.DATE)
+
+
+@scalar("is_number", "value:any", returns=DataType.BOOL, category="conversion", propagate_nulls=False)
+def is_number(value: Any) -> bool:
+    """True for numeric values and strings that parse as a finite number."""
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, (int, decimal.Decimal)):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, str):
+        parsed = _try(value, DataType.FLOAT)
+        return parsed is not None and math.isfinite(parsed)
+    return False
+
+
+@scalar("is_date", "value:any", returns=DataType.BOOL, category="conversion", propagate_nulls=False)
+def is_date(value: Any) -> bool:
+    """True for date/datetime values and strings that parse as a date."""
+    if isinstance(value, _dt.date):
+        return True
+    if isinstance(value, str) and value.strip():
+        try:
+            parse_date(value)
+        except TypeCoercionError:
+            return False
+        return True
+    return False
