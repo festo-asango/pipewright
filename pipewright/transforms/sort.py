@@ -147,3 +147,55 @@ def sort_key_function(specs: Sequence[SortSpec]) -> Callable[[Row], tuple]:
         return tuple(out)
 
     return key
+
+
+def sort_rows(rows: Sequence[Row], specs: Sequence[SortSpec], schema: Schema | None = None) -> list[Row]:
+    """Stable sort of ``rows`` by ``specs`` (bound to ``schema`` when given)."""
+    if schema is not None:
+        specs = [spec.bind(schema) for spec in specs]
+    if not specs:
+        return list(rows)
+    return sorted(rows, key=sort_key_function(specs))
+
+
+@TRANSFORMS.register("sort", aliases=("order_by", "sort_by"))
+class Sort(TableTransform):
+    """Stable multi-key sort.
+
+    Options:
+        by: one key or a list of keys (see module docstring for key syntax).
+        descending: default direction, or one flag per key.
+        nulls: default null placement: ``auto`` (first ascending, last
+            descending), ``first`` or ``last``.
+        case_sensitive: compare strings as-is (default) or case-folded.
+    """
+
+    name = "sort"
+
+    def __init__(
+        self,
+        by: Any,
+        descending: bool | Sequence[bool] = False,
+        nulls: str = "auto",
+        case_sensitive: bool = True,
+    ) -> None:
+        self.by = by
+        self.descending = descending
+        self.nulls = check_choice(nulls, ("auto", "first", "last"), "nulls")
+        self.case_sensitive = bool(case_sensitive)
+        self.keys = parse_sort_keys(by, descending, self.nulls, self.case_sensitive)
+        if not self.keys:
+            raise TransformError("sort needs at least one key in 'by'")
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        return Table(table.schema, sort_rows(table.rows, self.keys, table.schema), validate=False)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        for key in self.keys:
+            key.bind(input_schema)
+        return input_schema
+
+    def describe(self) -> dict[str, Any]:
+        info = super().describe()
+        info["keys"] = [key.label() for key in self.keys]
+        return info
