@@ -22,3 +22,57 @@ from .ast import AggregateCall, Expr, InputRef, Node, OuterRef, SortItem, Subque
 from .joins import split_join_condition
 from .lexer import quote_identifier
 from .sqltypes import common_type, infer_type
+
+
+
+@dataclasses.dataclass(frozen=True)
+class PlanColumn:
+    """Description of one output position of a plan node."""
+
+    name: str
+    dtype: DataType = DataType.ANY
+    table: str | None = None
+
+    def qualified(self) -> str:
+        name = quote_identifier(self.name)
+        return f"{quote_identifier(self.table)}.{name}" if self.table else name
+
+
+@dataclasses.dataclass(frozen=True)
+class PlanNode(abc.ABC):
+    """Base class of logical plan operators."""
+
+    @property
+    @abc.abstractmethod
+    def columns(self) -> tuple[PlanColumn, ...]:
+        """Output columns, one per tuple position."""
+
+    @property
+    def width(self) -> int:
+        return len(self.columns)
+
+    @abc.abstractmethod
+    def describe(self) -> str:
+        """One-line description used by EXPLAIN."""
+
+    def inputs(self) -> tuple["PlanNode", ...]:
+        return tuple(getattr(self, f.name) for f in dataclasses.fields(self) if isinstance(getattr(self, f.name), PlanNode))
+
+    def with_inputs(self, *inputs: "PlanNode") -> "PlanNode":
+        names = [f.name for f in dataclasses.fields(self) if isinstance(getattr(self, f.name), PlanNode)]
+        if len(names) != len(inputs):
+            raise ValueError(f"{type(self).__name__} takes {len(names)} input(s), got {len(inputs)}")
+        return dataclasses.replace(self, **dict(zip(names, inputs)))
+
+    def expressions(self) -> Iterator[Node]:
+        """Top-level expression nodes held by this operator."""
+        for field in dataclasses.fields(self):
+            value = getattr(self, field.name)
+            if isinstance(value, Node):
+                yield value
+            elif isinstance(value, tuple):
+                for item in value:
+                    if isinstance(item, Node):
+                        yield item
+                    elif isinstance(item, tuple):
+                        yield from (v for v in item if isinstance(v, Node))
