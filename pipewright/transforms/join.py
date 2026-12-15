@@ -164,3 +164,48 @@ class Join(MultiTableTransform):
             fields.append(Field(self.indicator, DataType.STRING, nullable=False))
         check_unique((f.name for f in fields), "join")
         return JoinPlan(self.left_on, self.right_on, columns, Schema(fields))
+
+    def output_schema_many(self, schemas: Mapping[str, Schema]) -> Schema | None:
+        if "left" not in schemas or "right" not in schemas:
+            return None
+        return self.plan(schemas["left"], schemas["right"]).schema
+
+    # -- execution --------------------------------------------------------
+
+    def process_many(self, tables: Mapping[str, Table], ctx: Any = None) -> Table:
+        left, right = tables["left"], tables["right"]
+        plan = self.plan(left.schema, right.schema)
+        if self.how == "cross":
+            pairs: Iterable[tuple[Row | None, Row | None]] = itertools.product(left.rows, right.rows)
+            return self._materialise(plan, pairs)
+        left_keys = [self._key(row, plan.left_keys) for row in left.rows]
+        right_keys = [self._key(row, plan.right_keys) for row in right.rows]
+        if self.validate:
+            self._check_cardinality(left_keys, right_keys)
+        if self.how in ("semi", "anti"):
+            present = {k for k in right_keys if k is not None}
+            want = self.how == "semi"
+            rows = [row for row, key in zip(left.rows, left_keys) if (key is not None and key in present) == want]
+            return Table(left.schema, rows, validate=False)
+        if self.how == "right":
+            index = _build_index(left_keys)
+            unmatched: list[int | None] = [None]
+            pairs = [
+                (left.rows[i] if i is not None else None, r_row)
+                for r_row, key in zip(right.rows, right_keys)
+                for i in ((index.get(key) if key is not None else None) or unmatched)
+            ]
+            return self._materialise(plan, pairs)
+        index = _build_index(right_keys)
+        matched_right: set[int] = set()
+        out_pairs: list[tuple[Row | None, Row | None]] = []
+        for l_row, key in zip(left.rows, left_keys):
+            matches = index.get(key) if key is not None else None
+            if matches:
+                matched_right.update(matches)
+                out_pairs.extend((l_row, right.rows[j]) for j in matches)
+            elif self.how in ("left", "full"):
+                out_pairs.append((l_row, None))
+        if self.how == "full":
+            out_pairs.extend((None, r_row) for j, r_row in enumerate(right.rows) if j not in matched_right)
+        return self._materialise(plan, out_pairs)
