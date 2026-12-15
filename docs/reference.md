@@ -109,3 +109,144 @@ Use as `kind = "transform"`, `type = "<name>"`.
 | `unpivot` | `melt`, `pivot_longer` | `id_columns`?, `value_columns`?, `var_name`?, `value_name`?, `drop_nulls`? | Turn columns into rows of (variable, value) pairs. |
 | `validate` | `check_quality`, `validation` | `rules`?, `contract`?, `mode`?, `fail_on`?, `filter_on`?, `valid_column`?, `errors_column`?, `state_key`?, `dataset`?, `clock`? | Validate the table flowing through a pipeline step. |
 | `window` | `window_functions` | `functions`, `partition_by`?, `order_by`?, `descending`?, `nulls`? | Compute window functions over partitions (see module docstring). |
+
+## Expression functions (134)
+
+Callable from expressions (`upper(name)`) and SQL.
+
+| Name | Aliases | Options | Description |
+|---|---|---|---|
+| `abs` |  | `abs(x: number) -> depends on arguments` | Absolute value. |
+| `acos` |  | `acos(x: number) -> float` | acos(x) on floats; null outside [-1.0, 1.0]. |
+| `array_append` |  | `array_append(values: list, item: any) -> list` | Copy of the list with ``item`` (which may be null) added at the end. |
+| `array_avg` |  | `array_avg(values: list) -> float` | Mean of the non-null numeric elements (null for an empty list). |
+| `array_contains` |  | `array_contains(values: list, item: any) -> bool` | True if the list contains ``item``; null if not found but the list contains nulls. |
+| `array_distinct` |  | `array_distinct(values: list) -> list` | Elements with duplicates removed, keeping the first occurrence. |
+| `array_join` |  | `array_join(values: list, separator?: text, null_text?: text) -> string` | Join list elements as text; nulls are skipped unless ``null_text`` is given. |
+| `array_length` |  | `array_length(values: list) -> int` | Number of elements of a list. |
+| `array_max` |  | `array_max(values: list) -> any` | Largest non-null element (null for an empty list). |
+| `array_min` |  | `array_min(values: list) -> any` | Smallest non-null element (null for an empty list). |
+| `array_position` |  | `array_position(values: list, item: any) -> int` | 1-based position of the first element equal to ``item``, null if absent. |
+| `array_remove` |  | `array_remove(values: list, item: any) -> list` | Copy of the list without the elements equal to ``item``. |
+| `array_slice` |  | `array_slice(values: list, start: int, length?: int) -> list` | Sub-list from a 1-based ``start`` (negative counts from the end), optionally ``length`` long. |
+| `array_sort` |  | `array_sort(values: list, descending?: bool) -> list` | Sorted copy of a list; nulls go last. |
+| `array_sum` |  | `array_sum(values: list) -> any` | Sum of the non-null numeric elements (0 for an empty list). |
+| `ascii` |  | `ascii(s: text) -> int` | Code point of the first character (null for empty text). |
+| `asin` |  | `asin(x: number) -> float` | asin(x) on floats; null outside [-1.0, 1.0]. |
+| `atan` |  | `atan(x: number) -> float` | atan(x) on floats. |
+| `atan2` |  | `atan2(y: number, x: number) -> float` | Angle in radians between the positive x axis and the point ``(x, y)``. |
+| `cbrt` |  | `cbrt(x: number) -> float` | Real cube root (defined for negative numbers too). |
+| `ceil` | `ceiling` | `ceil(x: number) -> int` | Smallest integer not less than ``x``. |
+| `chr` |  | `chr(code: int) -> string` | Character with the given unicode code point. |
+| `clamp` |  | `clamp(x: number, low: number, high: number) -> depends on arguments` | ``x`` limited to the inclusive range ``[low, high]``. |
+| `coalesce` |  | `coalesce(values...: any) -> depends on arguments` | First non-null argument, or null when all are null. |
+| `concat` |  | `concat(values...: any) -> string` | Concatenate the text of all arguments, skipping nulls. |
+| `concat_ws` |  | `concat_ws(separator: text, values...: any) -> string` | Join the non-null arguments with ``separator`` (null separator gives null). |
+| `contains` |  | `contains(s: text, needle: text) -> bool` | True if ``needle`` occurs in the text. |
+| `cos` |  | `cos(x: number) -> float` | cos(x) on floats. |
+| `crc32` |  | `crc32(value: any) -> int` | Unsigned CRC-32 checksum. |
+| `date_add` | `dateadd`, `timestampadd` | `date_add(value: datetime, amount: number, unit?: string) -> depends on arguments` | Add ``amount`` units (default days); adding sub-day units to a date gives a timestamp. |
+| `date_diff` | `datediff` | `date_diff(start: datetime, end: datetime, unit?: string) -> int` | Whole units elapsed from ``start`` to ``end`` (negative if ``end`` is earlier). |
+| `date_part` |  | `date_part(part: string, value: datetime) -> any` | Extract a named field (``year``, ``dow``, ``doy``, ``epoch`` ...) from a date or timestamp. |
+| `date_trunc` |  | `date_trunc(unit: string, value: datetime) -> depends on arguments` | Truncate to the start of the unit (``week`` starts on Monday). |
+| `day` |  | `day(value: datetime) -> int` | The day of a date or timestamp. |
+| `day_of_year` |  | `day_of_year(value: datetime) -> int` | The day of year of a date or timestamp. |
+| `degrees` |  | `degrees(x: number) -> float` | degrees(x) on floats. |
+| `div` |  | `div(a: number, b: number) -> int` | Integer division rounding towards negative infinity; null when ``b`` is 0. |
+| `element_at` |  | `element_at(container: any, position: any) -> any` | Element at a 1-based position of a list (negative counts from the end), or a map value by key. |
+| `ends_with` | `endswith` | `ends_with(s: text, suffix: text) -> bool` | True if the text ends with ``suffix``. |
+| `epoch` | `unix_timestamp` | `epoch(value: datetime) -> float` | Seconds since 1970-01-01 UTC; naive timestamps are taken as UTC. |
+| `exp` |  | `exp(x: number) -> float` | ``e`` raised to ``x``. |
+| `flatten` |  | `flatten(values: list) -> list` | Concatenate a list of lists into one list (one level deep). |
+| `floor` |  | `floor(x: number) -> int` | Largest integer not greater than ``x``. |
+| `format` |  | `format(template: string, values...: any) -> string` | Fill ``{}`` / ``{0}`` placeholders with format specs, e.g. ``format('{:.2f} kg', w)``. |
+| `format_date` | `strftime` | `format_date(value: datetime, format: string) -> string` | Format a date or timestamp with ``strftime`` directives. |
+| `from_base64` | `base64_decode` | `from_base64(text: string, as_text?: bool) -> any` | Decode base64 text; returns a string (UTF-8) unless ``as_text`` is false, then bytes. |
+| `greatest` |  | `greatest(values...: any) -> depends on arguments` | Largest non-null argument (null if all are null). |
+| `hash` | `fingerprint` | `hash(value: any, more...: any) -> int` | Stable signed 64-bit hash of one or more values (nulls included), e.g. for bucketing. |
+| `hour` |  | `hour(value: any) -> int` | The hour of a date or timestamp. |
+| `if` | `iif` | `if(condition: any, then: any, otherwise?: any) -> depends on arguments` | ``then`` when the condition is true, else ``otherwise`` (null if omitted). |
+| `ifnull` | `nvl` | `ifnull(value: any, default: any) -> depends on arguments` | ``value`` unless it is null, in which case ``default``. |
+| `initcap` |  | `initcap(s: text) -> string` | Capitalise the first letter of every alphanumeric word and lower-case the rest. |
+| `is_date` |  | `is_date(value: any) -> bool` | True for date/datetime values and strings that parse as a date. |
+| `is_number` |  | `is_number(value: any) -> bool` | True for numeric values and strings that parse as a finite number. |
+| `json_get` | `json_extract` | `json_get(document: any, path: string) -> any` | Value at ``path`` inside a map/list or a JSON string; null when any step is missing. |
+| `keys` | `map_keys` | `keys(mapping: map) -> list` | Keys of a map in insertion order. |
+| `last_day` |  | `last_day(value: datetime) -> date` | Last day of the month containing the value. |
+| `least` |  | `least(values...: any) -> depends on arguments` | Smallest non-null argument (null if all are null). |
+| `left` |  | `left(s: text, n: int) -> string` | First ``n`` characters (all but the last ``-n`` when negative). |
+| `len` | `cardinality`, `size` | `len(value: sized) -> int` | Number of elements of a list or map, characters of a string or bytes of a binary value. |
+| `length` | `char_length`, `character_length` | `length(s: sized) -> int` | Number of characters of a string (or elements of a list or map). |
+| `levenshtein` | `edit_distance` | `levenshtein(a: text, b: text) -> int` | Number of single-character edits needed to turn ``a`` into ``b``. |
+| `ln` |  | `ln(x: number) -> float` | Natural logarithm; null for non-positive input. |
+| `log` |  | `log(x: number, base?: number) -> float` | Logarithm of ``x`` to ``base`` (natural logarithm when omitted); null when undefined. |
+| `log10` |  | `log10(x: number) -> float` | Base-10 logarithm; null for non-positive input. |
+| `lower` | `lcase` | `lower(s: text) -> string` | Lower-case text. |
+| `lpad` |  | `lpad(s: text, length: int, fill?: text) -> string` | Left-pad to ``length`` with ``fill`` (space); longer text is truncated. |
+| `ltrim` |  | `ltrim(s: text, characters?: string) -> string` | Remove leading whitespace (or the given characters). |
+| `make_date` |  | `make_date(year: int, month: int, day: int) -> date` | Build a date from its components. |
+| `map_from_entries` |  | `map_from_entries(entries: list) -> map` | Build a map from ``[key, value]`` pairs; later keys win. |
+| `map_get` |  | `map_get(mapping: map, key: any, default?: any) -> any` | Value stored under ``key``, or ``default`` (null) when missing. |
+| `md5` |  | `md5(value: any) -> string` | Hexadecimal MD5 digest (for fingerprinting, not security). |
+| `minute` |  | `minute(value: any) -> int` | The minute of a date or timestamp. |
+| `mod` |  | `mod(a: number, b: number) -> depends on arguments` | Remainder with the sign of the divisor, like the ``%`` operator; null when ``b`` is 0. |
+| `month` |  | `month(value: datetime) -> int` | The month of a date or timestamp. |
+| `months_between` |  | `months_between(start: datetime, end: datetime) -> float` | Fractional number of months from ``start`` to ``end`` (whole months plus remaining days / 31). |
+| `now` | `current_timestamp` | `now() -> datetime` | Current time as a timezone-aware UTC timestamp. |
+| `nullif` |  | `nullif(value: any, other: any) -> depends on arguments` | Null when ``value`` equals ``other``, otherwise ``value``. |
+| `nvl2` |  | `nvl2(value: any, if_not_null: any, if_null: any) -> depends on arguments` | ``if_not_null`` when ``value`` is not null, otherwise ``if_null``. |
+| `parse_date` |  | `parse_date(text: string, format?: string) -> date` | Parse text into a date, with an optional ``strptime`` format; raises on invalid text. |
+| `parse_json` | `json_parse` | `parse_json(text: string) -> any` | Decode a JSON document; raises on invalid JSON. |
+| `pi` |  | `pi() -> float` | The constant π. |
+| `pow` | `power` | `pow(base: number, exponent: number) -> depends on arguments` | ``base`` raised to ``exponent``; null when the result is undefined (e.g. ``pow(0, -1)``). |
+| `quarter` |  | `quarter(value: datetime) -> int` | The quarter of a date or timestamp. |
+| `radians` |  | `radians(x: number) -> float` | radians(x) on floats. |
+| `random` | `rand` | `random(low?: number, high?: number) -> float` | Uniform random float in ``[0, 1)``, or in ``[low, high)`` when bounds are given. |
+| `regex_extract` | `regexp_extract`, `regexp_substr` | `regex_extract(s: text, pattern: string, group?: int) -> string` | First match of ``pattern``: the given group, else group 1 if the pattern has groups, else the whole match. |
+| `regex_match` | `regexp_like`, `rlike` | `regex_match(s: text, pattern: string, flags?: string) -> bool` | True if ``pattern`` matches anywhere in the text (flags: ``i``, ``m``, ``s``, ``x``). |
+| `regex_replace` | `regexp_replace` | `regex_replace(s: text, pattern: string, replacement: text, flags?: string) -> string` | Replace every match of ``pattern``; ``\1`` in the replacement refers to group 1. |
+| `repeat` |  | `repeat(s: text, n: int) -> string` | The text repeated ``n`` times (empty for ``n <= 0``). |
+| `replace` |  | `replace(s: text, old: text, new: text) -> string` | Replace every occurrence of ``old`` with ``new``. |
+| `reverse` |  | `reverse(s: any) -> depends on arguments` | Reverse a string (or a list). |
+| `right` |  | `right(s: text, n: int) -> string` | Last ``n`` characters (all but the first ``-n`` when negative). |
+| `round` |  | `round(x: number, digits?: number) -> depends on arguments` | Round to ``digits`` decimal places using round-half-even (Python's ``round``). |
+| `rpad` |  | `rpad(s: text, length: int, fill?: text) -> string` | Right-pad to ``length`` with ``fill`` (space); longer text is truncated. |
+| `rtrim` |  | `rtrim(s: text, characters?: string) -> string` | Remove trailing whitespace (or the given characters). |
+| `second` |  | `second(value: any) -> int` | The second of a date or timestamp. |
+| `sha1` |  | `sha1(value: any) -> string` | Hexadecimal SHA-1 digest. |
+| `sha256` | `sha2` | `sha256(value: any) -> string` | Hexadecimal SHA-256 digest. |
+| `sha512` |  | `sha512(value: any) -> string` | Hexadecimal SHA-512 digest. |
+| `sign` |  | `sign(x: number) -> int` | -1, 0 or 1 according to the sign of ``x``. |
+| `similarity` |  | `similarity(a: text, b: text) -> float` | Similarity in [0, 1] derived from the edit distance (1 means identical). |
+| `sin` |  | `sin(x: number) -> float` | sin(x) on floats. |
+| `soundex` |  | `soundex(s: text) -> string` | Four-character American Soundex code (e.g. ``'Robert'`` -> ``'R163'``); empty for no letters. |
+| `split` |  | `split(s: text, separator?: string, limit?: int) -> list` | Split into a list on ``separator`` (runs of whitespace by default), at most ``limit`` parts. |
+| `split_part` |  | `split_part(s: text, separator: string, n: int) -> string` | The ``n``-th (1-based, negative from the end) field after splitting; null if absent. |
+| `sqrt` |  | `sqrt(x: number) -> depends on arguments` | Square root; null for negative input. |
+| `squish` | `normalize_space` | `squish(s: text) -> string` | Trim and collapse every run of whitespace into a single space. |
+| `starts_with` | `startswith` | `starts_with(s: text, prefix: text) -> bool` | True if the text starts with ``prefix``. |
+| `strpos` | `instr`, `position` | `strpos(s: text, needle: text) -> int` | 1-based position of the first occurrence of ``needle``, 0 if absent. |
+| `substr` | `substring` | `substr(s: text, start: int, length?: int) -> string` | Substring from 1-based ``start`` (negative counts from the end), optionally limited to ``length``. |
+| `tan` |  | `tan(x: number) -> float` | tan(x) on floats. |
+| `title` |  | `title(s: text) -> string` | Title-case using Python's rules (``'hello world'`` -> ``'Hello World'``). |
+| `to_base64` | `base64_encode` | `to_base64(value: any) -> string` | Standard base64 encoding of the value's bytes (UTF-8 for text). |
+| `to_bool` | `to_boolean` | `to_bool(value: any) -> bool` | Boolean conversion accepting ``yes``/``no``, ``1``/``0``, ``on``/``off`` ...; else null. |
+| `to_date` |  | `to_date(value: any, format?: string) -> date` | Date conversion, optionally with an explicit ``strptime`` format; null on failure. |
+| `to_decimal` | `to_number` | `to_decimal(value: any, scale?: int) -> decimal` | Exact decimal conversion, optionally rounded half-up to ``scale`` places. |
+| `to_float` | `to_double` | `to_float(value: any) -> float` | Floating point conversion; null if the value is not numeric. |
+| `to_hex` | `hex` | `to_hex(value: any) -> string` | Hexadecimal form: integers in base 16 (``to_hex(255)`` is ``'ff'``), other values byte-wise. |
+| `to_int` | `to_integer` | `to_int(value: any) -> int` | Integer conversion (fractions truncate); null if the value is not numeric. |
+| `to_json` |  | `to_json(value: any) -> string` | Encode a value as compact JSON (dates as ISO strings, null as ``null``). |
+| `to_string` | `to_char`, `to_str` | `to_string(value: any) -> string` | Canonical text form (ISO dates, ``true``/``false``, JSON for lists and maps). |
+| `to_timestamp` | `to_datetime` | `to_timestamp(value: datetime, format?: string) -> datetime` | Convert text (optionally with a ``strptime`` format), a date or epoch seconds to a timestamp. |
+| `today` | `current_date` | `today() -> date` | Current UTC date. |
+| `translate` |  | `translate(s: text, source: text, target: text) -> string` | Replace each character of ``source`` by the character at the same position in ``target``. |
+| `trim` | `btrim` | `trim(s: text, characters?: string) -> string` | Remove leading and trailing whitespace (or the given characters). |
+| `trunc` | `truncate` | `trunc(x: number, digits?: int) -> depends on arguments` | Truncate towards zero, keeping ``digits`` decimal places (negative digits zero out tens, hundreds ...). |
+| `typeof` |  | `typeof(value: any) -> string` | Logical type name of a value (``'null'``, ``'int'``, ``'string'`` ...). |
+| `upper` | `ucase` | `upper(s: text) -> string` | Upper-case text. |
+| `values` | `map_values` | `values(mapping: map) -> list` | Values of a map in insertion order. |
+| `week` |  | `week(value: datetime) -> int` | The week of a date or timestamp. |
+| `weekday` |  | `weekday(value: datetime) -> int` | The weekday of a date or timestamp. |
+| `width_bucket` |  | `width_bucket(x: number, low: number, high: number, buckets: int) -> int` | Histogram bucket (1..``buckets``) of ``x`` for equal-width buckets over ``[low, high)``. |
+| `year` |  | `year(value: datetime) -> int` | The year of a date or timestamp. |
