@@ -149,3 +149,15 @@ def select_steps(
     selected = tuple(sid for sid in order if sid in chosen and sid not in removed)
     excluded = tuple(sid for sid in order if sid not in selected)
     return Selection(selected, excluded, tuple(includes), tuple(excludes))
+
+
+def missing_inputs(selection: Iterable[str], dag: DAG, available: Iterable[str] = ()) -> dict[str, list[str]]:
+    """For each selected step, the upstream steps that are neither selected nor available."""
+    chosen = set(selection)
+    present = chosen | set(available)
+    missing: dict[str, list[str]] = {}
+    for sid in chosen:
+        gaps = [u for u in dag.upstream(sid) if u not in present]
+        if gaps:
+            missing[sid] = gaps
+    return missing
