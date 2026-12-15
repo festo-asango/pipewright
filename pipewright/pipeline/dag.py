@@ -273,3 +273,6 @@ class DAG:
                 if upstream not in implied:
                     reduced.add_edge(upstream, node)
         return reduced
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"nodes": self.nodes, "edges": [list(e) for e in self.edges]}
