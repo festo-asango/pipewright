@@ -153,3 +153,10 @@ def open_text_output(
             # Detach so that the binary writer is finalised by its own context.
             with contextlib.suppress(ValueError):
                 text.detach()
+
+
+def write_text_file(path: Path, text: str, *, encoding: str = "utf-8", atomic: bool = True) -> int:
+    """Write a small text file in one go; returns the number of bytes written."""
+    with open_text_output(path, encoding=encoding, atomic=atomic, compression=NONE) as handle:
+        handle.write(text)
+    return path.stat().st_size
