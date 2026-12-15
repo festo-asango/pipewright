@@ -131,3 +131,70 @@ def positive_int(text: str) -> int:
     if value < 1:
         raise argparse.ArgumentTypeError(f"expected a positive integer, got {value}")
     return value
+
+
+def non_negative_int(text: str) -> int:
+    """``argparse`` type accepting zero and positive integers."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a non-negative integer, got {text!r}") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"expected a non-negative integer, got {value}")
+    return value
+
+
+def add_input_options(parser: argparse.ArgumentParser, *, flag: str = "--from") -> None:
+    """``--from FORMAT`` and repeatable ``-I KEY=VALUE`` for reading data."""
+    parser.add_argument(flag, dest="input_format", metavar="FORMAT", help="input format (default: from the file extension or content)")
+    parser.add_argument(
+        "-I", "--input-option", dest="input_options", action="append", default=[], metavar="KEY=VALUE",
+        help="option for the input connector, e.g. delimiter=';' (repeatable)",
+    )
+
+
+def check_input_path(path: str) -> None:
+    """Raise :class:`NotFoundError` for a local path that does not exist.
+
+    URLs, globs and existing paths pass.  The error suggests the closest
+    file name in the same directory, which catches most typos.
+    """
+    from ..io.paths import has_glob, is_url
+
+    if is_url(path) or has_glob(path) or path.startswith("file://"):
+        return
+    target = Path(path).expanduser()
+    if target.exists():
+        return
+    parent = target.parent if str(target.parent) else Path(".")
+    siblings: list[str] = []
+    if parent.is_dir():
+        siblings = [os.fspath(parent / entry.name) if str(target.parent) != "." else entry.name for entry in parent.iterdir()]
+    raise NotFoundError("file", path, siblings)
+
+
+def open_input(path: str, fmt: str | None = None, options: Mapping[str, Any] | None = None) -> "Source":
+    """Create a source for ``path`` after checking that it exists."""
+    from ..io import open_source
+
+    check_input_path(path)
+    return open_source(path, fmt, **dict(options or {}))
+
+
+def read_input(path: str, fmt: str | None = None, options: Mapping[str, Any] | None = None, *, limit: int | None = None) -> "Table":
+    """Read ``path`` into a table; with ``limit`` only the first rows are read where possible."""
+    source = open_input(path, fmt, options)
+    if limit is None:
+        return source.read()
+    for batch in source.iter_batches(max(limit, 1)):
+        return batch.head(limit)
+    from ..core.table import Table
+
+    schema = source.schema()
+    return Table.empty(schema)
+
+
+def input_from_args(args: argparse.Namespace, path: str, *, limit: int | None = None) -> "Table":
+    """Read ``path`` using the ``--from`` / ``-I`` options parsed into ``args``."""
+    options = parse_assignments(getattr(args, "input_options", None), what="input option")
+    return read_input(path, getattr(args, "input_format", None), options, limit=limit)
