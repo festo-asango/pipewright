@@ -155,3 +155,60 @@ def coerce_rows(
                     details={"source": source, unit: line, "column": field.name, "value": value},
                 ) from exc
         yield result
+
+
+@dataclasses.dataclass(frozen=True)
+class TextFormat:
+    """How typed values are rendered as text.
+
+    ``float_format`` is a :func:`format` spec such as ``".2f"``; the date and
+    time formats are :meth:`~datetime.date.strftime` patterns (ISO 8601 when
+    unset).  ``decimal_separator`` replaces the ``.`` in rendered numbers,
+    which European CSV files need.
+    """
+
+    null: str = ""
+    true: str = "true"
+    false: str = "false"
+    float_format: str | None = None
+    date_format: str | None = None
+    datetime_format: str | None = None
+    time_format: str | None = None
+    decimal_separator: str = "."
+
+    def __post_init__(self) -> None:
+        if self.float_format is not None:
+            try:
+                format(1.5, self.float_format)
+            except ValueError as exc:
+                raise ConfigError(f"invalid float_format {self.float_format!r}: {exc}") from None
+
+    def format(self, value: Any) -> str:
+        """Render one value."""
+        if value is None or (isinstance(value, float) and math.isnan(value)):
+            return self.null
+        if isinstance(value, bool):
+            return self.true if value else self.false
+        if isinstance(value, float):
+            text = format(value, self.float_format) if self.float_format else repr(value)
+            return self._separator(text)
+        if isinstance(value, decimal.Decimal):
+            return self._separator(str(value))
+        if isinstance(value, int):
+            return str(value)
+        if isinstance(value, _dt.datetime):
+            return value.strftime(self.datetime_format) if self.datetime_format else value.isoformat()
+        if isinstance(value, _dt.date):
+            return value.strftime(self.date_format) if self.date_format else value.isoformat()
+        if isinstance(value, _dt.time):
+            return value.strftime(self.time_format) if self.time_format else value.isoformat()
+        if isinstance(value, str):
+            return value
+        return DataType.STRING.coerce(value)
+
+    def _separator(self, text: str) -> str:
+        return text if self.decimal_separator == "." else text.replace(".", self.decimal_separator)
+
+    def format_row(self, row: Mapping[str, Any], columns: Sequence[str]) -> list[str]:
+        """Render the given columns of ``row`` in order."""
+        return [self.format(row.get(name)) for name in columns]
