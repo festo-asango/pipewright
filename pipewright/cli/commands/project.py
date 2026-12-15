@@ -92,3 +92,13 @@ GITIGNORE = """\
 .pipewright/
 output/
 """
+
+
+def project_files(name: str) -> dict[str, str]:
+    """Relative path -> content of every scaffold file."""
+    return {
+        "pipewright.toml": PROJECT_TEMPLATE.format(name=name),
+        "pipelines/example.toml": PIPELINE_TEMPLATE.format(),
+        "data/sample.csv": SAMPLE_CSV,
+        ".gitignore": GITIGNORE,
+    }
