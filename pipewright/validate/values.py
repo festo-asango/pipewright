@@ -55,3 +55,82 @@ def is_blank(value: Any) -> bool:
     if is_null(value):
         return True
     return isinstance(value, str) and not value.strip()
+
+
+def parse_duration_option(value: Any, option: str) -> _dt.timedelta:
+    """Interpret a configuration value as a duration.
+
+    Accepts :class:`datetime.timedelta`, a number of seconds, or any string
+    understood by :func:`pipewright.core.types.parse_duration` (``"1d 2h"``,
+    ``"PT30M"``, ``"90s"``...).
+    """
+    if isinstance(value, _dt.timedelta):
+        return value
+    if isinstance(value, bool):
+        raise ConfigError(f"option {option!r} must be a duration, got a boolean", details={"option": option})
+    if isinstance(value, (int, float, decimal.Decimal)):
+        return _dt.timedelta(seconds=float(value))
+    if isinstance(value, str):
+        try:
+            return parse_duration(value)
+        except TypeCoercionError:
+            raise ConfigError(
+                f"option {option!r} is not a valid duration: {value!r}",
+                details={"option": option, "value": value},
+            ) from None
+    raise ConfigError(
+        f"option {option!r} must be a duration, got {type(value).__name__}",
+        details={"option": option},
+    )
+
+
+def to_datetime(value: Any, *, default_tz: _dt.tzinfo = UTC) -> _dt.datetime | None:
+    """Convert timestamps, dates, ISO strings and epoch numbers to aware datetimes.
+
+    Naive values are assumed to be in ``default_tz``.  Returns ``None`` for
+    nulls; raises :class:`TypeCoercionError` for values that are not
+    timestamps.
+    """
+    if is_null(value):
+        return None
+    if isinstance(value, _dt.datetime):
+        result = value
+    elif isinstance(value, _dt.date):
+        result = _dt.datetime(value.year, value.month, value.day)
+    elif isinstance(value, str):
+        result = parse_datetime(value)
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        seconds = float(value)
+        if abs(seconds) > 1e11:
+            seconds /= 1000.0
+        result = _dt.datetime.fromtimestamp(seconds, tz=UTC)
+    else:
+        raise TypeCoercionError(value, "datetime")
+    if result.tzinfo is None:
+        result = result.replace(tzinfo=default_tz)
+    return result
+
+
+def resolve_columns(column: str | None, columns: str | Sequence[str] | None, *, rule: str, required: bool = True) -> tuple[str, ...]:
+    """Merge the ``column`` and ``columns`` options of a rule into a tuple.
+
+    Both spellings are accepted so that configs read naturally for single-
+    and multi-column rules.  Duplicate names are removed, order is kept.
+    """
+    names: list[str] = []
+    if column is not None:
+        if not isinstance(column, str) or not column:
+            raise ConfigError(f"{rule}: 'column' must be a non-empty string", details={"rule": rule})
+        names.append(column)
+    if columns is not None:
+        if isinstance(columns, str):
+            names.extend(part.strip() for part in columns.split(",") if part.strip())
+        else:
+            for name in columns:
+                if not isinstance(name, str) or not name:
+                    raise ConfigError(f"{rule}: column names must be non-empty strings", details={"rule": rule})
+                names.append(name)
+    unique = tuple(dict.fromkeys(names))
+    if required and not unique:
+        raise ConfigError(f"{rule} requires 'column' or 'columns'", details={"rule": rule})
+    return unique
