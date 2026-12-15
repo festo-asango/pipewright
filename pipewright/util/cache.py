@@ -154,3 +154,18 @@ class LRUCache(Generic[K, V]):
     def __len__(self) -> int:
         with self._lock:
             return len(self._data)
+
+
+class _Unhashable:
+    """Wrapper giving unhashable arguments a stable content-based identity."""
+
+    __slots__ = ("digest",)
+
+    def __init__(self, value: Any) -> None:
+        self.digest = stable_hash(value, 32)
+
+    def __hash__(self) -> int:
+        return hash(self.digest)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Unhashable) and other.digest == self.digest
