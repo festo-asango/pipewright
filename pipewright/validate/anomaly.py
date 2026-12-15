@@ -173,3 +173,11 @@ class AnomalyDetector:
                 found.append(anomaly)
             history.append(number)
         return found
+
+
+def zscore_anomalies(values: Sequence[Any], threshold: float = 3.0, *, rolling: bool = False) -> list[Anomaly]:
+    return AnomalyDetector("zscore", threshold, min_history=2).detect(values, rolling=rolling)
+
+
+def iqr_anomalies(values: Sequence[Any], k: float = 1.5, *, rolling: bool = False) -> list[Anomaly]:
+    return AnomalyDetector("iqr", k, min_history=2).detect(values, rolling=rolling)
