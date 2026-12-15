@@ -134,3 +134,43 @@ def _render_profile(profile: "TableProfile", fmt: str) -> str:
     from ...report import render
 
     return render(_profile_report(profile), fmt)
+
+
+def _profile_report(profile: "TableProfile") -> "Report":
+    """A report with an overview table and one section per column."""
+    from ...report import Report
+
+    report = Report(f"Profile of {profile.name}" if profile.name else "Data profile")
+    report.key_values([("Rows", profile.row_count), ("Profiled rows", profile.profiled_rows), ("Columns", len(profile))])
+    report.table(_overview(profile), title="Columns", formats={"nulls %": "percent", "mean": "significant:4"})
+    for column in profile:
+        section = report.section(column.name)
+        pairs: list[tuple[str, Any]] = [("Type", column.dtype), ("Distinct", column.distinct), ("Null ratio", f"{column.null_ratio:.1%}")]
+        if column.min is not None:
+            pairs += [("Min", column.min), ("Max", column.max)]
+        if column.is_numeric:
+            pairs += [("Mean", column.mean), ("Std dev", column.std)]
+        section.key_values(pairs)
+        if column.top_values:
+            section.bullets([f"{value!r}: {count}" for value, count in column.top_values])
+    return report
+
+
+def _overview(profile: "TableProfile") -> "Table":
+    from ...core.schema import Schema
+    from ...core.table import Table
+
+    rows = [
+        {
+            "column": c.name,
+            "type": c.dtype,
+            "nulls %": c.null_ratio,
+            "distinct": c.distinct,
+            "min": None if c.min is None else str(c.min),
+            "max": None if c.max is None else str(c.max),
+            "mean": c.mean if c.is_numeric else None,
+        }
+        for c in profile
+    ]
+    schema = Schema.of(column="string", type="string", **{"nulls %": "float"}, distinct="int", min="string", max="string", mean="float")
+    return Table(schema, rows)
