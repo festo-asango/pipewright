@@ -93,3 +93,17 @@ class EventBus:
         with self._lock:
             self._subs.clear()
             self._history.clear()
+
+
+class EventRecorder:
+    """Collects events; handy in tests and for run summaries."""
+
+    def __init__(self, bus: EventBus, pattern: str = "*") -> None:
+        self.events: list[Event] = []
+        self._sub = bus.subscribe(pattern, self.events.append)
+
+    def kinds(self) -> list[str]:
+        return [e.kind for e in self.events]
+
+    def stop(self) -> None:
+        self._sub.cancel()
