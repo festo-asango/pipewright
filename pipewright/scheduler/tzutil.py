@@ -204,3 +204,74 @@ WallSource = Callable[[_dt.datetime], Iterator[_dt.datetime]]
 
 _ONE_SECOND = _dt.timedelta(seconds=1)
 MAX_CANDIDATES = 200_000
+
+
+def next_instant(
+    walls_from: WallSource,
+    after: _dt.datetime,
+    tz: _dt.tzinfo,
+    *,
+    in_gap: str = "shift",
+    in_overlap: str = "first",
+) -> _dt.datetime | None:
+    """First instant strictly after ``after`` produced by a wall-time source.
+
+    ``walls_from(cursor)`` must yield matching whole-second wall times
+    ``>= cursor`` in increasing order.  Each wall is resolved with
+    :func:`resolve_wall`; because the earliest instant of successive walls
+    never decreases, the search stops as soon as a wall cannot improve on the
+    best instant found.  When ``after`` lies in the first pass of a repeated
+    hour the search starts one shift earlier so that second occurrences of
+    earlier walls are not missed.
+    """
+    after_utc = to_utc(after, tz)
+    wall, fold = local_wall(after_utc, tz)
+    cursor = wall.replace(microsecond=0) + _ONE_SECOND
+    if fold == 0 and in_overlap in ("both", "last"):
+        shift = overlap_shift(wall, tz)
+        if shift:
+            cursor = wall.replace(microsecond=0) - shift
+    best: _dt.datetime | None = None
+    for count, candidate in enumerate(walls_from(cursor)):
+        if count >= MAX_CANDIDATES:
+            break
+        instants = resolve_wall(candidate, tz, in_gap=in_gap, in_overlap=in_overlap)
+        if instants and best is not None and instants[0] >= best:
+            break
+        for instant in instants:
+            if instant > after_utc and (best is None or instant < best):
+                best = instant
+    return best
+
+
+def previous_instant(
+    walls_before: WallSource,
+    before: _dt.datetime,
+    tz: _dt.tzinfo,
+    *,
+    in_gap: str = "shift",
+    in_overlap: str = "first",
+) -> _dt.datetime | None:
+    """Last instant strictly before ``before``; mirror of :func:`next_instant`.
+
+    ``walls_before(cursor)`` must yield matching wall times ``<= cursor`` in
+    decreasing order.
+    """
+    before_utc = to_utc(before, tz)
+    wall, fold = local_wall(before_utc, tz)
+    cursor = (wall - _dt.timedelta(microseconds=1)).replace(microsecond=0)
+    if fold == 1 and in_overlap in ("both", "first"):
+        shift = overlap_shift(wall, tz)
+        if shift:
+            cursor = wall.replace(microsecond=0) + shift
+    best: _dt.datetime | None = None
+    for count, candidate in enumerate(walls_before(cursor)):
+        if count >= MAX_CANDIDATES:
+            break
+        instants = resolve_wall(candidate, tz, in_gap=in_gap, in_overlap=in_overlap)
+        if instants and best is not None and instants[-1] <= best:
+            break
+        for instant in instants:
+            if instant < before_utc and (best is None or instant > best):
+                best = instant
+    return best
