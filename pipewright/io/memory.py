@@ -206,3 +206,49 @@ class MemorySink(InheritedOptions, Sink):
         self.tables = []
         if self.key is not None:
             STORE.discard(self.key)
+
+
+@SOURCES.register(aliases=("values", "rows"))
+class InlineSource(InheritedOptions, Source):
+    """Rows written directly in a pipeline configuration.
+
+    ``rows`` holds mappings or positional lists (with ``columns``).  Typing
+    follows ``schema`` when given; otherwise, with ``parse_strings`` (the
+    default) string values such as ``"2024-01-31"`` or ``"42"`` are inferred
+    and converted, since configuration formats often quote everything.
+    """
+
+    name = "inline"
+
+    def __init__(
+        self,
+        rows: Sequence[Any],
+        *,
+        columns: Sequence[str] | None = None,
+        schema: Any = None,
+        parse_strings: bool = True,
+    ) -> None:
+        if isinstance(rows, (str, bytes)) or not isinstance(rows, Sequence):
+            raise ConfigError("inline source 'rows' must be a list")
+        self.rows = _rows_from_sequences(rows, columns)
+        self.columns = list(columns) if columns is not None else None
+        self.explicit_schema = parse_schema(schema)
+        self.parse_strings = bool(parse_strings)
+        self._table = self._build()
+
+    def _build(self) -> Table:
+        schema = self.explicit_schema
+        if schema is None:
+            schema = Schema.infer(self.rows, parse_strings=self.parse_strings, sample=None)
+            if self.columns is not None:
+                schema = schema.select([c for c in self.columns if c in schema]) if len(schema) else schema
+        if not len(schema) and self.columns:
+            schema = Schema.of(**{c: "any" for c in self.columns})
+        return Table(schema, list(coerce_rows(self.rows, schema, source="inline")), validate=False)
+
+    def read(self, ctx: Any = None) -> Table:
+        record_read(ctx, self.name, len(self._table))
+        return self._table
+
+    def schema(self) -> Schema | None:
+        return self._table.schema
