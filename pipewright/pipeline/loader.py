@@ -221,3 +221,76 @@ def normalize_config(data: Mapping[str, Any], *, origin: str = "<dict>") -> dict
         if key in result and not isinstance(result[key], Mapping):
             raise ConfigError(f"'{key}'{_where(origin)} must be a table", details={"origin": origin, "option": key})
     return result
+
+
+def read_config(path: str | os.PathLike[str], *, env: Mapping[str, str] | None = None, _chain: tuple[Path, ...] = ()) -> dict[str, Any]:
+    """Load a pipeline file, resolve ``extends`` and return the merged normalised dictionary."""
+    resolved = Path(path).resolve()
+    if resolved in _chain:
+        chain = " -> ".join(p.name for p in (*_chain, resolved))
+        raise ConfigError(f"circular extends: {chain}", details={"path": str(resolved)})
+    raw = interpolate(load_file(resolved), env)
+    return _apply_extends(raw, origin=str(resolved), base_dir=resolved.parent, env=env, chain=(*_chain, resolved))
+
+
+def _apply_extends(raw: Mapping[str, Any], *, origin: str, base_dir: Path, env: Mapping[str, str] | None, chain: tuple[Path, ...]) -> dict[str, Any]:
+    data = normalize_config(raw, origin=origin)
+    extends = data.pop("extends", None)
+    if extends is None:
+        if data.pop("remove_steps", None):
+            raise ConfigError(f"'remove_steps'{_where(origin)} requires 'extends'", details={"origin": origin})
+        return data
+    parents = [extends] if isinstance(extends, str) else extends
+    if not isinstance(parents, list) or not all(isinstance(p, str) for p in parents):
+        raise ConfigError(f"'extends'{_where(origin)} must be a path or a list of paths", details={"origin": origin})
+    base: dict[str, Any] = {}
+    for parent in parents:
+        parent_path = Path(parent).expanduser()
+        if not parent_path.is_absolute():
+            parent_path = base_dir / parent_path
+        inherited = read_config(parent_path, env=env, _chain=chain)
+        base = merge_configs(base, inherited, origin=origin) if base else inherited
+    merged = merge_configs(base, data, origin=origin)
+    merged.pop("remove_steps", None)
+    return merged
+
+
+def pipeline_from_dict(data: Mapping[str, Any], *, origin: str = "<dict>", normalized: bool = False) -> Pipeline:
+    """Build a :class:`Pipeline` from a (possibly non-normalised) configuration dictionary."""
+    config = dict(data) if normalized else normalize_config(data, origin=origin)
+    if config.get("extends"):
+        raise ConfigError("'extends' is only supported by load_pipeline() and loads_pipeline()", details={"origin": origin})
+    if config.get("remove_steps"):
+        raise ConfigError(f"'remove_steps'{_where(origin)} requires 'extends'", details={"origin": origin})
+    if "name" not in config:
+        raise ConfigError(f"pipeline definition{_where(origin)} is missing 'name'", details={"origin": origin})
+    steps: list[Step] = []
+    for entry in config.get("steps", []):
+        entry = {k: v for k, v in entry.items() if k != "replace"}
+        if "kind" not in entry:
+            raise ConfigError(
+                f"step {entry.get('id')!r}{_where(origin)} is missing 'kind' and does not override an inherited step",
+                details={"origin": origin, "step": entry.get("id"), "option": "kind"},
+            )
+        try:
+            steps.append(Step.from_dict(entry))
+        except ConfigError as exc:
+            if origin and not origin.startswith("<"):
+                exc.details.setdefault("origin", origin)
+            raise
+    try:
+        pipeline = Pipeline(
+            config["name"],
+            config.get("description", ""),
+            params=config.get("params"),
+            defaults=config.get("defaults"),
+            settings=config.get("settings"),
+            metadata=config.get("metadata"),
+            steps=steps,
+        )
+    except ConfigError as exc:
+        exc.details.setdefault("origin", origin)
+        raise
+    if origin and not origin.startswith("<"):
+        pipeline.source_path = origin
+    return pipeline
