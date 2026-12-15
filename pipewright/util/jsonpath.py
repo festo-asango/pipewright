@@ -349,3 +349,113 @@ class _Parser:
                 self.pos += len(word)
                 return lambda cur, root, value=value: value
         raise self.error("expected '@', '$', a literal or '(' in filter expression")
+
+
+def _walk(value: Any, selectors: Sequence[_Selector], root: Any) -> list[Hit]:
+    current: list[Hit] = [((), value)]
+    for selector in selectors:
+        current = [hit for path, node in current for hit in selector.select(node, path, root)]
+        if not current:
+            break
+    return current
+
+
+def _resolve(value: Any, selectors: Sequence[_Selector], root: Any) -> Any:
+    hits = _walk(value, selectors, root)
+    return hits[0][1] if hits else _MISSING
+
+
+def _truth(value: Any) -> bool:
+    return value is not _MISSING and value is not None and value is not False
+
+
+def _compare(op: Callable[[Any, Any], bool], left: Any, right: Any) -> bool:
+    """Compare with JSON semantics: missing values only equal each other, booleans never equal numbers."""
+    if left is _MISSING or right is _MISSING:
+        both = left is _MISSING and right is _MISSING
+        return both if op is operator.eq else (op is operator.ne and not both)
+    mixed_bool = isinstance(left, bool) != isinstance(right, bool)
+    if op is operator.eq:
+        return not mixed_bool and left == right
+    if op is operator.ne:
+        return mixed_bool or left != right
+    try:
+        return not mixed_bool and bool(op(left, right))
+    except TypeError:
+        return False
+
+
+class JSONPath:
+    """A compiled JSONPath expression."""
+
+    def __init__(self, path: str) -> None:
+        if not isinstance(path, str) or not path.strip():
+            raise JSONPathError("JSONPath must be a non-empty string", path=str(path))
+        self.path = path
+        self.selectors = tuple(_Parser(path).parse_path())
+
+    @property
+    def is_singular(self) -> bool:
+        """True when the path can address at most one value (names and indexes only)."""
+        return all(s.singular for s in self.selectors)
+
+    def find(self, data: Any) -> list[JSONPathMatch]:
+        """All matches in document order."""
+        return [JSONPathMatch(path, value) for path, value in _walk(data, self.selectors, data)]
+
+    def values(self, data: Any) -> list[Any]:
+        """Values of all matches."""
+        return [value for _, value in _walk(data, self.selectors, data)]
+
+    def set(self, data: Any, value: Any, *, create: bool = True) -> int:
+        """Assign ``value`` at every match; returns the number of locations written.
+
+        When nothing matches a singular path, missing intermediate objects (or
+        lists, when the next step is an index) are created if ``create`` is
+        true; an index equal to a list's length appends.
+        """
+        if not self.selectors:
+            raise JSONPathError("cannot replace the root document", path=self.path)
+        matches = self.find(data)
+        for match in matches:
+            _parent(data, match.path)[match.path[-1]] = value
+        if matches or not create or not self.is_singular:
+            return len(matches)
+        node = data
+        for selector, following in zip(self.selectors, self.selectors[1:] + (None,)):
+            filler = value if following is None else ([] if isinstance(following, _Index) else {})
+            if isinstance(selector, _Name) and isinstance(node, MutableMapping):
+                key: PathKey = selector.name
+                if following is None or key not in node:
+                    node[key] = filler
+            elif isinstance(selector, _Index) and isinstance(node, MutableSequence):
+                key = selector.index + len(node) if selector.index < 0 else selector.index
+                if key == len(node):
+                    node.append(filler)
+                elif not 0 <= key < len(node):
+                    raise JSONPathError(f"index {selector.index} is out of range for a list of length {len(node)}", path=self.path)
+                elif following is None:
+                    node[key] = filler
+            else:
+                step = f"member {selector.name!r}" if isinstance(selector, _Name) else f"index [{selector.index}]"  # type: ignore[attr-defined]
+                raise JSONPathError(f"cannot apply {step} to a {type(node).__name__}", path=self.path)
+            node = node[key]
+        return 1
+
+    def delete(self, data: Any) -> int:
+        """Remove every match; returns the number of values removed."""
+        if not self.selectors:
+            raise JSONPathError("cannot delete the root document", path=self.path)
+        # Deepest and highest-index paths first, so earlier deletions do not shift later ones.
+        paths = sorted({m.path for m in self.find(data)}, key=lambda p: [(isinstance(k, str), k) for k in p], reverse=True)
+        removed = 0
+        for path in paths:
+            try:
+                del _parent(data, path)[path[-1]]
+            except (KeyError, IndexError, TypeError):
+                continue
+            removed += 1
+        return removed
+
+    def __repr__(self) -> str:
+        return f"JSONPath({self.path!r})"
