@@ -119,3 +119,74 @@ def format_datetime(
         elif offset is not None:
             text += " " + _format_offset(offset)
     return text
+
+
+def _format_offset(offset: _dt.timedelta) -> str:
+    total = int(offset.total_seconds() // 60)
+    sign = "+" if total >= 0 else "-"
+    hours, minutes = divmod(abs(total), 60)
+    return f"{sign}{hours:02d}:{minutes:02d}"
+
+
+def format_time(value: Any, pattern: str = TIME_PATTERN) -> str:
+    """Format a time of day (datetimes use their time part)."""
+    if isinstance(value, _dt.datetime):
+        value = value.time()
+    elif isinstance(value, str):
+        value = parse_time(value)
+    elif not isinstance(value, _dt.time):
+        raise TypeCoercionError(value, "time")
+    return value.strftime(pattern)
+
+
+def _split(seconds: float) -> list[tuple[str, str, int]]:
+    parts = []
+    remaining = int(seconds)
+    for short, long, size in _UNITS:
+        count, remaining = divmod(remaining, int(size))
+        parts.append((short, long, count))
+    return parts
+
+
+def _subsecond(seconds: float, sign: str) -> str:
+    if seconds == 0:
+        return "0s"
+    if seconds < 1e-3:
+        return f"{sign}{seconds * 1e6:.3g}µs"
+    return f"{sign}{seconds * 1000:.3g}ms"
+
+
+def format_duration(value: Any, style: str = "compact", *, max_units: int = 2, precision: int = 1) -> str:
+    """Format an elapsed time.
+
+    Styles:
+
+    * ``compact`` - ``1h 2m``; at most ``max_units`` units, sub-second values
+      as ``250ms`` / ``12µs`` and short values with ``precision`` decimals (``4.2s``).
+    * ``clock`` - ``1:02:03`` (``2d 01:02:03`` past a day, fractions kept).
+    * ``long`` - ``1 hour, 2 minutes``.
+    * ``iso`` - ISO 8601, ``PT1H2M3S``.
+    * ``seconds`` - total seconds with ``precision`` decimals, ``3723.0s``.
+    """
+    if style not in DURATION_STYLES:
+        raise ConfigError(f"unknown duration style {style!r}", details={"available": list(DURATION_STYLES)})
+    if max_units < 1:
+        raise ConfigError("max_units must be at least 1", details={"max_units": max_units})
+    total = to_timedelta(value).total_seconds()
+    sign = "-" if total < 0 else ""
+    total = abs(total)
+    if style == "seconds":
+        return f"{sign}{total:.{precision}f}s"
+    if style == "iso":
+        return sign + _iso_duration(total)
+    if style == "clock":
+        return sign + _clock_duration(total)
+    if style == "long":
+        return sign + _long_duration(total, max_units)
+    if total < 1:
+        return _subsecond(total, sign)
+    if total < 60:
+        text = f"{total:.{precision}f}".rstrip("0").rstrip(".") if precision else str(round(total))
+        return f"{sign}{text}s"
+    parts = [f"{count}{short}" for short, _, count in _split(round(total)) if count]
+    return sign + " ".join(parts[:max_units])
