@@ -88,3 +88,48 @@ def jaro(a: str, b: str) -> float:
         j += 1
     m = float(matches)
     return (m / len_a + m / len_b + (m - transpositions / 2) / m) / 3
+
+
+def jaro_winkler(a: str, b: str, *, prefix_weight: float = 0.1, max_prefix: int = 4, boost_threshold: float = 0.7) -> float:
+    """Jaro-Winkler similarity: Jaro boosted for a common prefix.
+
+    The boost is applied only when the Jaro score exceeds
+    ``boost_threshold`` (0.7 in Winkler's original formulation).
+    ``prefix_weight * max_prefix`` must not exceed 1.
+    """
+    if prefix_weight < 0 or prefix_weight * max_prefix > 1:
+        details = {"prefix_weight": prefix_weight, "max_prefix": max_prefix}
+        raise ConfigError("jaro_winkler requires 0 <= prefix_weight * max_prefix <= 1", details=details)
+    score = jaro(a, b)
+    if score <= boost_threshold:
+        return score
+    prefix = 0
+    for ca, cb in zip(a[:max_prefix], b[:max_prefix]):
+        if ca != cb:
+            break
+        prefix += 1
+    return score + prefix * prefix_weight * (1 - score)
+
+
+def ngrams(text: str, n: int = 2, *, pad: bool = False, pad_char: str = " ") -> list[str]:
+    """Character n-grams of ``text``.
+
+    With ``pad`` the text is padded with ``n - 1`` copies of ``pad_char`` on
+    both sides so that the first and last characters get their own grams.
+    Strings shorter than ``n`` yield themselves as a single gram.
+    """
+    if n < 1:
+        raise ConfigError("n-gram size must be at least 1", details={"n": n})
+    if pad and n > 1:
+        text = pad_char * (n - 1) + text + pad_char * (n - 1)
+    if len(text) < n:
+        return [text] if text else []
+    return [text[i : i + n] for i in range(len(text) - n + 1)]
+
+
+def jaccard(a: str, b: str, n: int = 2) -> float:
+    """Jaccard index of the two strings' n-gram sets."""
+    set_a, set_b = set(ngrams(a, n)), set(ngrams(b, n))
+    if not set_a and not set_b:
+        return 1.0
+    return len(set_a & set_b) / len(set_a | set_b)
