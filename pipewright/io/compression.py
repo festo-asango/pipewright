@@ -77,3 +77,78 @@ def normalize_compression(name: str | None) -> str | None:
     except KeyError:
         allowed = ", ".join(COMPRESSIONS)
         raise ConfigError(f"unknown compression {name!r}; expected infer or one of {allowed}") from None
+
+
+def compression_from_path(path: str | Path) -> str:
+    """Codec implied by the last suffix of ``path`` (``none`` if not compressed)."""
+    return _EXTENSIONS.get(Path(path).suffix.lower(), NONE)
+
+
+def split_compression_suffix(path: str | Path) -> tuple[Path, str]:
+    """Return ``(path without compression suffix, codec)``.
+
+    ``data.csv.gz`` becomes ``(data.csv, "gzip")``; uncompressed paths are
+    returned unchanged with ``"none"``.
+    """
+    path = Path(path)
+    codec = compression_from_path(path)
+    if codec == NONE:
+        return path, NONE
+    return path.with_suffix(""), codec
+
+
+def compression_suffix(codec: str) -> str:
+    """File suffix conventionally used for ``codec`` (empty for ``none``)."""
+    return _SUFFIXES[normalize_compression(codec) or NONE]
+
+
+def sniff_compression(prefix: bytes) -> str:
+    """Identify a codec from magic bytes at the start of a file."""
+    for magic, codec in _MAGIC:
+        if prefix.startswith(magic):
+            return codec
+    return NONE
+
+
+def sniff_file_compression(path: Path) -> str:
+    """Read the first bytes of ``path`` and identify its codec."""
+    try:
+        with open(path, "rb") as handle:
+            return sniff_compression(handle.read(8))
+    except OSError:
+        return NONE
+
+
+def resolve_compression(path: str | Path, option: str | None = "infer", *, sniff: bool = True) -> str:
+    """Decide the codec for ``path`` given a user option.
+
+    With ``infer`` the extension decides; when the extension says nothing and
+    ``sniff`` is true, an existing file's magic bytes are inspected so that
+    compressed files without a telling extension still open correctly.
+    """
+    explicit = normalize_compression(option)
+    if explicit is not None:
+        return explicit
+    codec = compression_from_path(path)
+    if codec == NONE and sniff and Path(path).is_file():
+        return sniff_file_compression(Path(path))
+    return codec
+
+
+def _zip_member_name(archive: zipfile.ZipFile, member: str | None, path: Path) -> str:
+    names = [info.filename for info in archive.infolist() if not info.is_dir()]
+    if member is not None:
+        if member not in names:
+            raise ConnectorError(
+                f"member {member!r} not found in {path}", details={"path": str(path), "members": names}
+            )
+        return member
+    data_names = [n for n in names if not Path(n).name.startswith((".", "_")) and not n.startswith("__MACOSX/")]
+    if len(data_names) == 1:
+        return data_names[0]
+    if not data_names:
+        raise ConnectorError(f"zip archive {path} contains no files", details={"path": str(path)})
+    raise ConnectorError(
+        f"zip archive {path} contains {len(data_names)} files; pass 'member' to choose one",
+        details={"path": str(path), "members": data_names},
+    )
