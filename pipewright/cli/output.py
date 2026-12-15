@@ -53,3 +53,48 @@ STATUS_COLORS: dict[str, str] = {
     "cached": "blue",
     "info": "blue",
 }
+
+
+def jsonable(value: Any) -> Any:
+    """Convert ``value`` into something :func:`json.dumps` accepts.
+
+    Dates and times become ISO strings, durations seconds, decimals strings
+    (to keep their precision), bytes base64, sets sorted lists, tables
+    lists of row objects and objects with ``to_dict`` their dictionary.
+    Non-finite floats become ``null`` because JSON has no spelling for them.
+    """
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, enum.Enum):
+        return jsonable(value.value)
+    if isinstance(value, (_dt.datetime, _dt.date, _dt.time)):
+        return value.isoformat()
+    if isinstance(value, _dt.timedelta):
+        return value.total_seconds()
+    if isinstance(value, decimal.Decimal):
+        return str(value)
+    if isinstance(value, (bytes, bytearray)):
+        return base64.b64encode(bytes(value)).decode("ascii")
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, Table):
+        return [jsonable(row) for row in value.rows]
+    if isinstance(value, Mapping):
+        return {str(k): jsonable(v) for k, v in value.items()}
+    if isinstance(value, (set, frozenset)):
+        return sorted((jsonable(v) for v in value), key=repr)
+    if isinstance(value, (list, tuple)):
+        return [jsonable(v) for v in value]
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        return jsonable(to_dict())
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return jsonable(dataclasses.asdict(value))
+    return str(value)
+
+
+def dumps_json(data: Any, *, indent: int | None = 2) -> str:
+    """Serialise ``data`` (after :func:`jsonable`) with stable key order."""
+    return json.dumps(jsonable(data), indent=indent, ensure_ascii=False, allow_nan=False)
