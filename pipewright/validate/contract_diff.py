@@ -117,3 +117,56 @@ class ContractDiff:
         for problem in self.version_problems():
             lines.append(f"  version: {problem}")
         return "\n".join(lines)
+
+
+def diff_contracts(old: Contract, new: Contract) -> ContractDiff:
+    """Compute the :class:`ContractDiff` from ``old`` to ``new``."""
+    if old.dataset != new.dataset:
+        raise ConfigError(f"cannot diff contracts of different datasets: {old.dataset!r} and {new.dataset!r}")
+    changes: list[ContractChange] = []
+    changes.extend(_schema_changes(old, new))
+    changes.extend(_constraint_changes(old, new))
+    changes.extend(_rule_changes(old, new))
+    changes.extend(_sla_changes(old, new))
+    if old.owner != new.owner:
+        changes.append(ContractChange("owner_changed", "owner", f"owner changed from {old.owner!r} to {new.owner!r}",
+                                      False, old.owner, new.owner))
+    if old.description != new.description:
+        changes.append(ContractChange("description_changed", "description", "description changed", False))
+    changes.sort(key=lambda c: (_KIND_ORDER.index(c.kind), c.target))
+    return ContractDiff(old.dataset, old.version, new.version, changes)
+
+
+def _schema_changes(old: Contract, new: Contract) -> list[ContractChange]:
+    changes = []
+    for field in old.schema:
+        after = new.schema.get(field.name)
+        if after is None:
+            changes.append(ContractChange("column_removed", field.name, f"column {field.name!r} removed", True,
+                                          str(field), None))
+            continue
+        if field.dtype is not after.dtype:
+            breaking = not _is_safe_type_change(field.dtype, after.dtype)
+            changes.append(ContractChange(
+                "type_changed", field.name,
+                f"column {field.name!r} type changed from {field.dtype.value} to {after.dtype.value}",
+                breaking, field.dtype.value, after.dtype.value,
+            ))
+        if field.nullable != after.nullable:
+            loosened = after.nullable
+            changes.append(ContractChange(
+                "nullability_changed", field.name,
+                f"column {field.name!r} became {'nullable' if loosened else 'required'}",
+                loosened, field.nullable, after.nullable,
+            ))
+    for field in new.schema:
+        if field.name not in old.schema:
+            changes.append(ContractChange("column_added", field.name, f"column {field.name!r} added ({field.dtype.value})",
+                                          False, None, str(field)))
+    if old.strict_schema != new.strict_schema:
+        changes.append(ContractChange(
+            "schema_mode_changed", "schema",
+            f"schema mode changed to {'strict' if new.strict_schema else 'lenient'}",
+            False, old.strict_schema, new.strict_schema,
+        ))
+    return changes
