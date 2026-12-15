@@ -261,3 +261,99 @@ class CsvSource(FileSource):
                 yield line_no, self._make_row(fields, width, projection, label, line_no)
 
         return [name for _, name in projection], rows()
+
+    def _make_row(self, fields: list[str], width: int, projection: list[tuple[int, str]], label: str, line_no: int) -> dict[str, Any]:
+        if len(fields) != width:
+            if len(fields) < width:
+                if self.short_rows == "error":
+                    raise ConnectorError(
+                        f"{label}, line {line_no}: expected {width} fields, found {len(fields)}",
+                        details={"source": label, "line": line_no},
+                    )
+                fields = fields + [None] * (width - len(fields))  # type: ignore[list-item]
+            elif any(cell.strip() for cell in fields[width:]) and self.long_rows == "error":
+                raise ConnectorError(
+                    f"{label}, line {line_no}: expected {width} fields, found {len(fields)}; set long_rows='truncate' to drop extras",
+                    details={"source": label, "line": line_no},
+                )
+        row: dict[str, Any] = {}
+        nulls = self.null_values
+        for index, name in projection:
+            value = fields[index]
+            if value is not None:
+                if self.trim:
+                    value = value.strip()
+                if value in nulls:
+                    value = None
+            row[name] = value
+        return row
+
+    # -- typing ----------------------------------------------------------------
+
+    def resolve_schema(self, columns: list[str], sample: Sequence[Mapping[str, Any]], explicit: Schema | None, label: str) -> Schema:
+        """Schema for a file with ``columns`` given an explicit schema or a row sample."""
+        if explicit is not None:
+            missing = [name for name in explicit.names if name not in columns]
+            if missing and columns:
+                raise ConnectorError(
+                    f"{label}: schema columns missing from the data: {', '.join(missing)}",
+                    details={"source": label, "missing": missing, "columns": columns},
+                )
+            return explicit
+        if not self.infer_types:
+            schema = string_schema(columns)
+            return schema.with_types(**{k: v for k, v in self.types.items() if k in schema}) if self.types else schema
+        return infer_text_schema(
+            sample,
+            columns,
+            sample=self.infer_sample,
+            overrides=self.types,
+            preserve_leading_zeros=self.preserve_leading_zeros,
+        )
+
+    def _typed(self, pairs: Sequence[RowPair], schema: Schema, label: str) -> list[dict[str, Any]]:
+        return list(
+            coerce_rows(
+                (row for _, row in pairs),
+                schema,
+                source=label,
+                on_error=self.on_type_error,
+                line_numbers=[line for line, _ in pairs],
+            )
+        )
+
+    def read_stream(self, stream: TextIO, label: str, explicit: Schema | None = None) -> Table:
+        """Read a whole text stream into a table."""
+        columns, rows = self.scan(stream, label, explicit)
+        if self.limit is not None:
+            rows = itertools.islice(rows, self.limit)
+        pairs = list(rows)
+        schema = self.resolve_schema(columns, [row for _, row in pairs], explicit, label)
+        return Table(schema, self._typed(pairs, schema, label), validate=False)
+
+    def read_text(self, text: str, label: str = "<text>") -> Table:
+        """Parse CSV content held in a string (used by the HTTP source)."""
+        return self.read_stream(io.StringIO(text, newline=""), label, self.schema_for(None))
+
+    def read_file(self, path: Path, ctx: Any = None) -> Table:
+        with self.open_text(path) as stream:
+            return self.read_stream(stream, str(path), self.schema_for(path, ctx))
+
+    def iter_file_batches(self, path: Path, batch_size: int, ctx: Any = None) -> Iterator[Table]:
+        label = str(path)
+        explicit = self.schema_for(path, ctx)
+        with self.open_text(path) as stream:
+            columns, rows = self.scan(stream, label, explicit)
+            if explicit is None:
+                sample_size = self.infer_sample or batch_size
+                head = list(itertools.islice(rows, max(sample_size, 1)))
+                schema = self.resolve_schema(columns, [row for _, row in head], None, label)
+                rows = itertools.chain(head, rows)
+            else:
+                schema = self.resolve_schema(columns, [], explicit, label)
+            emitted = False
+            for chunk in _chunks(rows, batch_size):
+                emitted = True
+                yield Table(schema, self._typed(chunk, schema, label), validate=False)
+            if not emitted:
+                yield Table.empty(schema)
