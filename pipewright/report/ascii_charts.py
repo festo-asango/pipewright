@@ -216,3 +216,44 @@ def vbar(
     if not fits:
         rows.extend(f"{i + 1}: {name}" for i, name in enumerate(names))
     return "\n".join(rows)
+
+
+def sparkline(values: Iterable[Any], *, unicode: bool = True, low: float | None = None, high: float | None = None) -> str:
+    """One character per value scaled between ``low`` and ``high`` (data range by default); gaps are spaces."""
+    numbers = _numbers(values)
+    present = [v for v in numbers if v is not None]
+    if not present:
+        return " " * len(numbers)
+    lo = min(present) if low is None else low
+    hi = max(present) if high is None else high
+    ramp = _LEVELS[1:] if unicode else _SPARK_ASCII
+    out = []
+    for value in numbers:
+        if value is None:
+            out.append(" ")
+            continue
+        if hi == lo:
+            index = len(ramp) // 2
+        else:
+            index = int(round((min(max(value, lo), hi) - lo) / (hi - lo) * (len(ramp) - 1)))
+        out.append(ramp[index])
+    return "".join(out)
+
+
+def histogram(
+    values: Iterable[Any],
+    bins: int | str = "auto",
+    *,
+    width: int = 60,
+    unicode: bool = True,
+    show_percent: bool = False,
+) -> str:
+    """Histogram drawn as horizontal bars with ``low–high`` bin labels."""
+    computed = histogram_bins(values, bins)
+    if not computed:
+        return "(no numeric values)"
+    total = sum(b.count for b in computed)
+    labels = [b.label() for b in computed]
+    if show_percent:
+        return hbar(labels, [b.count for b in computed], width=width, unicode=unicode, formatter=lambda c: f"{int(c)} ({format_percent(c / total, 0)})")
+    return hbar(labels, [b.count for b in computed], width=width, unicode=unicode, formatter=lambda c: format_number(int(c)))
