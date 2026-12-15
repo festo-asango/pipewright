@@ -311,3 +311,60 @@ class PartitionedSource(InheritedOptions, Source):
         if fmt is None:
             raise ConnectorError(f"cannot determine the format of {path}; pass format=...", details={"path": str(path)})
         return open_source(path, format=fmt, **self.options)
+
+    @staticmethod
+    def _attach(table: Table, fields: list[Field], values: Mapping[str, str | None]) -> Table:
+        clash = [f.name for f in fields if f.name in table.schema]
+        if clash:
+            table = table.drop(clash)
+        typed = {f.name: f.coerce(values.get(f.name)) for f in fields}
+        schema = Schema([*table.schema, *fields])
+        return Table(schema, [{**row, **typed} for row in table.rows], validate=False)
+
+    def _restore(self, table: Table, metadata: dict[str, Any] | None) -> Table:
+        """Apply the column order and types recorded when the dataset was written."""
+        if not metadata or "schema" not in metadata:
+            return table
+        recorded = Schema.from_dict(metadata["schema"])
+        if set(recorded.names) != set(table.columns) or recorded == table.schema:
+            return table
+        return table.with_schema(recorded)
+
+    def read(self, ctx: Any = None) -> Table:
+        root, files, metadata = self.discover(ctx)
+        fields = self._partition_fields(files, metadata)
+        tables = []
+        for path, values in files:
+            check_cancelled(ctx)
+            tables.append(self._attach(self._source(path, metadata).read(None), fields, values))
+        if tables:
+            result = self._restore(concat_tables(tables), metadata)
+        elif metadata and "schema" in metadata:
+            result = Table.empty(Schema.from_dict(metadata["schema"]))
+        else:
+            result = Table.empty(Schema(fields))
+        record_read(ctx, self.name, len(result), files=len(tables))
+        return result
+
+    def iter_batches(self, batch_size: int = 10_000, ctx: Any = None) -> Iterator[Table]:
+        _root, files, metadata = self.discover(ctx)
+        fields = self._partition_fields(files, metadata)
+        for path, values in files:
+            for batch in self._source(path, metadata).iter_batches(batch_size, None):
+                check_cancelled(ctx)
+                record_read(ctx, self.name, len(batch))
+                yield self._restore(self._attach(batch, fields, values), metadata)
+
+    def partitions(self, ctx: Any = None) -> list[dict[str, str | None]]:
+        """Distinct partition value combinations (after filtering)."""
+        _root, files, _metadata = self.discover(ctx)
+        seen: list[dict[str, str | None]] = []
+        for _path, values in files:
+            if values not in seen:
+                seen.append(values)
+        return seen
+
+
+def _filter_values(value: Any) -> set[str | None]:
+    values = value if isinstance(value, (list, tuple, set, frozenset)) else [value]
+    return {None if v is None else _TEXT.format(v) for v in values}
