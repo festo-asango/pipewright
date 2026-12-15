@@ -151,3 +151,92 @@ def _assemble(
     if sign and quantized != 0:
         return "+" + body
     return body
+
+
+def round_decimal(value: decimal.Decimal, decimals: int) -> decimal.Decimal:
+    """Round half up to ``decimals`` places (negative values round to tens, hundreds...)."""
+    exponent = decimal.Decimal(1).scaleb(-decimals)
+    with decimal.localcontext() as ctx:
+        ctx.prec = max(28, len(value.as_tuple().digits) + abs(decimals) + 2)
+        return value.quantize(exponent, rounding=decimal.ROUND_HALF_UP)
+
+
+def format_number(
+    value: Number,
+    decimals: int | None = None,
+    *,
+    style: NumberStyle | str | None = None,
+    grouping: bool = True,
+    sign: bool = False,
+    trim: bool = False,
+    min_decimals: int = 0,
+) -> str:
+    """Format a number with thousands separators and fixed decimals.
+
+    ``decimals=None`` keeps integers whole and shows floats with up to six
+    decimals (trailing zeros removed).  ``sign=True`` prefixes positive
+    values with ``+``; ``trim=True`` drops trailing fractional zeros but
+    keeps at least ``min_decimals`` digits.
+    """
+    resolved = get_style(style)
+    special = _special(value, resolved)
+    if special is not None:
+        return special
+    if decimals is not None and decimals < 0:
+        raise ConfigError("decimals must not be negative", details={"decimals": decimals})
+    exact = to_decimal(value)
+    places = _default_decimals(exact, value) if decimals is None else decimals
+    if decimals is None and isinstance(value, float):
+        trim = True
+    return _assemble(
+        round_decimal(exact, places),
+        places,
+        resolved,
+        grouping=grouping,
+        sign=sign,
+        trim=trim,
+        min_decimals=min_decimals,
+    )
+
+
+def format_integer(value: Number, *, style: NumberStyle | str | None = None, grouping: bool = True) -> str:
+    """Round to the nearest whole number and format it."""
+    return format_number(value, 0, style=style, grouping=grouping)
+
+
+def format_compact(
+    value: Number,
+    decimals: int = 1,
+    *,
+    units: Sequence[str] = SHORT_UNITS,
+    base: int = 1000,
+    style: NumberStyle | str | None = None,
+    trim: bool = True,
+    sign: bool = False,
+) -> str:
+    """Abbreviate large magnitudes: ``1234 -> "1.2k"``, ``5_600_000 -> "5.6M"``.
+
+    Values below ``base`` are shown without a suffix and rounded to
+    ``decimals`` places.  Rounding that reaches the next unit is promoted,
+    so ``999_960`` becomes ``"1M"`` rather than ``"1000k"``.
+    """
+    resolved = get_style(style)
+    special = _special(value, resolved)
+    if special is not None:
+        return special
+    if base < 2:
+        raise ConfigError("compact base must be at least 2", details={"base": base})
+    exact = to_decimal(value)
+    magnitude = abs(exact)
+    index = 0
+    while index < len(units) - 1 and magnitude >= base ** (index + 1):
+        index += 1
+    scaled = exact / (decimal.Decimal(base) ** index)
+    rounded = round_decimal(scaled, decimals)
+    if abs(rounded) >= base and index < len(units) - 1:
+        index += 1
+        rounded = round_decimal(exact / (decimal.Decimal(base) ** index), decimals)
+    if index == 0 and isinstance(value, int):
+        return format_number(value, 0, style=resolved, sign=sign)
+    body = _assemble(rounded, decimals, resolved, grouping=True, sign=sign, trim=trim, min_decimals=0)
+    return body + units[index]
