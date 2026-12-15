@@ -46,3 +46,38 @@ exit status: 0 ok, 1 check failed, 2 usage, 3 configuration, 4 not found,
 5 data, 6 expression or SQL, 7 pipeline, 8 catalog or scheduler, 70 internal
 error, 130 interrupted
 """
+
+
+class _PreParseError(Exception):
+    """Raised instead of exiting when the global options cannot be read on their own."""
+
+
+class _GlobalOptionParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:  # type: ignore[override]
+        raise _PreParseError(message)
+
+
+def _global_options(argv: list[str]) -> argparse.Namespace:
+    """The global options in ``argv``; on errors the defaults (the full parse reports them)."""
+    parser = _GlobalOptionParser(add_help=False, allow_abbrev=False)
+    add_global_options(parser, suppress=False)
+    try:
+        return parser.parse_known_args(argv)[0]
+    except _PreParseError:
+        return parser.parse_known_args([])[0]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """The complete parser with every registered command."""
+    commands.load_optional_commands()
+    parser = argparse.ArgumentParser(
+        prog="pipewright",
+        description=DESCRIPTION,
+        epilog=EPILOG,
+        formatter_class=HelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.add_argument("--version", action="version", version=f"pipewright {__version__}")
+    add_global_options(parser, suppress=False)
+    install_commands(parser)
+    return parser
