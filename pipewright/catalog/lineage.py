@@ -159,3 +159,87 @@ class LineageGraph:
 
     def steps(self) -> list[str]:
         return sorted(self._step_pipeline)
+
+    def __contains__(self, dataset: object) -> bool:
+        return dataset in self._consumers or dataset in self._producers
+
+    def _require(self, dataset: str) -> None:
+        if dataset not in self:
+            raise NotFoundError("dataset in lineage", dataset, self.datasets())
+
+    def producers(self, dataset: str) -> list[str]:
+        """Steps that write ``dataset``."""
+        return sorted(self._producers.get(dataset, ()))
+
+    def consumers(self, dataset: str) -> list[str]:
+        """Steps that read ``dataset``."""
+        return sorted(self._consumers.get(dataset, ()))
+
+    def _walk(self, start: str, depth: int | None, downstream: bool) -> dict[str, int]:
+        self._require(start)
+        if depth is not None and depth < 0:
+            raise CatalogError(f"depth must not be negative, got {depth}")
+        steps_of = self._consumers if downstream else self._producers
+        datasets_of = self._step_outputs if downstream else self._step_inputs
+        distances: dict[str, int] = {}
+        queue = collections.deque([(start, 0)])
+        seen = {start}
+        while queue:
+            dataset, distance = queue.popleft()
+            if depth is not None and distance >= depth:
+                continue
+            for step in steps_of.get(dataset, ()):
+                for neighbour in datasets_of.get(step, ()):
+                    if neighbour not in seen:
+                        seen.add(neighbour)
+                        distances[neighbour] = distance + 1
+                        queue.append((neighbour, distance + 1))
+        return dict(sorted(distances.items(), key=lambda item: (item[1], item[0])))
+
+    def upstream(self, dataset: str, *, depth: int | None = None) -> dict[str, int]:
+        """Datasets ``dataset`` is derived from, with their hop distance."""
+        return self._walk(dataset, depth, downstream=False)
+
+    def downstream(self, dataset: str, *, depth: int | None = None) -> dict[str, int]:
+        """Datasets derived from ``dataset``, with their hop distance."""
+        return self._walk(dataset, depth, downstream=True)
+
+    def impact(self, dataset: str, *, depth: int | None = None) -> ImpactReport:
+        """Downstream datasets plus the steps and pipelines that would rerun."""
+        affected = self.downstream(dataset, depth=depth)
+        frontier = {dataset: 0, **affected}
+        steps = sorted(
+            {
+                step
+                for name, distance in frontier.items()
+                if depth is None or distance < depth
+                for step in self._consumers.get(name, ())
+            }
+        )
+        pipelines = sorted({self._step_pipeline[key] for key in steps if self._step_pipeline[key]})
+        return ImpactReport(dataset, affected, steps, pipelines)
+
+    def path(self, source: str, target: str) -> list[str] | None:
+        """Shortest alternating dataset/step path from ``source`` to ``target``."""
+        self._require(source)
+        self._require(target)
+        previous: dict[str, str | None] = {source: None}
+        queue = collections.deque([source])
+        while queue:
+            dataset = queue.popleft()
+            if dataset == target:
+                break
+            for step in sorted(self._consumers.get(dataset, ())):
+                for neighbour in sorted(self._step_outputs.get(step, ())):
+                    if neighbour not in previous:
+                        previous[neighbour] = f"{dataset}\x00{step}"
+                        queue.append(neighbour)
+        if target not in previous:
+            return None
+        route = [target]
+        node = previous[target]
+        while node is not None:
+            dataset, step = node.split("\x00")
+            route[:0] = [dataset, step]
+            node = previous[dataset]
+        return route
