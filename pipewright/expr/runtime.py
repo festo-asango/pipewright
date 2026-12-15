@@ -185,3 +185,64 @@ UNARY: dict[str, Callable[[Any], Any]] = {"-": neg, "+": pos}
 # -- comparison ------------------------------------------------------------------
 
 _UTC = _dt.timezone.utc
+
+
+def _align_temporal(a: Any, b: Any) -> tuple[Any, Any]:
+    """Make date/datetime and naive/aware datetimes comparable."""
+    if isinstance(a, _dt.datetime) and not isinstance(b, _dt.datetime) and isinstance(b, _dt.date):
+        b = _dt.datetime(b.year, b.month, b.day, tzinfo=a.tzinfo)
+    elif isinstance(b, _dt.datetime) and not isinstance(a, _dt.datetime) and isinstance(a, _dt.date):
+        a = _dt.datetime(a.year, a.month, a.day, tzinfo=b.tzinfo)
+    if isinstance(a, _dt.datetime) and isinstance(b, _dt.datetime):
+        if (a.tzinfo is None) != (b.tzinfo is None):
+            # Naive timestamps are interpreted as UTC when mixed with aware ones.
+            if a.tzinfo is None:
+                a = a.replace(tzinfo=_UTC)
+            else:
+                b = b.replace(tzinfo=_UTC)
+    return a, b
+
+
+def _parse_like(template: Any, text: str) -> Any:
+    """Parse ``text`` into the temporal type of ``template``."""
+    try:
+        if isinstance(template, _dt.datetime):
+            return parse_datetime(text)
+        if isinstance(template, _dt.date):
+            return parse_date(text)
+        if isinstance(template, _dt.time):
+            return parse_time(text)
+        return parse_interval(text)
+    except (TypeCoercionError, ExpressionError):
+        raise ExpressionError(f"cannot compare {type_name(template)} with string {text!r}") from None
+
+
+_TEMPORAL = (_dt.date, _dt.time, _dt.timedelta)
+
+
+def align(a: Any, b: Any) -> tuple[Any, Any]:
+    """Coerce two non-null operands of different types to comparable values."""
+    if isinstance(a, _TEMPORAL):
+        if isinstance(b, str):
+            return a, _parse_like(a, b)
+        return _align_temporal(a, b)
+    if isinstance(b, _TEMPORAL):
+        if isinstance(a, str):
+            return _parse_like(b, a), b
+        return _align_temporal(a, b)
+    return a, b
+
+
+def _ordering(op: Callable[[Any, Any], bool], symbol: str) -> Callable[[Any, Any], Any]:
+    def compare(a: Any, b: Any) -> Any:
+        if a is None or b is None:
+            return None
+        if type(a) is not type(b):
+            a, b = align(a, b)
+        try:
+            return op(a, b)
+        except TypeError:
+            raise ExpressionError(f"cannot compare {type_name(a)} with {type_name(b)} using {symbol!r}") from None
+
+    compare.__name__ = f"compare_{op.__name__}"
+    return compare
