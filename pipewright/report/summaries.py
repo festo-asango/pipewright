@@ -98,3 +98,63 @@ def table_summary(table: Table, *, title: str = "Table summary", sample_rows: in
         with report.section("Sample rows") as sample:
             sample.table(table, max_rows=sample_rows)
     return report
+
+
+def _short(value: Any, limit: int = 32) -> str:
+    text = format_value(value)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _status_ok(status: Any) -> bool:
+    return str(status).lower() in _OK_STATUSES
+
+
+def run_summary(run: Mapping[str, Any], *, title: str | None = None) -> Report:
+    """Overview of one pipeline run: timing, per-step status and row counts, failures."""
+    _require(run, ("run_id", "pipeline", "status", "steps"), "run")
+    steps = run["steps"]
+    if not isinstance(steps, Sequence) or isinstance(steps, (str, bytes)):
+        raise ConfigError("run['steps'] must be a list of step mappings")
+    for index, step in enumerate(steps):
+        _require(step, ("name", "status"), f"run['steps'][{index}]")
+    started = run.get("started_at")
+    finished = run.get("finished_at")
+    elapsed = None
+    if not is_null(started) and not is_null(finished):
+        elapsed = to_datetime(finished) - to_datetime(started)
+    report = Report(title or f"Run {run['run_id']}", metadata={"pipeline": run["pipeline"], "run_id": run["run_id"]})
+    failed = [s for s in steps if not _status_ok(s["status"]) and str(s["status"]).lower() != "skipped"]
+    rows_out = [s.get("rows_out") for s in steps if not is_null(s.get("rows_out"))]
+    report.key_values(
+        [
+            ("Status", run["status"]),
+            ("Started", to_datetime(started) if not is_null(started) else "—"),
+            ("Finished", to_datetime(finished) if not is_null(finished) else "—"),
+            ("Duration", format_duration(elapsed) if elapsed is not None else "—"),
+            ("Steps", f"{len(steps)} ({len(failed)} failed)" if failed else len(steps)),
+            ("Rows written", format_integer(rows_out[-1]) if rows_out else "—"),
+        ]
+    )
+    if _status_ok(run["status"]) and not failed:
+        report.callout(f"All {_plural(len(steps), 'step')} finished successfully.", "success")
+    else:
+        lines = [f"{code(s['name'])}: {escape_inline(s.get('error') or s['status'])}" for s in failed]
+        report.callout(f"Run {escape_inline(str(run['status']))}; {_plural(len(failed), 'step')} did not succeed.", "error", title="Run failed")
+        if lines:
+            report.bullets(lines)
+    rows = []
+    durations = []
+    for step in steps:
+        duration = step.get("duration")
+        seconds = to_timedelta(duration).total_seconds() if not is_null(duration) else None
+        rows_in, rows_out_step = step.get("rows_in"), step.get("rows_out")
+        delta = rows_out_step - rows_in if not (is_null(rows_in) or is_null(rows_out_step)) else None
+        rows.append({"step": step["name"], "status": step["status"], "duration": seconds, "rows in": rows_in, "rows out": rows_out_step, "Δ rows": delta, "error": step.get("error") or ""})
+        durations.append(seconds)
+    schema = Schema.of(step="string", status="string", duration="float", **{"rows in": "int", "rows out": "int", "Δ rows": "int"}, error="string")
+    with report.section("Steps") as section:
+        section.table(Table(schema, rows), formats={"duration": "duration", "Δ rows": "delta", "error": {"max_width": 50}})
+        timed = [(s["name"], d) for s, d in zip(steps, durations) if d is not None]
+        if len(timed) >= 2:
+            section.chart(bar_chart([n for n, _ in timed], [d for _, d in timed], horizontal=True, title="Step durations", value_format="duration"))
+    return report
