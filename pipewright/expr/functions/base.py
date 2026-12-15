@@ -82,3 +82,108 @@ class Param:
     def __str__(self) -> str:
         marker = "..." if self.variadic else "?" if self.optional else ""
         return f"{self.name}{marker}: {self.group}"
+
+
+@dataclasses.dataclass(eq=False)
+class ScalarFunction:
+    """A registered scalar function and its signature metadata.
+
+    ``propagate_nulls`` functions return null without calling ``impl`` when
+    any argument is null.  ``lazy`` functions receive zero-argument callables
+    instead of values so they can skip evaluating unused arguments (``if``,
+    ``coalesce``).  ``validator`` receives the constant argument values (or
+    :data:`UNKNOWN`) at compile time and returns an error message or ``None``.
+    """
+
+    name: str
+    impl: Callable[..., Any]
+    params: tuple[Param, ...] = ()
+    returns: ReturnRule = DataType.ANY
+    category: str = "other"
+    deterministic: bool = True
+    propagate_nulls: bool = True
+    lazy: bool = False
+    description: str = ""
+    validator: Callable[[list[Any]], str | None] | None = None
+    min_args: int = dataclasses.field(init=False)
+    max_args: int | None = dataclasses.field(init=False)
+
+    def __post_init__(self) -> None:
+        self.min_args = sum(1 for p in self.params if not p.optional and not p.variadic)
+        self.max_args = None if any(p.variadic for p in self.params) else len(self.params)
+
+    # -- static checks -------------------------------------------------------------
+
+    def arity_error(self, count: int) -> str | None:
+        """Describe an arity problem for ``count`` arguments, or return ``None``."""
+        if count >= self.min_args and (self.max_args is None or count <= self.max_args):
+            return None
+        if self.max_args is None:
+            expected = f"at least {self.min_args}"
+        elif self.min_args == self.max_args:
+            expected = str(self.min_args)
+        else:
+            expected = f"{self.min_args} to {self.max_args}"
+        plural = "" if expected == "1" else "s"
+        return f"{self.name}() takes {expected} argument{plural} but {count} {'was' if count == 1 else 'were'} given"
+
+    def param_for(self, index: int) -> Param | None:
+        if index < len(self.params):
+            return self.params[index]
+        if self.params and self.params[-1].variadic:
+            return self.params[-1]
+        return None
+
+    def type_errors(self, arg_types: Sequence[DataType]) -> list[tuple[int, str]]:
+        """``(argument index, message)`` for every argument of an unacceptable type."""
+        problems = []
+        for index, dtype in enumerate(arg_types):
+            param = self.param_for(index)
+            if param is not None and not param.accepts(dtype):
+                problems.append(
+                    (index, f"argument {param.name!r} of {self.name}() expects {param.group}, got {dtype.value}")
+                )
+        return problems
+
+    def return_type(self, arg_types: Sequence[DataType]) -> DataType:
+        if isinstance(self.returns, DataType):
+            return self.returns
+        return self.returns(list(arg_types))
+
+    def signature(self) -> str:
+        """Readable signature, e.g. ``substr(s: text, start: int, length?: int) -> string``."""
+        params = ", ".join(str(p) for p in self.params)
+        returns = self.returns.value if isinstance(self.returns, DataType) else "depends on arguments"
+        return f"{self.name}({params}) -> {returns}"
+
+    # -- invocation ------------------------------------------------------------------
+
+    def __call__(self, *args: Any) -> Any:
+        if self.lazy:
+            return self.call_lazy([_constant(value) for value in args])
+        return self.call(args)
+
+    def call(self, args: Sequence[Any]) -> Any:
+        """Invoke with evaluated argument values."""
+        if self.propagate_nulls:
+            for value in args:
+                if value is None:
+                    return None
+        try:
+            return self.impl(*args)
+        except ExpressionError:
+            raise
+        except (TypeError, ValueError, ArithmeticError, LookupError) as exc:
+            raise ExpressionError(f"{self.name}(): {exc}", details={"function": self.name}) from None
+
+    def call_lazy(self, thunks: Sequence[Callable[[], Any]]) -> Any:
+        """Invoke a lazy function with argument thunks."""
+        try:
+            return self.impl(*thunks)
+        except ExpressionError:
+            raise
+        except (TypeError, ValueError, ArithmeticError, LookupError) as exc:
+            raise ExpressionError(f"{self.name}(): {exc}", details={"function": self.name}) from None
+
+    def __repr__(self) -> str:
+        return f"<function {self.signature()}>"
