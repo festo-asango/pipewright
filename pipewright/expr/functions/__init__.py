@@ -189,3 +189,14 @@ def list_functions(category: str | None = None) -> list[ScalarFunction]:
         if function is not None and (category is None or function.category == category):
             result.append(function)
     return result
+
+
+def describe_functions(category: str | None = None) -> str:
+    """One line per function: signature, determinism and the first docstring line."""
+    lines = []
+    for function in list_functions(category):
+        aliases = FUNCTIONS.aliases_of(function.name) if function.name in FUNCTIONS else []
+        alias_text = f" (aliases: {', '.join(aliases)})" if aliases else ""
+        volatile = " [non-deterministic]" if not function.deterministic else ""
+        lines.append(f"{function.signature()}{volatile}{alias_text}\n    {function.description}")
+    return "\n".join(lines)
