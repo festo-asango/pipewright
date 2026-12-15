@@ -115,3 +115,65 @@ def si_format(value: Number, unit: str = "", *, precision: int = 1, strip_zeros:
         scaled = number / 1000**exponent
     prefix = _SI_LARGE[exponent] if exponent >= 0 else _SI_SMALL[-exponent]
     return f"{_fixed(scaled, precision, strip_zeros)} {prefix}{unit}".rstrip()
+
+
+def compact_number(value: Number, *, precision: int = 1) -> str:
+    """Short human form of large counts: ``1234`` -> ``"1.2k"``, ``2_500_000`` -> ``"2.5M"``."""
+    _check_precision(precision)
+    number = scaled = float(value)
+    exponent = 0
+    while abs(round(scaled, precision)) >= 1000 and exponent < len(_COMPACT_SUFFIXES) - 1:
+        scaled /= 1000
+        exponent += 1
+    if exponent == 0 and number.is_integer():
+        return str(int(number))
+    return f"{_fixed(scaled, precision, True)}{_COMPACT_SUFFIXES[exponent]}"
+
+
+def parse_human_number(text: str | Number) -> float | int:
+    """Parse ``"1.2k"``, ``"3.4 million"``, ``"$1,250"``, ``"2.5bn"`` or ``"-7"``.
+
+    Thousands separators (``,``, ``_``, ``'`` and spaces) and a leading
+    currency symbol are ignored.  Suffixes are case-insensitive (``m`` is
+    million, never milli).  Integral results are returned as ``int``.
+    """
+    if isinstance(text, (int, float)):
+        return text
+    if isinstance(text, decimal.Decimal):
+        return float(text)
+    match = _HUMAN_NUMBER_RE.match(text)
+    if match is None:
+        raise ParseError(f"cannot parse number {text!r}", text=text)
+    suffix = match.group("suffix")
+    multiplier = _HUMAN_MULTIPLIERS.get(suffix.lower())
+    if multiplier is None:
+        raise ParseError(f"unknown number suffix {suffix!r} in {text!r}", text=text)
+    digits = re.sub(r"[,_' ]", "", match.group("num"))
+    number = decimal.Decimal(digits) * multiplier
+    if match.group("sign") == "-":
+        number = -number
+    if number == number.to_integral_value():
+        return int(number)
+    return float(number)
+
+
+def format_number(value: Number, *, precision: int | None = None, thousands: str = ",", decimal_point: str = ".") -> str:
+    """Group thousands and set the number of decimals: ``1234567.891`` -> ``"1,234,567.89"`` (precision 2)."""
+    if precision is not None:
+        _check_precision(precision)
+        text = f"{value:,.{precision}f}"
+    else:
+        text = f"{value:,}"
+    return text.replace(",", "\0").replace(".", decimal_point).replace("\0", thousands)
+
+
+def format_percent(value: Number, *, precision: int = 1, ratio: bool = True, signed: bool = False, strip_zeros: bool = False) -> str:
+    """Format a percentage: ``0.256`` -> ``"25.6%"``.
+
+    With ``ratio=False`` the value is already in percent.  ``signed`` adds a
+    ``+`` to positive values (useful for changes).
+    """
+    _check_precision(precision)
+    number = float(value) * (100 if ratio else 1)
+    sign = "+" if signed and number > 0 else ""
+    return f"{sign}{_fixed(number, precision, strip_zeros)}%"
