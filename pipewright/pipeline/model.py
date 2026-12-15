@@ -363,3 +363,55 @@ class Pipeline:
         return decorate(fn) if fn is not None else decorate
 
     # -- parameters ---------------------------------------------------------
+
+    def declare_param(
+        self,
+        name: str,
+        type: str = "string",
+        *,
+        default: Any = None,
+        required: bool = False,
+        choices: Iterable[Any] | None = None,
+        description: str = "",
+        **constraints: Any,
+    ) -> ParamSpec:
+        """Declare (or redeclare) a run parameter."""
+        unknown = [k for k in constraints if k not in ("minimum", "maximum", "pattern", "secret")]
+        if unknown:
+            raise ConfigError(f"parameter {name!r}: unknown setting {unknown[0]!r}", details={"param": name})
+        spec = ParamSpec(
+            name=name,
+            type=type,  # type: ignore[arg-type]
+            default=default,
+            required=required,
+            choices=tuple(choices) if choices is not None else None,
+            description=description,
+            **constraints,
+        )
+        self.params[name] = spec
+        return spec
+
+    def resolve_params(self, values: Mapping[str, Any] | None = None, *, allow_unknown: bool = False) -> dict[str, Any]:
+        """Validated, typed parameter values for a run (defaults filled in)."""
+        return resolve_params(self.params, values, allow_unknown=allow_unknown)
+
+    # -- defaults and effective settings -----------------------------------
+
+    def set_defaults(self, key: str | StepKind, **options: Any) -> None:
+        """Merge default options for a step kind (``"source"``) or a component (``"source.csv"``)."""
+        canonical = check_defaults_key(str(key))
+        self.defaults.setdefault(canonical, {}).update(options)
+
+    def effective_options(self, step: Step | str) -> dict[str, Any]:
+        """Step options layered over kind defaults and component defaults."""
+        step = self.get(step) if isinstance(step, str) else step
+        options: dict[str, Any] = {}
+        options.update(self.defaults.get(step.kind.value, {}))
+        if step.type:
+            options.update(self.defaults.get(f"{step.kind.value}.{step.type.lower()}", {}))
+        options.update(step.options)
+        return options
+
+    def effective_retry(self, step: Step | str) -> RetryPolicy | None:
+        step = self.get(step) if isinstance(step, str) else step
+        return step.retry if step.retry is not None else self.settings.retry
