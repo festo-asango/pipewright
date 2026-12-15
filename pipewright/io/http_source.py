@@ -326,3 +326,53 @@ class HttpSource(InheritedOptions, Source):
         return None
 
     # -- Source API ------------------------------------------------------------------
+
+    def _page_url(self, page: int) -> str:
+        params = dict(self.params)
+        if self.page_param:
+            params[self.page_param] = page
+        return with_query(self.url, params)
+
+    def read(self, ctx: Any = None) -> Table:
+        rows: list[dict[str, Any]] = []
+        tables: list[Table] = []
+        seen: set[str] = set()
+        url: str | None = self._page_url(self.start_page)
+        page = self.start_page
+        for _ in range(self.max_pages):
+            if url is None or url in seen:
+                break
+            seen.add(url)
+            response = self.fetch(url, ctx)
+            fmt = self.detect(response)
+            document: Any = None
+            if fmt == "json":
+                page_rows, document = self._json_rows(response)
+                rows.extend(page_rows)
+                count = len(page_rows)
+            elif fmt == "jsonl":
+                page_rows = self._jsonl_rows(response)
+                rows.extend(page_rows)
+                count = len(page_rows)
+            else:
+                reader_cls = TsvSource if fmt == "tsv" else CsvSource
+                options = {"schema": self.explicit_schema, **self.csv_options}
+                table = reader_cls(response.url, **options).read_text(self._text(response), response.url)
+                tables.append(table)
+                count = len(table)
+            total = len(rows) + sum(len(t) for t in tables)
+            if self.limit is not None and total >= self.limit:
+                break
+            next_url = self._next_url(response, document)
+            if next_url is None and self.page_param and count:
+                page += 1
+                next_url = self._page_url(page)
+            url = next_url
+        if tables:
+            result = concat_tables(tables)
+        else:
+            result = rows_to_table(rows, self.explicit_schema, label=self.url)
+        if self.limit is not None:
+            result = result.head(self.limit)
+        record_read(ctx, self.name, len(result))
+        return result
