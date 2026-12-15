@@ -377,3 +377,68 @@ class Parser:
             target = self._type_name()
             return Cast(left, target, pos=left.pos, end=self.tokens[self.index - 1].end)
         raise self.error(f"unexpected {token.describe()}", token)
+
+    def _member(self, left: Node) -> Member:
+        token = self.current
+        if token.kind not in (TokenKind.IDENTIFIER, TokenKind.KEYWORD, TokenKind.QUOTED_IDENTIFIER):
+            raise self.error(f"expected a field name after '.', found {token.describe()}")
+        self.advance()
+        name = token.text if token.kind is TokenKind.KEYWORD else token.value
+        return Member(left, name, pos=left.pos, end=token.end)
+
+    def _keyword_infix(self, token: Token, left: Node) -> Node:
+        word = token.value
+        if word in ("and", "or"):
+            bp = BP_AND if word == "and" else BP_OR
+            right = self.expression(bp)
+            operands: list[Node] = []
+            for side in (left, right):
+                # and/or are associative (also under three-valued logic), so chains are flattened.
+                if isinstance(side, BoolOp) and side.op == word:
+                    operands.extend(side.operands)
+                else:
+                    operands.append(side)
+            return BoolOp(word, tuple(operands), pos=left.pos, end=right.end)
+        if word == "is":
+            return self._is(token, left)
+        negated = False
+        if word == "not":
+            negated = True
+            token = self.advance()
+            word = token.value
+        builders: dict[str, Callable[[Node, bool], Node]] = {
+            "in": self._in,
+            "between": self._between,
+            "like": lambda node, neg: self._like(node, neg, False),
+            "ilike": lambda node, neg: self._like(node, neg, True),
+        }
+        return builders[word](left, negated)
+
+    def _is(self, token: Token, left: Node) -> Node:
+        negated = False
+        if self.current.is_keyword("not"):
+            self.advance()
+            negated = True
+        target = self.advance()
+        if target.is_keyword("null"):
+            return IsNull(left, negated, pos=left.pos, end=target.end)
+        if target.is_keyword("true", "false"):
+            return IsBool(left, target.value == "true", negated, pos=left.pos, end=target.end)
+        if target.is_keyword("distinct"):
+            self.expect_keyword("from", "after 'is distinct'")
+            right = self.expression(BP_IS)
+            return IsDistinct(left, right, negated, pos=left.pos, end=right.end)
+        raise self.error(
+            f"expected null, true, false or distinct from after 'is', found {target.describe()}",
+            target,
+            hint="use '=' to compare values",
+        )
+
+    def _in(self, left: Node, negated: bool) -> InList:
+        opener = self.current
+        if not opener.is_op("("):
+            raise self.error(f"expected '(' after 'in', found {opener.describe()}", hint="write x in (1, 2, 3)")
+        self.advance()
+        items = self._comma_list(")", opener, allow_empty=False, allow_trailing=False)
+        end = self.tokens[self.index - 1].end
+        return InList(left, tuple(items), negated, pos=left.pos, end=end)
