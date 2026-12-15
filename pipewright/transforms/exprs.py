@@ -123,3 +123,14 @@ class RowExpr:
 
     def __repr__(self) -> str:
         return f"RowExpr({self.describe()})"
+
+
+def _compile(source: str, schema: Schema | None, option: str) -> CompiledExpr:
+    try:
+        return compile_expr(source, schema)
+    except ColumnNotFoundError as exc:
+        raise exc.with_details(option=option, expression=source)
+    except ExpressionError as exc:
+        if "option" not in exc.details:
+            exc.with_details(option=option, expression=source)
+        raise
