@@ -135,3 +135,67 @@ class RetryPolicy:
             if self.max_delay is not None:
                 value = min(value, self.max_delay)
         return max(value, 0.0)
+
+    def schedule(self) -> list[float]:
+        """Nominal (jitter-free) delays between all attempts."""
+        return [self.base_delay(attempt) for attempt in range(1, self.max_attempts)]
+
+    def matches(self, exc: BaseException) -> bool:
+        """Whether the policy allows retrying after ``exc`` at all."""
+        names = exception_names(exc)
+        if names & set(NEVER_RETRY):
+            return False
+        if self.give_up_on and names & set(self.give_up_on):
+            return False
+        if not self.retry_on:
+            return isinstance(exc, Exception)
+        return bool(names & set(self.retry_on))
+
+    def should_retry(self, exc: BaseException, attempt: int) -> bool:
+        """True if attempt ``attempt`` failed with ``exc`` and another is allowed."""
+        return attempt < self.max_attempts and self.matches(exc)
+
+    @classmethod
+    def from_config(cls, value: Any) -> "RetryPolicy | None":
+        """Parse a retry setting from configuration.
+
+        Accepts ``None``/``false`` (no policy), an integer (number of
+        attempts), a strategy name (three attempts with one second base
+        delay), or a table with the dataclass fields.  ``attempts`` is an
+        alias of ``max_attempts``; ``retries`` counts retries after the first
+        attempt.
+        """
+        if value is None or value is False:
+            return None
+        if isinstance(value, RetryPolicy):
+            return value
+        if value is True:
+            return cls(max_attempts=3, backoff="exponential", delay=1.0)
+        if isinstance(value, int):
+            return cls(max_attempts=value)
+        if isinstance(value, str):
+            return cls(max_attempts=3, backoff=value.strip().lower(), delay=1.0)
+        if not isinstance(value, Mapping):
+            raise ConfigError(
+                "retry must be a number of attempts, a backoff name or a table",
+                details={"setting": "retry"},
+            )
+        unknown = [k for k in value if k not in _POLICY_KEYS]
+        if unknown:
+            hint = suggest(unknown[0], _POLICY_KEYS)
+            message = f"unknown retry setting {unknown[0]!r}"
+            if hint:
+                message += f"; did you mean {hint!r}?"
+            raise ConfigError(message, details={"setting": unknown[0]})
+        kwargs: dict[str, Any] = {}
+        if "retries" in value:
+            kwargs["max_attempts"] = _int(value["retries"], "retries") + 1
+        for key in ("attempts", "max_attempts"):
+            if key in value:
+                kwargs["max_attempts"] = _int(value[key], key)
+        for key in ("backoff", "delay", "max_delay", "multiplier", "jitter", "retry_on", "give_up_on"):
+            if key in value:
+                kwargs[key] = value[key]
+        if isinstance(kwargs.get("backoff"), str):
+            kwargs["backoff"] = kwargs["backoff"].strip().lower()
+        return cls(**kwargs)
