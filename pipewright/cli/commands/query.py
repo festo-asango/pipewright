@@ -53,3 +53,72 @@ def _sql_text(args: argparse.Namespace) -> str:
             raise UsageError(f"SQL file {str(path)!r} does not exist")
         return path.read_text(encoding="utf-8")
     return args.sql
+
+
+def load_tables(specs: dict[str, str]) -> dict[str, "Table"]:
+    """Read every ``NAME=PATH`` table specification."""
+    return {name: read_input(path) for name, path in specs.items()}
+
+
+def run_query(args: argparse.Namespace, app: "CliApp") -> int:
+    from ...sql import Database
+
+    sql = _sql_text(args)
+    if not sql.strip():
+        raise UsageError("the SQL statement is empty")
+    started = time.perf_counter()
+    database = Database(load_tables(parse_table_specs(args.tables)))
+    loaded = time.perf_counter()
+    params = parse_assignments(args.params, what="query parameter")
+    if args.explain:
+        plan = database.explain(sql, params)
+        app.output.emit({"plan": plan.splitlines()}, plan)
+        return ExitCode.OK
+    result = database.query(sql, params)
+    finished = time.perf_counter()
+    if args.timing:
+        app.output.note(f"loaded {len(database)} table(s) in {loaded - started:.3f}s, query took {finished - loaded:.3f}s")
+    app.output.table(result, args.format, max_rows=args.max_rows)
+    return ExitCode.OK
+
+
+@command("expr", help="evaluate a row expression", order=35)
+def expr_command(parser: argparse.ArgumentParser) -> Any:
+    parser.add_argument("expression", help="the expression, e.g. \"upper(name) || '!'\"")
+    parser.add_argument("--row", default="{}", metavar="JSON", help="column values as a JSON object (default: {})")
+    parser.add_argument("--set", dest="values", action="append", default=[], metavar="COLUMN=VALUE", help="set one column (repeatable)")
+    parser.add_argument("--check", action="store_true", help="only parse and type check; print referenced columns and the type")
+    return run_expr
+
+
+def _row(args: argparse.Namespace) -> dict[str, Any]:
+    try:
+        row = json.loads(args.row)
+    except json.JSONDecodeError as exc:
+        raise UsageError(f"--row is not valid JSON: {exc.msg} at column {exc.colno}") from exc
+    if not isinstance(row, dict):
+        raise UsageError(f"--row must be a JSON object, not {type(row).__name__}")
+    row.update(parse_assignments(args.values, what="column value"))
+    return row
+
+
+def run_expr(args: argparse.Namespace, app: "CliApp") -> int:
+    from ...core.schema import Schema
+    from ...expr import compile_expr
+
+    row = _row(args)
+    schema = Schema.infer([row]) if row else None
+    compiled = compile_expr(args.expression, schema)
+    info = {"expression": compiled.source, "columns": sorted(compiled.columns), "type": compiled.output_type.value}
+    if args.check:
+        app.output.emit(info, lambda: f"type: {info['type']}\ncolumns: {', '.join(info['columns']) or '(none)'}")
+        return ExitCode.OK
+    missing = sorted(c for c in compiled.columns if c not in row)
+    if missing:
+        raise UsageError(
+            f"the expression uses column(s) without a value: {', '.join(missing)}",
+            details={"hint": "pass them with --row '{...}' or --set COLUMN=VALUE"},
+        )
+    value = compiled.evaluate(row)
+    app.output.emit({**info, "value": jsonable(value)}, format_cell(value))
+    return ExitCode.OK
