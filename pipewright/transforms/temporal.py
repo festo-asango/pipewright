@@ -95,3 +95,48 @@ class DateParts(TableTransform):
                     out[name] = extract(value)
             rows.append({n: out[n] for n in names})
         return Table(schema, rows, validate=False)
+
+
+def _temporal(value: Any, column: str, index: int) -> _dt.date | None:
+    if is_null(value):
+        return None
+    if isinstance(value, _dt.date):
+        return value
+    if isinstance(value, str):
+        try:
+            return coerce(value, DataType.DATETIME)
+        except TypeCoercionError:
+            pass
+    raise TransformError(
+        f"column {column!r} holds {value!r} on row {index}, which is not a date or datetime",
+        details={"column": column, "row": index},
+    )
+
+
+TRUNCATE_UNITS = ("year", "quarter", "month", "week", "day", "hour", "minute", "second")
+
+
+def truncate(value: _dt.date, unit: str, week_start: int = 0) -> _dt.date:
+    """Truncate a date or datetime to the start of ``unit``."""
+    if unit in ("year", "quarter", "month", "week", "day"):
+        base = value.date() if isinstance(value, _dt.datetime) else value
+        if unit == "year":
+            day = base.replace(month=1, day=1)
+        elif unit == "quarter":
+            day = base.replace(month=(base.month - 1) // 3 * 3 + 1, day=1)
+        elif unit == "month":
+            day = base.replace(day=1)
+        elif unit == "week":
+            day = base - _dt.timedelta(days=(base.weekday() - week_start) % 7)
+        else:
+            day = base
+        if isinstance(value, _dt.datetime):
+            return _dt.datetime(day.year, day.month, day.day, tzinfo=value.tzinfo)
+        return day
+    if not isinstance(value, _dt.datetime):
+        return value
+    if unit == "hour":
+        return value.replace(minute=0, second=0, microsecond=0)
+    if unit == "minute":
+        return value.replace(second=0, microsecond=0)
+    return value.replace(microsecond=0)
