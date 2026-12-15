@@ -130,3 +130,32 @@ class CaseWhen(TableTransform):
             schema = schema.replace(schema.field(self.output).with_type(infer_dtype(r[self.output] for r in outputs)))
         names = schema.names
         return Table(schema, [{n: r[n] for n in names} for r in outputs], validate=False)
+
+
+@TRANSFORMS.register("coalesce")
+class Coalesce(TableTransform):
+    """Write the first non-null value among ``columns`` (then ``default``) to ``output``."""
+
+    name = "coalesce"
+
+    def __init__(self, columns: str | Sequence[str], output: str, default: Any = None) -> None:
+        self.columns = as_list(columns, "columns", allow_empty=False)
+        self.output = output
+        self.default = default
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        input_schema.require(self.columns)
+        types = {input_schema.field(c).dtype for c in self.columns}
+        dtype = types.pop() if len(types) == 1 else DataType.ANY
+        existing = input_schema.get(self.output)
+        return input_schema.replace(existing.with_type(dtype) if existing else Field(self.output, dtype))
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = self.output_schema(table.schema)
+        names = schema.names
+        rows = []
+        for row in table.rows:
+            out = dict(row)
+            out[self.output] = next((row[c] for c in self.columns if not is_null(row[c])), self.default)
+            rows.append({n: out[n] for n in names})
+        return Table(schema, rows, validate=False)
