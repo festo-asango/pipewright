@@ -1,0 +1,47 @@
+dataset = "orders"
+version = "1.0.0"
+owner = "sales-data"
+description = "Raw order export, one row per order."
+
+[schema]
+strict = true
+
+[[fields]]
+name = "order_id"
+type = "int"
+nullable = false
+unique = true
+
+[[fields]]
+name = "customer_id"
+type = "string"
+nullable = false
+pattern = "^C[0-9]{2}$"
+
+[[fields]]
+name = "ordered_at"
+type = "datetime"
+nullable = false
+
+[[fields]]
+name = "status"
+type = "string"
+allowed = ["paid", "pending", "cancelled", "refunded"]
+
+[[fields]]
+name = "amount"
+type = "float"
+min = 0
+
+[[fields]]
+name = "currency"
+type = "string"
+allowed = ["USD"]
+
+[sla]
+min_rows = 1
+
+[[rules]]
+type = "expression"
+expression = "status != 'refunded' or amount > 0"
+severity = "warning"
