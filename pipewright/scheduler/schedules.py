@@ -452,3 +452,83 @@ def parse_interval(text: str, *, timezone: str | _dt.tzinfo | None = None) -> In
             value = _time_or_moment(clauses[key], tz)
             options["end_time" if isinstance(value, _dt.time) else "end"] = value
     return IntervalSchedule(" ".join(head), **options)
+
+
+def parse_schedule(
+    text: str,
+    *,
+    timezone: str | _dt.tzinfo | None = None,
+    now: _dt.datetime | None = None,
+) -> Schedule:
+    """Build a schedule from free text, choosing the type automatically.
+
+    * ``every ...`` / ``@every ...`` -> :class:`IntervalSchedule`
+    * ``once at <datetime>``, ``at <datetime>``, a bare ISO datetime or
+      ``in <duration>`` (relative to ``now``) -> :class:`OneOffSchedule`
+    * anything else (5/6 fields or an ``@`` macro) -> :class:`CronSchedule`
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise SchedulerError("schedule text must be a non-empty string", details={"value": text})
+    stripped = text.strip()
+    lowered = stripped.lower()
+    first = lowered.split()[0]
+    if first in ("every", "@every"):
+        return parse_interval(stripped, timezone=timezone)
+    if first == "in":
+        reference = now if now is not None else utcnow()
+        delay = parse_period(stripped[2:].strip())
+        return OneOffSchedule(to_utc(reference) + delay, timezone=timezone)
+    if first in ("once", "at"):
+        rest = stripped.split(None, 1)[1] if " " in stripped else ""
+        if rest.lower().startswith("at "):
+            rest = rest[3:]
+        if not rest:
+            raise SchedulerError(f"one-off schedule {text!r} needs a date and time")
+        return OneOffSchedule(rest.strip(), timezone=timezone)
+    if re.match(r"^\d{4}-\d{2}-\d{2}", stripped):
+        return OneOffSchedule(stripped, timezone=timezone)
+    if stripped.startswith("@") or len(stripped.split()) in (5, 6):
+        return CronSchedule(stripped, timezone=timezone)
+    raise SchedulerError(
+        f"cannot interpret schedule {text!r}; use a cron expression ('0 9 * * mon-fri'), "
+        "an interval ('every 15m') or a one-off time ('once at 2025-01-01 09:00')",
+        details={"value": text},
+    )
+
+
+def schedule_from_dict(data: Mapping[str, Any]) -> Schedule:
+    """Inverse of :meth:`Schedule.to_dict`."""
+    kind = data.get("type")
+    timezone = data.get("timezone")
+    if kind == "cron":
+        expression = CronExpression(
+            data["expression"], timezone=timezone, in_gap=data.get("in_gap"), in_overlap=data.get("in_overlap")
+        )
+        return CronSchedule(expression)
+    if kind == "interval":
+        return IntervalSchedule(
+            _dt.timedelta(seconds=float(data["every"])),
+            start_time=data.get("start_time"),
+            end_time=data.get("end_time"),
+            anchor=data.get("anchor"),
+            start=data.get("start"),
+            end=data.get("end"),
+            timezone=timezone,
+        )
+    if kind == "once":
+        return OneOffSchedule(data["at"], timezone=timezone)
+    if kind == "text":
+        return parse_schedule(data["value"], timezone=timezone)
+    if str(kind) not in _SCHEDULE_FACTORIES and str(kind) in _BUNDLED_TYPES:
+        importlib.import_module(_BUNDLED_TYPES[str(kind)], __package__)
+    factory = _SCHEDULE_FACTORIES.get(str(kind))
+    if factory is not None:
+        return factory(data)
+    known = ", ".join(sorted({"cron", "interval", "once", "text", *_BUNDLED_TYPES, *_SCHEDULE_FACTORIES}))
+    raise SchedulerError(f"unknown schedule type {kind!r}; expected one of {known}", details={"data": dict(data)})
+
+
+ScheduleFactory = Callable[[Mapping[str, Any]], Schedule]
+_SCHEDULE_FACTORIES: dict[str, ScheduleFactory] = {}
+#: Schedule types shipped in sibling modules that register themselves on import.
+_BUNDLED_TYPES: dict[str, str] = {"calendar": ".calendars"}
