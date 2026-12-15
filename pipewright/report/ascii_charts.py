@@ -257,3 +257,98 @@ def histogram(
     if show_percent:
         return hbar(labels, [b.count for b in computed], width=width, unicode=unicode, formatter=lambda c: f"{int(c)} ({format_percent(c / total, 0)})")
     return hbar(labels, [b.count for b in computed], width=width, unicode=unicode, formatter=lambda c: format_number(int(c)))
+
+
+def _segment(grid: list[list[str]], x0: int, y0: int, x1: int, y1: int, char: str) -> None:
+    """Bresenham line between two grid cells."""
+    dx, dy = abs(x1 - x0), -abs(y1 - y0)
+    sx = 1 if x0 < x1 else -1
+    sy = 1 if y0 < y1 else -1
+    err = dx + dy
+    while True:
+        if grid[y0][x0] == " ":
+            grid[y0][x0] = char
+        if x0 == x1 and y0 == y1:
+            return
+        e2 = 2 * err
+        if e2 >= dy:
+            err += dy
+            x0 += sx
+        if e2 <= dx:
+            err += dx
+            y0 += sy
+
+
+def line_plot(
+    series: Sequence[Any] | Mapping[str, Sequence[Any]],
+    *,
+    xs: Sequence[float] | None = None,
+    x_labels: Sequence[str] | None = None,
+    width: int = 60,
+    height: int = 12,
+    unicode: bool = True,
+    connect: bool = True,
+    formatter: Formatter | None = None,
+) -> str:
+    """Line (or, with ``connect=False``, scatter) plot on a character grid.
+
+    ``series`` is one sequence of y values or a mapping of name to values.
+    ``xs`` gives numeric x positions shared by all series; otherwise points
+    are evenly spaced and ``x_labels`` (if given) annotate the x axis.
+    Missing values break the line.
+    """
+    groups = dict(series) if isinstance(series, Mapping) else {"": series}
+    data = {name: _numbers(values) for name, values in groups.items()}
+    if len(data) > len(_MARKERS[unicode]):
+        raise ConfigError(f"at most {len(_MARKERS[unicode])} series fit in a text plot")
+    if height < 3 or width < 20:
+        raise ConfigError("line plot needs width >= 20 and height >= 3", details={"width": width, "height": height})
+    count = max((len(v) for v in data.values()), default=0)
+    positions = [float(x) for x in xs] if xs is not None else [float(i) for i in range(count)]
+    if xs is not None and any(len(v) != len(positions) for v in data.values()):
+        raise ConfigError("every series needs one value per x position")
+    present = [v for values in data.values() for v in values if v is not None]
+    if not present:
+        return "(no data)"
+    ticks = nice_ticks(min(present), max(present), max(2, min(6, height // 2 + 1)))
+    fmt = formatter or (lambda v: format_number(v, _tick_decimals(ticks.step)))
+    tick_labels = {v: fmt(v) for v in ticks.values}
+    label_width = max(display_width(t) for t in tick_labels.values())
+    plot_width = width - label_width - 2
+    x_low, x_high = (min(positions), max(positions)) if positions else (0.0, 1.0)
+    x_span = (x_high - x_low) or 1.0
+    y_span = (ticks.stop - ticks.start) or 1.0
+
+    def cell(x: float, y: float) -> tuple[int, int]:
+        column = int(round((x - x_low) / x_span * (plot_width - 1)))
+        row = int(round((ticks.stop - y) / y_span * (height - 1)))
+        return column, row
+
+    grid = [[" "] * plot_width for _ in range(height)]
+    markers = _MARKERS[unicode]
+    for values, marker in zip(data.values(), markers):
+        points = [cell(x, y) if y is not None else None for x, y in zip(positions, values)]
+        if connect:
+            for start, end in zip(points, points[1:]):
+                if start is not None and end is not None:
+                    _segment(grid, *start, *end, "·" if unicode else ".")
+        for point in points:
+            if point is not None:
+                grid[point[1]][point[0]] = marker
+    rows_with_ticks = {int(round((ticks.stop - v) / y_span * (height - 1))): t for v, t in tick_labels.items()}
+    lines = []
+    for index, row in enumerate(grid):
+        label = rows_with_ticks.get(index, "")
+        joint = ("┤" if unicode else "+") if label else ("│" if unicode else "|")
+        lines.append(f"{pad(label, label_width, Alignment.RIGHT)} {joint}{''.join(row)}".rstrip())
+    lines.append(" " * (label_width + 1) + ("└" if unicode else "+") + ("─" if unicode else "-") * plot_width)
+    axis_labels = list(x_labels) if x_labels is not None and xs is None else None
+    if axis_labels is None:
+        axis_labels = [format_number(x, _tick_decimals(x_span / 4)) for x in positions] if positions else []
+    if axis_labels:
+        first, last = str(axis_labels[0]), str(axis_labels[-1])
+        footer = first + " " * max(1, plot_width - display_width(first) - display_width(last)) + last
+        lines.append(" " * (label_width + 2) + footer)
+    if len(data) > 1:
+        lines.append(" " * (label_width + 2) + _legend(list(data), markers))
+    return "\n".join(lines)
