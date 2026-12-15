@@ -152,3 +152,77 @@ class _Checker:
                     self.add(ERROR, message, step.id, "inputs", "unknown_input")
             if step.kind in (StepKind.SINK, StepKind.VALIDATE) and len(step.inputs) > 1:
                 self.add(ERROR, f"{step.kind.value} steps take exactly one input, got {len(step.inputs)}", step.id, "inputs", "input_count")
+
+    def check_cycles(self) -> None:
+        dag = DAG.from_steps(self.steps.values(), strict=False)
+        cycle = dag.find_cycle()
+        if cycle:
+            self.report.cycle = cycle
+            self.add(ERROR, "dependency cycle: " + " -> ".join(cycle), cycle[0], "inputs", "cycle")
+
+    def check_condition(self, step: Step, declared: set[str]) -> None:
+        if not step.condition:
+            return
+        try:
+            condition = Condition(step.condition, step=step.id)
+        except ConfigError as exc:
+            self.add(ERROR, _without_prefix(exc.message, step.id), step.id, "condition", "condition")
+            return
+        for name in condition.undeclared(declared):
+            hint = suggest(name, declared)
+            message = f"condition refers to undeclared parameter {name!r}"
+            if hint:
+                message += f"; did you mean {hint!r}?"
+            self.add(ERROR, message, step.id, "condition", "unknown_param")
+
+    def check_param_refs(self, step: Step, declared: set[str]) -> None:
+        for option, value in self.pipeline.effective_options(step).items():
+            for name in sorted(find_param_references(value) - declared):
+                hint = suggest(name, declared)
+                message = f"refers to undeclared parameter {name!r}"
+                if hint:
+                    message += f"; did you mean {hint!r}?"
+                self.add(ERROR, message, step.id, option, "unknown_param")
+
+    def check_component(self, step: Step) -> None:
+        try:
+            cls = resolve_component_class(step)
+        except ConfigError as exc:
+            self.add(ERROR, _without_prefix(exc.message, step.id), step.id, "type", "unknown_component")
+            return
+        if step.kind is StepKind.CUSTOM:
+            return
+        options = self.pipeline.effective_options(step)
+        try:
+            problems = check_component_options(step, cls, options)
+        except ConfigError as exc:
+            self.add(ERROR, _without_prefix(exc.message, step.id), step.id, exc.details.get("option"), "option")
+            return
+        for problem in problems:
+            self.add(ERROR, problem.message, step.id, problem.option, "option")
+        if step.kind is StepKind.TRANSFORM and isinstance(cls, type) and issubclass(cls, Transform):
+            self.check_transform_inputs(step, cls)
+
+    def check_transform_inputs(self, step: Step, cls: type) -> None:
+        if issubclass(cls, MultiInputTransform):
+            expected = tuple(cls.inputs)
+            if step.has_named_inputs:
+                names = set(step.named_inputs)
+                for missing in [n for n in expected if n not in names]:
+                    self.add(ERROR, f"{step.type!r} needs an input named {missing!r}", step.id, "inputs", "input_count")
+                for extra in sorted(names - set(expected)):
+                    hint = suggest(extra, expected)
+                    message = f"{step.type!r} has no input named {extra!r}"
+                    if hint:
+                        message += f"; did you mean {hint!r}?"
+                    self.add(ERROR, message, step.id, "inputs", "input_count")
+            elif len(step.inputs) != len(expected):
+                self.add(
+                    ERROR,
+                    f"{step.type!r} takes {len(expected)} inputs ({', '.join(expected)}), got {len(step.inputs)}",
+                    step.id,
+                    "inputs",
+                    "input_count",
+                )
+        elif len(step.inputs) != 1:
+            self.add(ERROR, f"{step.type!r} takes exactly one input, got {len(step.inputs)}", step.id, "inputs", "input_count")
