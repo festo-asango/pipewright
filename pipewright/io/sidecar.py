@@ -90,3 +90,57 @@ def read_schema_sidecar(
         return Schema.from_dict(payload)
     except (SchemaError, TypeError, AttributeError) as exc:
         raise ConnectorError(f"invalid schema in sidecar for {data_path}: {exc}") from exc
+
+
+def parse_schema(spec: Any) -> Schema | None:
+    """Build a :class:`Schema` from the many shapes configs use.
+
+    Accepted: ``None``, a :class:`Schema`, a mapping ``{"col": "type"}`` or
+    ``{"fields": [...]}``, a list of field dicts or ``"name:type"`` strings, a
+    comma-separated ``"id:int, name:string"`` string, or a JSON document.
+    """
+    if spec is None or isinstance(spec, Schema):
+        return spec
+    try:
+        if isinstance(spec, str):
+            text = spec.strip()
+            if text.startswith(("{", "[")):
+                return Schema.from_json(text)
+            return Schema(Field.from_dict(part) for part in text.split(",") if part.strip())
+        if isinstance(spec, Mapping):
+            return Schema.from_dict(spec)
+        if isinstance(spec, Sequence):
+            return Schema(item if isinstance(item, Field) else Field.from_dict(item) for item in spec)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"invalid schema JSON: {exc.msg}") from exc
+    raise ConfigError(f"invalid schema specification of type {type(spec).__name__}")
+
+
+def resolve_schema_option(spec: Any, data_path: str | os.PathLike | None = None, ctx: Any = None) -> Schema | None:
+    """Resolve a connector's ``schema`` option for a particular data file.
+
+    Besides everything :func:`parse_schema` accepts, the option may be
+    ``"sidecar"`` (read the sidecar next to ``data_path``; ``"auto"`` does the
+    same but tolerates a missing sidecar) or a path to a ``.json`` schema file.
+    """
+    if isinstance(spec, str):
+        keyword = spec.strip().lower()
+        if keyword in _SIDECAR_KEYWORDS:
+            if data_path is None:
+                raise ConfigError("schema='sidecar' requires a file-based connector")
+            return read_schema_sidecar(data_path, required=keyword == "sidecar")
+        if keyword.endswith(".json") and not keyword.startswith(("{", "[")):
+            resolver = getattr(ctx, "resolve_path", None)
+            schema_file = Path(resolver(spec)) if callable(resolver) else Path(spec).expanduser()
+            try:
+                return Schema.from_json(schema_file.read_text(encoding="utf-8"))
+            except OSError as exc:
+                raise ConfigError(f"cannot read schema file {schema_file}: {exc}") from exc
+            except json.JSONDecodeError as exc:
+                raise ConfigError(f"invalid JSON in schema file {schema_file}: {exc.msg}") from exc
+    return parse_schema(spec)
+
+
+def is_sidecar_spec(spec: Any) -> bool:
+    """True when the schema option refers to per-file sidecars."""
+    return isinstance(spec, str) and spec.strip().lower() in _SIDECAR_KEYWORDS
