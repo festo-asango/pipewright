@@ -238,3 +238,30 @@ class Step:
             raise ConfigError(f"step {sid!r}: enabled must be true or false", details={"step": sid, "option": "enabled"})
 
     # -- inputs -----------------------------------------------------------
+
+    @property
+    def input_ids(self) -> list[str]:
+        """Upstream step ids in declaration order, without duplicates."""
+        return list(dict.fromkeys(i.step for i in self.inputs))
+
+    @property
+    def has_named_inputs(self) -> bool:
+        return bool(self.inputs) and self.inputs[0].name is not None
+
+    @property
+    def named_inputs(self) -> dict[str, str]:
+        """Mapping of input name to upstream step id (empty for positional inputs)."""
+        return {i.name: i.step for i in self.inputs if i.name}
+
+    def depends_on(self, step_id: str) -> bool:
+        return any(i.step == step_id for i in self.inputs)
+
+    # -- derived views ----------------------------------------------------
+
+    @property
+    def component(self) -> str:
+        """Component name, or the function's qualified name for function steps."""
+        if self.type:
+            return self.type
+        fn = self.function
+        return getattr(fn, "name", None) or getattr(fn, "__qualname__", None) or repr(fn)
