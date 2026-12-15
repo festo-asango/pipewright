@@ -57,3 +57,88 @@ class CatalogDatabase:
             self.migrate()
 
     # -- lifecycle ---------------------------------------------------------------
+
+    def migrate(self, target: int | None = None) -> list[int]:
+        """Bring the schema up to ``target`` (default: latest)."""
+        with self._lock:
+            return migrate(self._conn, target=target, migrations=self.migrations)
+
+    @property
+    def schema_version(self) -> int:
+        with self._lock:
+            return current_version(self._conn)
+
+    def migration_history(self) -> list[dict[str, object]]:
+        with self._lock:
+            return applied_migrations(self._conn)
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self._conn.close()
+                self._closed = True
+
+    def __enter__(self) -> "CatalogDatabase":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def __repr__(self) -> str:
+        return f"CatalogDatabase({self.path!r})"
+
+    # -- transactions -------------------------------------------------------------
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator["CatalogDatabase"]:
+        """Atomic block; nested blocks become savepoints.
+
+        The lock is held for the whole block so concurrent threads cannot
+        interleave statements inside another thread's transaction.
+        """
+        with self._lock:
+            self._check_open()
+            depth = self._depth
+            savepoint = f"sp_{depth}"
+            self._raw("BEGIN IMMEDIATE" if depth == 0 else f"SAVEPOINT {savepoint}")
+            self._depth += 1
+            try:
+                yield self
+            except BaseException:
+                self._depth -= 1
+                if depth == 0:
+                    self._raw("ROLLBACK")
+                else:
+                    self._raw(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                    self._raw(f"RELEASE SAVEPOINT {savepoint}")
+                raise
+            else:
+                self._depth -= 1
+                self._raw("COMMIT" if depth == 0 else f"RELEASE SAVEPOINT {savepoint}")
+
+    @property
+    def in_transaction(self) -> bool:
+        return self._depth > 0
+
+    # -- statements ------------------------------------------------------------------
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise CatalogError(f"catalog {self.path} is closed", details={"path": self.path})
+
+    def _raw(self, sql: str) -> None:
+        try:
+            self._conn.execute(sql)
+        except sqlite3.Error as exc:
+            raise CatalogError(f"catalog transaction control failed: {exc}", details={"sql": sql}) from exc
+
+    def execute(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> sqlite3.Cursor:
+        """Run one statement and return its cursor."""
+        with self._lock:
+            self._check_open()
+            try:
+                return self._conn.execute(sql, params)
+            except sqlite3.IntegrityError as exc:
+                raise CatalogError(f"catalog constraint violated: {exc}", details={"sql": _short(sql)}) from exc
+            except sqlite3.Error as exc:
+                raise CatalogError(f"catalog query failed: {exc}", details={"sql": _short(sql)}) from exc
