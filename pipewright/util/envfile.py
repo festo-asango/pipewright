@@ -153,3 +153,26 @@ def find_env_file(start: str | os.PathLike[str] = ".", name: str = ".env", *, ma
             return None
         current = current.parent
     return None
+
+
+def load_env(path: str | os.PathLike[str] | None = None, *, override: bool = False, environ: MutableMapping[str, str] | None = None,
+             missing_ok: bool = True, expand: bool = True) -> dict[str, str]:
+    """Read a ``.env`` file into ``environ`` (default ``os.environ``).
+
+    Without ``path`` the nearest ``.env`` in the current directory or its
+    parents is used.  Existing variables are kept unless ``override`` is
+    true.  Returns the variables that were actually set.
+    """
+    target = os.environ if environ is None else environ
+    file_path = Path(path) if path is not None else find_env_file()
+    if file_path is None or not file_path.is_file():
+        if missing_ok:
+            return {}
+        raise EnvFileError("environment file not found", origin=str(file_path or ".env"))
+    values = parse_env(file_path.read_text(encoding="utf-8"), environ=target, expand=expand, origin=str(file_path))
+    applied: dict[str, str] = {}
+    for key, value in values.items():
+        if override or key not in target:
+            target[key] = value
+            applied[key] = value
+    return applied
