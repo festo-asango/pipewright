@@ -368,3 +368,39 @@ class Compiler:
 
             return call2
         return lambda row: call([arg(row) for arg in args])
+
+    def _case(self, node: Case) -> RowFn:
+        default = self.compile(node.default) if node.default is not None else None
+        branches = tuple((self.compile(when.condition), self.compile(when.result)) for when in node.whens)
+        if node.operand is None:
+            truth = runtime.truth
+
+            def searched(row: Row) -> Any:
+                for condition, result in branches:
+                    if truth(condition(row)) is True:
+                        return result(row)
+                return default(row) if default is not None else None
+
+            return searched
+        subject_fn = self.compile(node.operand)
+        guards = tuple(self._guard(when, runtime.eq) for when in node.whens)
+
+        def simple(row: Row) -> Any:
+            subject = subject_fn(row)
+            for (candidate, result), eq in zip(branches, guards):
+                if eq(subject, candidate(row)) is True:
+                    return result(row)
+            return default(row) if default is not None else None
+
+        return simple
+
+    def _cast(self, node: Cast) -> RowFn:
+        operand = self.compile(node.operand)
+        target, safe = node.target, node.safe
+        op = self._guard(node, runtime.cast_value)
+        return lambda row: op(operand(row), target, safe)
+
+
+def compile_tree(node: Node, *, source: str | None = None) -> RowFn:
+    """Compile ``node`` into a ``row -> value`` callable."""
+    return Compiler(source).compile(node)
