@@ -160,3 +160,105 @@ class DriftThresholds:
         if unknown:
             raise ConfigError(f"unknown drift threshold(s): {', '.join(unknown)}", details={"allowed": sorted(known)})
         return cls(**{k: float(v) for k, v in value.items()})
+
+
+@dataclasses.dataclass
+class ColumnDrift:
+    """Changes of one column between the reference and the current data."""
+
+    column: str
+    status: str = "unchanged"
+    dtype_before: str | None = None
+    dtype_after: str | None = None
+    null_ratio_before: float | None = None
+    null_ratio_after: float | None = None
+    mean_before: float | None = None
+    mean_after: float | None = None
+    mean_shift: float | None = None
+    distinct_before: int | None = None
+    distinct_after: int | None = None
+    psi: float | None = None
+    ks_statistic: float | None = None
+    ks_p_value: float | None = None
+    reasons: list[str] = dataclasses.field(default_factory=list)
+
+    @property
+    def drifted(self) -> bool:
+        return bool(self.reasons)
+
+    @property
+    def null_ratio_change(self) -> float | None:
+        if self.null_ratio_before is None or self.null_ratio_after is None:
+            return None
+        return self.null_ratio_after - self.null_ratio_before
+
+    def to_dict(self) -> dict[str, Any]:
+        data = {k: v for k, v in dataclasses.asdict(self).items() if v is not None and v != []}
+        data["drifted"] = self.drifted
+        if self.null_ratio_change is not None:
+            data["null_ratio_change"] = round(self.null_ratio_change, 6)
+        return data
+
+
+@dataclasses.dataclass
+class DriftReport:
+    """Schema and distribution drift between two profiles."""
+
+    row_count_before: int
+    row_count_after: int
+    columns: list[ColumnDrift]
+    reference_name: str | None = None
+    current_name: str | None = None
+
+    @property
+    def added_columns(self) -> list[str]:
+        return [c.column for c in self.columns if c.status == "added"]
+
+    @property
+    def removed_columns(self) -> list[str]:
+        return [c.column for c in self.columns if c.status == "removed"]
+
+    @property
+    def type_changes(self) -> dict[str, tuple[str | None, str | None]]:
+        return {c.column: (c.dtype_before, c.dtype_after) for c in self.columns if c.status == "retyped"}
+
+    @property
+    def schema_drift(self) -> bool:
+        return any(c.status in ("added", "removed", "retyped") for c in self.columns)
+
+    @property
+    def drifted_columns(self) -> list[ColumnDrift]:
+        return [c for c in self.columns if c.drifted]
+
+    @property
+    def drifted(self) -> bool:
+        return bool(self.drifted_columns)
+
+    def column(self, name: str) -> ColumnDrift:
+        for drift in self.columns:
+            if drift.column == name:
+                return drift
+        raise KeyError(name)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "reference": self.reference_name,
+            "current": self.current_name,
+            "row_count_before": self.row_count_before,
+            "row_count_after": self.row_count_after,
+            "schema_drift": self.schema_drift,
+            "drifted": self.drifted,
+            "added_columns": self.added_columns,
+            "removed_columns": self.removed_columns,
+            "type_changes": {k: list(v) for k, v in self.type_changes.items()},
+            "columns": [c.to_dict() for c in self.columns],
+        }
+
+    def to_text(self) -> str:
+        names = f"{self.reference_name or 'reference'} -> {self.current_name or 'current'}"
+        lines = [f"drift {names}: rows {self.row_count_before} -> {self.row_count_after}, "
+                 f"{len(self.drifted_columns)} of {len(self.columns)} columns drifted"]
+        for drift in self.columns:
+            if drift.drifted:
+                lines.append(f"  {drift.column}: " + "; ".join(drift.reasons))
+        return "\n".join(lines)
