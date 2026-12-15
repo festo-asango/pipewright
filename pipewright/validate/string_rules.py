@@ -172,3 +172,78 @@ class LengthRule(RowRule):
         result = super().evaluate(table, indices)
         result.expected = self.expected_text()
         return result
+
+
+@register_rule("type", aliases=("type_check", "dtype", "coercible"))
+class TypeRule(RowRule):
+    """Values are of, or convertible to, a :class:`DataType`.
+
+    By default a value passes if :func:`pipewright.core.types.coerce` can
+    convert it (so ``"42"`` is a valid ``int``).  ``strict`` uses strict
+    coercion, rejecting lossy conversions such as ``"1.5"`` to ``int``.
+    ``exact`` requires values to already be of the target type, which is the
+    right check after parsing with an explicit schema.
+    """
+
+    name = "type"
+
+    def __init__(
+        self,
+        column: str,
+        *,
+        dtype: DataType | str,
+        strict: bool = False,
+        exact: bool = False,
+        **common: Any,
+    ) -> None:
+        try:
+            self._dtype = DataType.parse(dtype)
+        except TypeCoercionError:
+            raise ConfigError(f"type: unknown data type {dtype!r}", details={"dtype": dtype}) from None
+        self._columns = resolve_columns(column, None, rule=self.name)
+        self.dtype = self._dtype.value
+        self.strict = bool(strict)
+        self.exact = bool(exact)
+        self._last_error: str | None = None
+        super().__init__(**common)
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        return self._columns
+
+    def conforms(self, value: Any) -> bool:
+        """Whether a single non-null value satisfies the type requirement."""
+        target = self._dtype
+        if target is DataType.ANY:
+            return True
+        if self.exact:
+            actual = type_of(value)
+            if actual is target:
+                return True
+            # ints are acceptable where floats or decimals are expected.
+            return actual is DataType.INT and target in (DataType.FLOAT, DataType.DECIMAL)
+        try:
+            coerce(value, target, strict=self.strict)
+        except TypeCoercionError as exc:
+            self._last_error = exc.message
+            return False
+        return True
+
+    def row_passes(self, row: Row) -> bool:
+        value = row[self._columns[0]]
+        return is_null(value) or self.conforms(value)
+
+    def describe_failure(self, failing: int, checked: int) -> str:
+        how = "of type" if self.exact else "convertible to"
+        return f"{failing} of {checked} values of {self._columns[0]} are not {how} {self.dtype}"
+
+    def describe_success(self, checked: int) -> str:
+        return f"all values of {self._columns[0]} are valid {self.dtype}"
+
+    def evaluate(self, table: Table, indices: Sequence[int]) -> CheckResult:
+        self._last_error = None
+        result = super().evaluate(table, indices)
+        result.expected = self.dtype
+        if result.failed and self._last_error:
+            result.details["first_error"] = self._last_error
+        return result
