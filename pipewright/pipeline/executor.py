@@ -242,3 +242,21 @@ class Executor(abc.ABC):
     @abc.abstractmethod
     def _run(self, plan: ExecutionPlan, state: RunState, runner: StepRunner, ctx: RunContext, fail_fast: bool) -> None:
         """Start the runnable steps of ``plan``; must leave every one of them final."""
+
+
+class SequentialExecutor(Executor):
+    """Runs steps one at a time in topological order."""
+
+    name = "sequential"
+
+    def _run(self, plan: ExecutionPlan, state: RunState, runner: StepRunner, ctx: RunContext, fail_fast: bool) -> None:
+        for step_id in plan.to_run:
+            blocked = self.pre_start_reason(state, ctx, step_id)
+            if blocked is not None:
+                state.skip(step_id, blocked[0], status=blocked[1])
+                continue
+            self.handle_outcome(state, runner.run(step_id, state.inputs_for(step_id)), fail_fast)
+
+
+#: Executor classes by name; :mod:`.threaded` adds ``threaded``.
+EXECUTORS: dict[str, Callable[..., Executor]] = {"sequential": SequentialExecutor}
