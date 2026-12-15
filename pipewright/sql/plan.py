@@ -157,3 +157,81 @@ class Project(PlanNode):
             text = expr.to_sql()
             parts.append(text if text == quote_identifier(name) or text.endswith("." + quote_identifier(name)) else f"{text} AS {quote_identifier(name)}")
         return f"Project [{', '.join(parts)}]"
+
+
+@dataclasses.dataclass(frozen=True)
+class Join(PlanNode):
+    """Join two inputs; ``kind`` is inner, left, right, full or cross."""
+
+    left: PlanNode
+    right: PlanNode
+    kind: str
+    condition: Expr | None = None
+
+    @property
+    def columns(self) -> tuple[PlanColumn, ...]:
+        return self.left.columns + self.right.columns
+
+    def describe(self) -> str:
+        if self.condition is None:
+            return "NestedLoopJoin cross" if self.kind in ("inner", "cross") else f"NestedLoopJoin {self.kind}"
+        keys, _ = split_join_condition(self.condition, self.left.width)
+        strategy = "HashJoin" if keys else "NestedLoopJoin"
+        return f"{strategy} {self.kind} on {self.condition.to_sql()}"
+
+
+@dataclasses.dataclass(frozen=True)
+class Aggregate(PlanNode):
+    """Group rows and compute aggregates; output is keys then aggregates."""
+
+    input: PlanNode
+    group_by: tuple[Expr, ...]
+    aggregates: tuple[AggregateCall, ...]
+
+    @property
+    def columns(self) -> tuple[PlanColumn, ...]:
+        out = []
+        for expr in self.group_by:
+            name = getattr(expr, "name", None) or expr.to_sql()
+            out.append(PlanColumn(name, infer_type(expr), getattr(expr, "table", None)))
+        for call in self.aggregates:
+            out.append(PlanColumn(call.to_sql(), infer_type(call)))
+        return tuple(out)
+
+    def describe(self) -> str:
+        text = "Aggregate"
+        if self.group_by:
+            text += f" group by [{_exprs(self.group_by)}]"
+        if self.aggregates:
+            text += f" compute [{_exprs(self.aggregates)}]"
+        return text
+
+
+@dataclasses.dataclass(frozen=True)
+class Window(PlanNode):
+    """Append one column per window function to the input columns."""
+
+    input: PlanNode
+    functions: tuple[WindowCall, ...]
+
+    @property
+    def columns(self) -> tuple[PlanColumn, ...]:
+        return self.input.columns + tuple(PlanColumn(call.to_sql(), infer_type(call)) for call in self.functions)
+
+    def describe(self) -> str:
+        return f"Window [{_exprs(self.functions)}]"
+
+
+@dataclasses.dataclass(frozen=True)
+class Sort(PlanNode):
+    """Order the input rows (stable)."""
+
+    input: PlanNode
+    keys: tuple[SortItem, ...]
+
+    @property
+    def columns(self) -> tuple[PlanColumn, ...]:
+        return self.input.columns
+
+    def describe(self) -> str:
+        return f"Sort [{_exprs(self.keys)}]"
