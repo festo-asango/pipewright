@@ -206,3 +206,49 @@ def _series_from(values: Sequence[Any] | Mapping[str, Sequence[Any]], default_na
     if isinstance(values, Mapping):
         return [Series(str(name), list(vals)) for name, vals in values.items()]
     return [Series(default_name, list(values))]
+
+
+def bar_chart(
+    categories: Sequence[Any],
+    values: Sequence[Any] | Mapping[str, Sequence[Any]],
+    *,
+    stacked: bool = False,
+    horizontal: bool = False,
+    **options: Any,
+) -> ChartSpec:
+    """Bar chart; pass a mapping of series name to values for grouped or stacked bars."""
+    return ChartSpec("bar", _series_from(values, "value"), list(categories), stacked=stacked, horizontal=horizontal, **options)
+
+
+def line_chart(
+    x: Sequence[Any],
+    values: Sequence[Any] | Mapping[str, Sequence[Any]],
+    **options: Any,
+) -> ChartSpec:
+    """Line chart over ``x``; numeric x values are spaced proportionally, others evenly."""
+    series = _series_from(values, "value")
+    numeric = bool(x) and all(isinstance(v, (int, float, decimal.Decimal)) and not isinstance(v, bool) for v in x)
+    if numeric:
+        series = [Series(s.name, s.values, [float(v) for v in x], s.color) for s in series]
+        return ChartSpec("line", series, [], **options)
+    return ChartSpec("line", series, [str(v) for v in x], **options)
+
+
+def scatter_chart(points: Sequence[tuple[Any, Any]] | Mapping[str, Sequence[tuple[Any, Any]]], **options: Any) -> ChartSpec:
+    """Scatter plot from ``(x, y)`` pairs, or a mapping of series name to pairs."""
+    groups = points if isinstance(points, Mapping) else {"points": points}
+    series = []
+    for name, pairs in groups.items():
+        pairs = list(pairs)
+        series.append(Series(str(name), [p[1] for p in pairs], [p[0] for p in pairs]))
+    return ChartSpec("scatter", series, **options)
+
+
+def histogram_chart(values: Iterable[Any], bins: int | str = "auto", *, name: str = "values", **options: Any) -> ChartSpec:
+    """Distribution of raw ``values``; binning happens when the chart is drawn."""
+    return ChartSpec("histogram", [Series(name, list(values))], bins=bins, **options)
+
+
+def pie_chart(labels: Sequence[Any], values: Sequence[Any], *, donut: bool = False, **options: Any) -> ChartSpec:
+    """Pie (or donut) chart of parts of a whole."""
+    return ChartSpec("pie", [Series("share", list(values))], list(labels), donut=donut, **options)
