@@ -177,3 +177,24 @@ pipewright query "SELECT region, count(*) AS n FROM orders GROUP BY region" -t o
 pipewright validate data/sample.csv --rules rules.toml   # rules.toml holds a [[rules]] list
 pipewright serve                    # dashboard and HTTP API on 127.0.0.1:8750
 ```
+
+## Documentation
+
+* [Architecture](docs/architecture.md): packages, contracts and registries
+* [Pipelines](docs/pipelines.md): configuration format, execution, caching
+* [Expressions](docs/expressions.md): syntax, null semantics and functions
+* [Validation](docs/validation.md): rules, suites, contracts and profiling
+* [Command line](docs/cli.md): every `pipewright` command
+* [Component reference](docs/reference.md): generated list of every built-in
+  source, sink, transform, function, aggregate, rule and renderer
+
+## Development
+
+```bash
+make install     # editable install with dev dependencies
+make test        # run the test suite
+make cov         # test coverage report
+python scripts/gen_reference.py   # regenerate docs/reference.md
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and conventions.
