@@ -248,3 +248,27 @@ def _categorical(column: ColumnProfile, opts: SuggestOptions) -> list[Any] | Non
     if column.dtype == "int" and column.distinct > 5:
         return None  # small integer ranges are better served by a range rule
     return sorted((value for value, _ in column.top_values), key=lambda v: (str(type(v)), v))
+
+
+def _range(column: ColumnProfile, opts: SuggestOptions, evidence: float) -> Suggestion | None:
+    low, high = column.min, column.max
+    if low is None or high is None:
+        return None
+    if column.dtype in _NUMERIC_TYPES:
+        try:
+            low_f, high_f = float(low), float(high)
+        except (TypeError, ValueError):
+            return None
+        margin = (high_f - low_f) * opts.range_margin
+        low_f, high_f = low_f - margin, high_f + margin
+        if column.dtype == "int":
+            bounds: tuple[Any, Any] = (math.floor(low_f), math.ceil(high_f))
+        else:
+            bounds = (low_f, high_f)
+        if column.negatives == 0 and bounds[0] < 0:
+            bounds = (0, bounds[1])
+    else:
+        bounds = (_iso(low), _iso(high))
+    reason = f"{column.name} ranged from {bounds[0]} to {bounds[1]}"
+    return _make({"type": "range", "column": column.name, "min": bounds[0], "max": bounds[1],
+                  "severity": opts.soft_severity}, reason, 0.6 * evidence)
