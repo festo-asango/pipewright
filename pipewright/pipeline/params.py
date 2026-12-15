@@ -207,3 +207,78 @@ class ParamSpec:
             pattern=value.get("pattern"),
             secret=bool(value.get("secret", False)),
         )
+
+    def describe(self) -> str:
+        """One-line summary such as ``date: date (required) - run date``."""
+        parts = [f"{self.name}: {self.type.value}"]
+        if self.required:
+            parts.append("(required)")
+        elif self.default is not None:
+            parts.append(f"= {self.display(self.default)!r}")
+        if self.choices is not None:
+            parts.append("[" + "|".join(str(c) for c in self.choices) + "]")
+        text = " ".join(parts)
+        return f"{text} - {self.description}" if self.description else text
+
+
+def _less(a: Any, b: Any) -> bool:
+    try:
+        return compare_values(a, b) < 0
+    except TypeError:  # pragma: no cover - compare_values never raises
+        return False
+
+
+def _plain(value: Any) -> Any:
+    """Make a coerced value representable in TOML/JSON."""
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, Mapping):
+        return {str(k): _plain(v) for k, v in value.items()}
+    return str(value)
+
+
+def parse_param_specs(data: Mapping[str, Any] | None) -> dict[str, ParamSpec]:
+    """Parse a ``[params]`` table into specs keyed by name."""
+    if not data:
+        return {}
+    if not isinstance(data, Mapping):
+        raise ConfigError("'params' must be a table mapping parameter names to declarations")
+    return {name: ParamSpec.from_config(name, value) for name, value in data.items()}
+
+
+def resolve_params(
+    specs: Mapping[str, ParamSpec],
+    values: Mapping[str, Any] | None = None,
+    *,
+    allow_unknown: bool = False,
+) -> dict[str, Any]:
+    """Validate supplied ``values`` against ``specs`` and fill in defaults.
+
+    Every declared parameter appears in the result (``None`` when optional
+    and unset).  All problems are collected and reported together in one
+    :class:`ConfigError` whose ``details["problems"]`` lists them.
+    """
+    values = dict(values or {})
+    resolved: dict[str, Any] = {}
+    problems: list[str] = []
+    for name, value in values.items():
+        if name in specs:
+            continue
+        if allow_unknown:
+            resolved[name] = value
+            continue
+        hint = suggest(name, specs)
+        problems.append(f"unknown parameter {name!r}" + (f"; did you mean {hint!r}?" if hint else ""))
+    for name, spec in specs.items():
+        try:
+            resolved[name] = spec.resolve(values.get(name), supplied=name in values)
+        except ConfigError as exc:
+            problems.append(exc.message)
+    if problems:
+        summary = problems[0] if len(problems) == 1 else f"{len(problems)} parameter problems: " + "; ".join(problems)
+        raise ConfigError(summary, details={"problems": problems})
+    return resolved
