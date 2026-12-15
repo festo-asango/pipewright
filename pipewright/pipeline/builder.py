@@ -181,3 +181,36 @@ class StepFunction:
             for key in extra:
                 kwargs[key] = options[key]
         return args, kwargs
+
+    def invoke(self, tables: Sequence[tuple[str, Table]], ctx: Any, options: Mapping[str, Any], *, step: str) -> Any:
+        args, kwargs = self.bind(tables, ctx, options, step=step)
+        return self.fn(*args, **kwargs)
+
+
+def step(
+    fn: Callable[..., Any] | None = None,
+    *,
+    id: str | None = None,
+    input: Any = None,
+    inputs: Any = None,
+    register: bool | str = False,
+    **settings: Any,
+) -> Any:
+    """Decorator turning a function into a :class:`StepFunction`.
+
+    Usable bare (``@step``) or with settings
+    (``@step(input="raw", retry=3, register=True)``).  ``register`` adds
+    the function to :data:`STEP_FUNCTIONS` under its name (or the given
+    string) so pipeline files can refer to it with ``type = "name"``.
+    """
+    if input is not None and inputs is not None:
+        raise ConfigError("pass either input= or inputs=, not both")
+
+    def decorate(func: Callable[..., Any]) -> StepFunction:
+        name = register if isinstance(register, str) else (func.__name__ if register else None)
+        wrapped = StepFunction(func, id=id, inputs=input if input is not None else inputs, name=name, **settings)
+        if name:
+            STEP_FUNCTIONS.add(name, wrapped, replace=True)
+        return wrapped
+
+    return decorate(fn) if fn is not None else decorate
