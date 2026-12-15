@@ -84,3 +84,59 @@ class _LookupCore:
         if isinstance(self.default, Mapping) and len(outputs) > 1:
             return tuple(self.default.get(name) for name in outputs)
         return (self.default,) * len(outputs)
+
+
+@TRANSFORMS.register("lookup", aliases=("map_values",))
+class Lookup(TableTransform):
+    """Map a column's values through a dictionary.
+
+    Options:
+        column: the key column.
+        mapping: ``{key: value}``; keys are matched exactly (or
+            case-insensitively with ``ignore_case``).
+        output: output column (default: replace ``column`` in place).
+        default: value for keys missing from the mapping.
+        on_missing: ``default`` (use ``default``), ``keep`` (keep the current
+            output value, i.e. the original value when mapping in place),
+            ``null`` or ``error``.
+        ignore_case: compare string keys case-insensitively.
+    """
+
+    name = "lookup"
+
+    def __init__(
+        self,
+        column: str,
+        mapping: Mapping[Any, Any],
+        output: str | None = None,
+        default: Any = None,
+        on_missing: str = "default",
+        ignore_case: bool = False,
+    ) -> None:
+        if not isinstance(mapping, Mapping):
+            raise TransformError("lookup 'mapping' must be a dictionary", details={"type": type(mapping).__name__})
+        self.column = column
+        self.mapping = dict(mapping)
+        self.output = output
+        self.default = default
+        self.on_missing = on_missing
+        self.ignore_case = ignore_case
+        self._core = _LookupCore(column, default, on_missing, ignore_case)
+        self._index = {self._core.normalise_key(k): (v,) for k, v in self.mapping.items()}
+        self._dtype = infer_type([*self.mapping.values(), default])
+        if self._dtype is DataType.NULL:
+            self._dtype = DataType.ANY
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        target = self.output or self.column
+        return self._core.apply_mapping(table, self._index, [target], [self._dtype], ctx, self.label)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        input_schema.field(self.column)
+        target = self.output or self.column
+        existing = input_schema.get(target)
+        dtype = self._dtype
+        if existing is not None and self.on_missing == "keep" and existing.dtype is not dtype:
+            dtype = DataType.ANY
+        field = existing.with_type(dtype).with_nullable(True) if existing else Field(target, dtype)
+        return input_schema.replace(field)
