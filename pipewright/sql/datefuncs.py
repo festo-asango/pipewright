@@ -119,3 +119,77 @@ def _date_trunc(unit: Any, value: Any) -> Any:
     if is_datetime:
         return _dt.datetime(day.year, day.month, day.day, tzinfo=moment.tzinfo)  # type: ignore[union-attr]
     return day
+
+
+@sql_function("current_date", "today", deterministic=False, returns=DataType.DATE)
+def _current_date() -> _dt.date:
+    return _dt.date.today()
+
+
+@sql_function("current_timestamp", "now", "localtimestamp", deterministic=False, returns=DataType.DATETIME)
+def _now() -> _dt.datetime:
+    return _dt.datetime.now()
+
+
+@sql_function("date", returns=DataType.DATE)
+def _date(value: Any) -> _dt.date:
+    moment = _temporal(value, "date")
+    if isinstance(moment, _dt.datetime):
+        return moment.date()
+    if isinstance(moment, _dt.date):
+        return moment
+    raise QueryError(f"date() cannot convert {value!r}")
+
+
+def add_months(value: _dt.date, months: int) -> _dt.date:
+    """Shift by whole months, clamping the day to the target month's length."""
+    index = value.year * 12 + value.month - 1 + months
+    year, month = divmod(index, 12)
+    month += 1
+    if not 1 <= year <= 9999:
+        raise QueryError(f"date out of range after adding {months} month(s) to {value}")
+    day = min(value.day, calendar.monthrange(year, month)[1])
+    return value.replace(year=year, month=month, day=day)
+
+
+@sql_function("date_add", "dateadd", returns=lambda types: types[0] if types else DataType.ANY)
+def _date_add(value: Any, amount: Any, unit: Any = "day") -> Any:
+    moment = _temporal(value, "date_add")
+    if isinstance(moment, _dt.time):
+        raise QueryError("date_add() expects a date or timestamp")
+    name = _FIELD_ALIASES.get(str(unit).strip().lower(), str(unit).strip().lower())
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+        raise QueryError(f"date_add() amount must be a number, got {amount!r}")
+    if name in ("month", "quarter", "year"):
+        if amount != int(amount):
+            raise QueryError(f"date_add() needs a whole number of {name}s")
+        factor = {"month": 1, "quarter": 3, "year": 12}[name]
+        return add_months(moment, int(amount) * factor)  # type: ignore[arg-type]
+    if name not in ("microsecond", "millisecond", "second", "minute", "hour", "day", "week"):
+        raise QueryError(f"unknown date_add unit {unit!r}")
+    delta = _dt.timedelta(**{name + "s": amount})
+    if not isinstance(moment, _dt.datetime) and delta % _dt.timedelta(days=1):
+        moment = _dt.datetime(moment.year, moment.month, moment.day)
+    return moment + delta
+
+
+@sql_function("date_diff", "datediff", returns=DataType.INT)
+def _date_diff(unit: Any, start: Any, end: Any) -> int:
+    """Calendar boundaries crossed for month-based units, elapsed time otherwise."""
+    first = _temporal(start, "date_diff")
+    second = _temporal(end, "date_diff")
+    if isinstance(first, _dt.time) or isinstance(second, _dt.time):
+        raise QueryError("date_diff() expects dates or timestamps")
+    name = _FIELD_ALIASES.get(str(unit).strip().lower(), str(unit).strip().lower())
+    if name == "year":
+        return second.year - first.year
+    if name == "quarter":
+        return (second.year * 4 + (second.month - 1) // 3) - (first.year * 4 + (first.month - 1) // 3)
+    if name == "month":
+        return (second.year - first.year) * 12 + second.month - first.month
+    as_dt = [v if isinstance(v, _dt.datetime) else _dt.datetime(v.year, v.month, v.day) for v in (first, second)]
+    seconds = (as_dt[1] - as_dt[0]).total_seconds()
+    sizes = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800}
+    if name not in sizes:
+        raise QueryError(f"unknown date_diff unit {unit!r}")
+    return int(seconds / sizes[name])
