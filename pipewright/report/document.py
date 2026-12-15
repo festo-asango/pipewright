@@ -167,3 +167,41 @@ class TableBlock(Block):
         if specs:
             data["formats"] = specs
         return data
+
+
+@_block
+@dataclasses.dataclass
+class KeyValue(Block):
+    """A list of labelled values (run metadata, totals...)."""
+
+    kind: ClassVar[str] = "key_value"
+    items: list[tuple[str, Any]]
+    title: str = ""
+    formats: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        source = self.items.items() if isinstance(self.items, Mapping) else self.items
+        pairs = []
+        for entry in source:
+            if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+                raise ConfigError(f"key/value items must be pairs, got {entry!r}")
+            pairs.append((str(entry[0]), entry[1]))
+        self.items = pairs
+
+    def formatted(self) -> list[tuple[str, str]]:
+        """Items with values rendered through their formats."""
+        out = []
+        for key, value in self.items:
+            spec = self.formats.get(key)
+            text = ColumnFormat.coerce(spec).format(value) if spec is not None else format_value(value)
+            out.append((key, text))
+        return out
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"type": self.kind, "items": [list(pair) for pair in self.items]}
+        if self.title:
+            data["title"] = self.title
+        specs = {k: v for k, v in self.formats.items() if isinstance(v, (str, Mapping))}
+        if specs:
+            data["formats"] = specs
+        return data
