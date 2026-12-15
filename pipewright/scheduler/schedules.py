@@ -190,3 +190,40 @@ class IntervalSchedule(Schedule):
                 raise SchedulerError("an anchor cannot be combined with a daily start/end time", details=self.to_dict())
         else:
             self.mode = "elapsed"
+
+    def _moment(self, value: _dt.datetime | str | None) -> _dt.datetime | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return parse_moment(value, self.timezone)
+        return to_utc(value, self.timezone)
+
+    # -- fire time computation -----------------------------------------------------
+
+    def next_after(self, after: _dt.datetime) -> _dt.datetime | None:
+        after_utc = to_utc(after, self.timezone)
+        if self.start is not None and after_utc < self.start:
+            after_utc = self.start - _dt.timedelta(microseconds=1)
+        if self.mode == "elapsed":
+            anchor = self.anchor or self.start or _EPOCH
+            steps = (after_utc - anchor) // self.every + 1
+            found: _dt.datetime | None = anchor + steps * self.every
+        else:
+            found = next_instant(self._walls_from, after_utc, self.timezone)
+        if found is None or (self.end is not None and found > self.end):
+            return None
+        return found.astimezone(self.timezone)
+
+    def previous_before(self, before: _dt.datetime) -> _dt.datetime | None:
+        before_utc = to_utc(before, self.timezone)
+        if self.end is not None and before_utc > self.end:
+            before_utc = self.end + _dt.timedelta(microseconds=1)
+        if self.mode == "elapsed":
+            anchor = self.anchor or self.start or _EPOCH
+            steps = -((anchor - before_utc) // self.every) - 1
+            found: _dt.datetime | None = anchor + steps * self.every
+        else:
+            found = previous_instant(self._walls_before, before_utc, self.timezone)
+        if found is None or (self.start is not None and found < self.start):
+            return None
+        return found.astimezone(self.timezone)
