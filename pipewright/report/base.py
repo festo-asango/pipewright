@@ -85,3 +85,26 @@ class Renderer(Configurable):
         """Combine rendered blocks; the default separates them with blank lines."""
         text = "\n\n".join(parts)
         return text + "\n" if top_level else text
+
+
+def get_renderer(fmt: str, **options: Any) -> Renderer:
+    """Instantiate the renderer registered for ``fmt`` with ``options``."""
+    cls = RENDERERS.get(fmt)
+    renderer = cls.from_options(options)
+    assert isinstance(renderer, Renderer)
+    return renderer
+
+
+def format_for_path(path: str | PurePath) -> str:
+    """Renderer name chosen by a file's extension (``.md`` -> ``markdown``)."""
+    suffixes = [s.lower() for s in PurePath(path).suffixes]
+    candidates = ["".join(suffixes[i:]) for i in range(len(suffixes))]
+    for name, cls in RENDERERS.items():
+        exts = getattr(cls, "extensions", ())
+        if any(c in exts for c in candidates):
+            return name
+    known = sorted({ext for _, cls in RENDERERS.items() for ext in getattr(cls, "extensions", ())})
+    raise ConfigError(
+        f"cannot choose a report format for {str(path)!r} from its extension",
+        details={"known_extensions": known},
+    )
