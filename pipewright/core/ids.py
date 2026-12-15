@@ -70,3 +70,11 @@ def stable_hash(value: Any, length: int = 16) -> str:
     """Deterministic content hash of JSON-like data (dict order insensitive)."""
     encoded = json.dumps(_canonical(value), sort_keys=True, separators=(",", ":"), default=repr)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:length]
+
+
+def file_digest(path: str | os.PathLike[str], algorithm: str = "sha256", chunk_size: int = 1 << 16) -> str:
+    digest = hashlib.new(algorithm)
+    with open(path, "rb") as handle:
+        while chunk := handle.read(chunk_size):
+            digest.update(chunk)
+    return digest.hexdigest()
