@@ -397,3 +397,13 @@ class ParseDates(TableTransform):
 
 
 DIFF_UNITS = ("days", "weeks", "hours", "minutes", "seconds", "months", "years")
+
+
+def months_between(start: _dt.date, end: _dt.date) -> int:
+    """Whole calendar months from ``start`` to ``end`` (negative if earlier)."""
+    months = (end.year - start.year) * 12 + (end.month - start.month)
+    if months > 0 and add_months(start, months) > end:
+        months -= 1
+    elif months < 0 and add_months(start, months) < end:
+        months += 1
+    return months
