@@ -1,0 +1,82 @@
+"""Terminal styling and layout: ANSI colours, display-width aware padding and boxes.
+
+Width calculations ignore escape sequences and count East Asian wide
+characters and emoji as two columns, so tables and boxes line up.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import re
+import shutil
+import sys
+import unicodedata
+from typing import IO, Any, Mapping
+
+from ..core.errors import ConfigError
+from .text import wrap
+
+__all__ = [
+    "BOX_STYLES", "Style", "box", "char_width", "pad", "strip_ansi", "style", "supports_color", "terminal_width",
+    "truncate_visible", "visible_width",
+]
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+RESET = "\x1b[0m"
+
+_COLORS = {"black": 0, "red": 1, "green": 2, "yellow": 3, "blue": 4, "magenta": 5, "cyan": 6, "white": 7}
+_ATTRIBUTES = {"bold": 1, "dim": 2, "italic": 3, "underline": 4, "reverse": 7, "strike": 9}
+
+#: Border characters: top-left, horizontal, top-right, vertical, bottom-left, bottom-right.
+BOX_STYLES: dict[str, str] = {
+    "single": "┌─┐│└┘", "double": "╔═╗║╚╝", "rounded": "╭─╮│╰╯", "heavy": "┏━┓┃┗┛", "ascii": "+-+|++",
+}
+
+
+def supports_color(stream: IO[Any] | None = None, environ: Mapping[str, str] | None = None) -> bool:
+    """Whether to write ANSI codes to ``stream`` (stdout by default).
+
+    Honours ``NO_COLOR``, ``FORCE_COLOR``/``CLICOLOR_FORCE``, ``TERM=dumb``
+    and finally whether the stream is a TTY.
+    """
+    env = os.environ if environ is None else environ
+    if env.get("NO_COLOR"):
+        return False
+    for name in ("FORCE_COLOR", "CLICOLOR_FORCE"):
+        value = env.get(name)
+        if value is not None and value not in ("", "0", "false"):
+            return True
+    if env.get("TERM") == "dumb":
+        return False
+    stream = sys.stdout if stream is None else stream
+    isatty = getattr(stream, "isatty", None)
+    try:
+        return bool(isatty and isatty())
+    except ValueError:  # closed stream
+        return False
+
+
+def _color_codes(color: str | int | tuple[int, int, int], background: bool) -> list[str]:
+    base = 40 if background else 30
+    if isinstance(color, tuple):
+        if len(color) != 3 or not all(0 <= c <= 255 for c in color):
+            raise ConfigError("RGB colours need three components between 0 and 255", details={"color": color})
+        return [str(base + 8), "2", *(str(c) for c in color)]
+    if isinstance(color, int):
+        if not 0 <= color <= 255:
+            raise ConfigError("256-colour index must be between 0 and 255", details={"color": color})
+        return [str(base + 8), "5", str(color)]
+    name = color.lower().replace("-", "_").replace(" ", "_")
+    if name.startswith("#"):
+        hex_digits = name[1:]
+        if len(hex_digits) == 3:
+            hex_digits = "".join(ch * 2 for ch in hex_digits)
+        if not re.fullmatch(r"[0-9a-f]{6}", hex_digits):
+            raise ConfigError(f"invalid hex colour {color!r}", details={"color": color})
+        return _color_codes(tuple(int(hex_digits[i : i + 2], 16) for i in (0, 2, 4)), background)  # type: ignore[arg-type]
+    bright = name.startswith("bright_")
+    plain = name[7:] if bright else name
+    if plain not in _COLORS:
+        raise ConfigError(f"unknown colour {color!r}; use a name like 'bright_blue', a 0-255 index, '#rrggbb' or RGB", details={"color": color})
+    return [str(base + _COLORS[plain] + (60 if bright else 0))]
