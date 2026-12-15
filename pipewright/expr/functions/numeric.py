@@ -75,3 +75,62 @@ def trunc(x: Any, digits: Any = 0) -> Any:
         return value
     factor = 10.0**places
     return math.trunc(value * factor) / factor
+
+
+@scalar("sqrt", "x:number", returns=_float_or_decimal, category="math")
+def sqrt(x: Any) -> Any:
+    """Square root; null for negative input."""
+    value = _number(x, "sqrt")
+    if value < 0:
+        return None
+    if isinstance(value, decimal.Decimal):
+        return value.sqrt()
+    return math.sqrt(value)
+
+
+@scalar("pow", "base:number", "exponent:number", returns=_float_or_decimal, category="math", aliases=("power",))
+def pow_(base: Any, exponent: Any) -> Any:
+    """``base`` raised to ``exponent``; null when the result is undefined (e.g. ``pow(0, -1)``)."""
+    b = _number(base, "pow")
+    e = _number(exponent, "pow")
+    try:
+        if isinstance(b, decimal.Decimal) or isinstance(e, decimal.Decimal):
+            return decimal.Decimal(b) ** decimal.Decimal(e)
+        result = float(b) ** float(e)
+    except (ZeroDivisionError, decimal.InvalidOperation):
+        return None
+    return None if isinstance(result, complex) else result
+
+
+@scalar("exp", "x:number", returns=DataType.FLOAT, category="math")
+def exp(x: Any) -> float:
+    """``e`` raised to ``x``."""
+    return math.exp(_number(x, "exp"))
+
+
+@scalar("ln", "x:number", returns=DataType.FLOAT, category="math")
+def ln(x: Any) -> float | None:
+    """Natural logarithm; null for non-positive input."""
+    value = _number(x, "ln")
+    return math.log(value) if value > 0 else None
+
+
+@scalar("log", "x:number", "base:number?", returns=DataType.FLOAT, category="math")
+def log(x: Any, base: Any = None) -> float | None:
+    """Logarithm of ``x`` to ``base`` (natural logarithm when omitted); null when undefined."""
+    value = _number(x, "log")
+    if value <= 0:
+        return None
+    if base is None:
+        return math.log(value)
+    b = _number(base, "log")
+    if b <= 0 or b == 1:
+        return None
+    return math.log(value, b)
+
+
+@scalar("log10", "x:number", returns=DataType.FLOAT, category="math")
+def log10(x: Any) -> float | None:
+    """Base-10 logarithm; null for non-positive input."""
+    value = _number(x, "log10")
+    return math.log10(value) if value > 0 else None
