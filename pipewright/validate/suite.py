@@ -213,3 +213,60 @@ class Suite:
             suite._rules.append(rule)
             suite._ids[rule.rule_id] = rule
         return suite
+
+    def merge(self, other: "Suite | Iterable[RuleLike]", *, name: str | None = None) -> "Suite":
+        """New suite with this suite's rules followed by ``other``'s."""
+        merged = Suite(self._rules, name=name or self.name, description=self.description, defaults=self.defaults)
+        merged.extend(other)
+        return merged
+
+    def __add__(self, other: "Suite") -> "Suite":
+        if not isinstance(other, Suite):
+            return NotImplemented
+        return self.merge(other)
+
+    def with_severity(self, severity: Severity | str) -> "Suite":
+        """Copy of the suite with every rule's severity replaced."""
+        level = Severity.parse(severity)
+        rules = []
+        for rule in self._rules:
+            clone = copy.copy(rule)
+            clone.severity = level
+            rules.append(clone)
+        return Suite(rules, name=self.name, description=self.description, defaults=self.defaults)
+
+    def to_config(self) -> dict[str, Any]:
+        """Configuration mapping accepted by :meth:`from_config`."""
+        config: dict[str, Any] = {"name": self.name}
+        if self.description:
+            config["description"] = self.description
+        if self.defaults:
+            config["defaults"] = dict(self.defaults)
+        config["rules"] = [rule.to_config() for rule in self._rules]
+        return config
+
+    def describe(self) -> str:
+        """Multi-line listing: one line per rule with severity and description."""
+        if not self._rules:
+            return f"suite {self.name!r} (no rules)"
+        width = max(len(rule.rule_id) for rule in self._rules)
+        lines = [f"suite {self.name!r} ({len(self._rules)} rules)"]
+        for rule in self._rules:
+            note = f"  {rule.description}" if rule.description else ""
+            lines.append(f"  {rule.rule_id.ljust(width)}  [{rule.severity.value}]{note}")
+        return "\n".join(lines)
+
+
+def as_suite(rules: "Suite | Iterable[RuleLike] | Mapping[str, Any] | None", *, name: str = "suite") -> Suite:
+    """Coerce a suite, a rule list or a suite configuration into a :class:`Suite`."""
+    if isinstance(rules, Suite):
+        return rules
+    if rules is None:
+        return Suite(name=name)
+    if isinstance(rules, Rule):
+        return Suite([rules], name=name)
+    if isinstance(rules, Mapping):
+        if "type" in rules or "rule" in rules:
+            return Suite([rules], name=name)
+        return Suite.from_config(rules, name=rules.get("name", name))
+    return Suite.from_config(list(rules), name=name)
