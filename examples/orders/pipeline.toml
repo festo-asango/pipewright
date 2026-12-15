@@ -21,3 +21,51 @@ kind = "transform"
 type = "filter"
 input = "orders"
 where = "status == 'paid' and amount >= ${param.min_amount}"
+
+[[steps]]
+id = "checked"
+kind = "transform"
+type = "validate"
+input = "paid"
+mode = "fail"
+rules = [
+    { type = "not_null", column = "customer_id" },
+    { type = "unique", column = "order_id" },
+    { type = "range", column = "amount", min = 0 },
+]
+
+[[steps]]
+id = "enriched"
+kind = "transform"
+type = "join"
+inputs = { left = "checked", right = "customers" }
+on = "customer_id"
+how = "left"
+
+[[steps]]
+id = "by_region"
+kind = "transform"
+type = "aggregate"
+input = "enriched"
+by = "region"
+aggregations = { orders = "count(*)", revenue = "sum(amount)", average = "avg(amount)" }
+
+[[steps]]
+id = "sorted"
+kind = "transform"
+type = "sort"
+input = "by_region"
+by = "revenue"
+descending = true
+
+[[steps]]
+id = "write_summary"
+sink = "csv"
+input = "sorted"
+path = "${param.out_dir}/revenue_by_region.csv"
+
+[[steps]]
+id = "write_orders"
+sink = "jsonl"
+input = "enriched"
+path = "${param.out_dir}/paid_orders.jsonl"
