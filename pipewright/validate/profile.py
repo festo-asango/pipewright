@@ -133,3 +133,73 @@ class ColumnProfile:
     @property
     def is_text(self) -> bool:
         return self.min_length is not None
+
+    def quantile(self, q: float) -> float | None:
+        return self.quantiles.get(_quantile_key(q))
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "name": self.name,
+            "dtype": self.dtype,
+            "count": self.count,
+            "nulls": self.nulls,
+            "null_ratio": round(self.null_ratio, 6),
+            "distinct": self.distinct,
+            "distinct_ratio": round(self.distinct_ratio, 6),
+            "min": jsonable(self.min),
+            "max": jsonable(self.max),
+            "top_values": [[jsonable(v), c] for v, c in self.top_values],
+            "value_types": dict(self.value_types),
+        }
+        optional = {
+            "mean": self.mean, "std": self.std, "sum": self.sum, "skewness": self.skewness,
+            "kurtosis": self.kurtosis, "zeros": self.zeros, "negatives": self.negatives,
+            "min_length": self.min_length, "max_length": self.max_length, "mean_length": self.mean_length,
+            "blanks": self.blanks, "inferred_type": self.inferred_type,
+        }
+        data.update({k: jsonable(v) for k, v in optional.items() if v is not None})
+        if self.quantiles:
+            data["quantiles"] = dict(self.quantiles)
+        if self.histogram:
+            data["histogram"] = [b.to_dict() for b in self.histogram]
+        if self.patterns:
+            data["patterns"] = [[p, c] for p, c in self.patterns]
+        if self.semantic_types:
+            data["semantic_types"] = dict(self.semantic_types)
+        if self.sample:
+            data["sample"] = list(self.sample)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ColumnProfile":
+        try:
+            return cls(
+                name=str(data["name"]),
+                dtype=str(data.get("dtype", "any")),
+                count=int(data["count"]),
+                nulls=int(data.get("nulls", 0)),
+                distinct=int(data.get("distinct", 0)),
+                min=data.get("min"),
+                max=data.get("max"),
+                top_values=[(v, int(c)) for v, c in data.get("top_values", [])],
+                value_types={str(k): int(v) for k, v in data.get("value_types", {}).items()},
+                mean=data.get("mean"),
+                std=data.get("std"),
+                sum=data.get("sum"),
+                skewness=data.get("skewness"),
+                kurtosis=data.get("kurtosis"),
+                zeros=data.get("zeros"),
+                negatives=data.get("negatives"),
+                quantiles={str(k): v for k, v in data.get("quantiles", {}).items()},
+                histogram=[Bin.from_dict(b) for b in data.get("histogram", [])],
+                min_length=data.get("min_length"),
+                max_length=data.get("max_length"),
+                mean_length=data.get("mean_length"),
+                blanks=data.get("blanks"),
+                patterns=[(str(p), int(c)) for p, c in data.get("patterns", [])],
+                semantic_types={str(k): int(v) for k, v in data.get("semantic_types", {}).items()},
+                inferred_type=data.get("inferred_type"),
+                sample=[float(v) for v in data.get("sample", [])],
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ConfigError(f"invalid column profile: {exc}", details={"column": data.get("name")}) from exc
