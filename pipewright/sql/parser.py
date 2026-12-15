@@ -146,3 +146,69 @@ class Parser(ExpressionParser):
             right = self._parse_set_primary()
             left = SetOperation("intersect", left, right, all_rows, pos=token.pos)
         return left
+
+    def _parse_set_quantifier(self) -> bool:
+        if self.accept_keyword("ALL"):
+            return True
+        self.accept_keyword("DISTINCT")
+        return False
+
+    def _parse_set_primary(self) -> QueryBody:
+        if self.at_keyword("SELECT"):
+            return self._parse_select()
+        if self.at_keyword("VALUES"):
+            return self._parse_values()
+        if self.at_op("("):
+            self.advance()
+            query = self.parse_query()
+            self.expect_op(")")
+            return query.body if query.is_simple else query
+        if self.at_keyword("WITH"):
+            self.error("WITH is only allowed at the start of a query")
+        self.unexpected("SELECT, VALUES or '('")
+
+    def _parse_values(self) -> Values:
+        start = self.expect_keyword("VALUES")
+        rows = []
+        while True:
+            self.expect_op("(")
+            rows.append(self.parse_expr_list())
+            self.expect_op(")")
+            if not self.accept_op(","):
+                break
+        width = len(rows[0])
+        for row in rows:
+            if len(row) != width:
+                self.error(f"VALUES rows must all have {width} column(s)", start)
+        return Values(tuple(rows), pos=start.pos)
+
+    def _parse_select(self) -> Select:
+        start = self.expect_keyword("SELECT")
+        distinct = False
+        if self.accept_keyword("DISTINCT"):
+            distinct = True
+            if self.at_keyword("ON"):
+                self.error("DISTINCT ON is not supported")
+        else:
+            self.accept_keyword("ALL")
+        items = [self._parse_select_item()]
+        while self.accept_op(","):
+            items.append(self._parse_select_item())
+        from_item = None
+        if self.accept_keyword("FROM"):
+            from_item = self._parse_from_list()
+        where = self.parse_expr() if self.accept_keyword("WHERE") else None
+        group_by: tuple[Expr, ...] = ()
+        if self.accept_keyword("GROUP"):
+            self.expect_keyword("BY")
+            group_by = self.parse_expr_list()
+        having = self.parse_expr() if self.accept_keyword("HAVING") else None
+        return Select(tuple(items), from_item, where, group_by, having, distinct, pos=start.pos)
+
+    def _parse_select_item(self) -> SelectItem:
+        token = self.current
+        if self.accept_op("*"):
+            return SelectItem(Star(pos=token.pos), pos=token.pos)
+        expr = self.parse_expr()
+        alias = self._parse_alias()
+        return SelectItem(expr, alias, pos=token.pos)
