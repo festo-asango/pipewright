@@ -152,3 +152,74 @@ def _zip_member_name(archive: zipfile.ZipFile, member: str | None, path: Path) -
         f"zip archive {path} contains {len(data_names)} files; pass 'member' to choose one",
         details={"path": str(path), "members": data_names},
     )
+
+
+def open_binary_reader(path: Path, codec: str, *, member: str | None = None) -> BinaryIO:
+    """Open ``path`` for reading, decompressing on the fly.
+
+    The returned stream supports ``peek`` for every codec, which the encoding
+    detection relies on.
+    """
+    try:
+        if codec == NONE:
+            return open(path, "rb")
+        if codec == GZIP:
+            return gzip.open(path, "rb")  # type: ignore[return-value]
+        if codec == BZ2:
+            return bz2.open(path, "rb")  # type: ignore[return-value]
+        if codec == XZ:
+            return lzma.open(path, "rb")  # type: ignore[return-value]
+        if codec == ZIP:
+            archive = zipfile.ZipFile(path)
+            try:
+                name = _zip_member_name(archive, member, path)
+                # The member keeps the underlying file open after the archive
+                # object is closed; closing the member releases it.
+                return archive.open(name)  # type: ignore[return-value]
+            finally:
+                archive.close()
+    except FileNotFoundError:
+        raise ConnectorError(f"file not found: {path}", details={"path": str(path)}) from None
+    except (OSError, zipfile.BadZipFile, lzma.LZMAError) as exc:
+        raise ConnectorError(f"cannot open {path} as {codec}: {exc}", details={"path": str(path)}) from exc
+    raise ConfigError(f"unsupported compression {codec!r}")
+
+
+class _FinishingWriter(io.BufferedIOBase):
+    """Binary writer whose ``close`` finalises compression but keeps the raw file open.
+
+    The caller owns the raw handle (typically a temporary file that is renamed
+    into place afterwards) and closes it separately.  ``inner`` is either the
+    raw handle itself (``close_inner=False``) or a compressor wrapping it;
+    compressors built on a file object never close that object.
+    """
+
+    def __init__(self, inner: IO[bytes], *, close_inner: bool = True, closers: tuple[Any, ...] = ()) -> None:
+        super().__init__()
+        self._inner = inner
+        self._close_inner = close_inner
+        self._closers = closers
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: Any) -> int:  # type: ignore[override]
+        if self.closed:
+            raise ValueError("write to closed stream")
+        return self._inner.write(data)
+
+    def flush(self) -> None:
+        if not self.closed:
+            self._inner.flush()
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        # IOBase.close flushes first, so finish the inner stream afterwards.
+        super().close()
+        if self._close_inner:
+            self._inner.close()
+        else:
+            self._inner.flush()
+        for closer in self._closers:
+            closer.close()
