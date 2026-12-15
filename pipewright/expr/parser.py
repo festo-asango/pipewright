@@ -94,3 +94,68 @@ _KEYWORD_BP: dict[str, int] = {
 _NORMALISED_COMPARISON = {"==": "=", "<>": "!="}
 #: Maximum nesting depth accepted, guarding against pathological input.
 MAX_DEPTH = 200
+
+
+class Parser:
+    """Parses one expression from a token list.
+
+    Use :func:`parse` for the common case.  The parser records every column
+    name it encounters in :attr:`columns` (in order of first appearance).
+    """
+
+    def __init__(self, source: str, tokens: list[Token] | None = None) -> None:
+        self.source = source
+        self.tokens = tokens if tokens is not None else tokenize(source)
+        self.index = 0
+        self.depth = 0
+        self.columns: list[str] = []
+
+    # -- token helpers ---------------------------------------------------------
+
+    @property
+    def current(self) -> Token:
+        return self.tokens[self.index]
+
+    def peek(self, offset: int = 1) -> Token:
+        index = min(self.index + offset, len(self.tokens) - 1)
+        return self.tokens[index]
+
+    def advance(self) -> Token:
+        token = self.tokens[self.index]
+        if token.kind is not TokenKind.EOF:
+            self.index += 1
+        return token
+
+    def error(self, message: str, token: Token | None = None, *, hint: str | None = None) -> ExpressionError:
+        token = token or self.current
+        return make_error(message, self.source, token.start, end=token.end, hint=hint)
+
+    def expect_op(self, op: str, context: str, opener: Token | None = None) -> Token:
+        token = self.current
+        if not token.is_op(op):
+            hint = None
+            if opener is not None:
+                hint = f"the {opener.text!r} at position {opener.start} is never closed"
+            raise self.error(f"expected {op!r} {context}, found {token.describe()}", hint=hint)
+        return self.advance()
+
+    def expect_keyword(self, word: str, context: str) -> Token:
+        token = self.current
+        if not token.is_keyword(word):
+            raise self.error(f"expected {word!r} {context}, found {token.describe()}")
+        return self.advance()
+
+    # -- entry point ---------------------------------------------------------------
+
+    def parse(self) -> Node:
+        """Parse the whole token stream as one expression."""
+        if self.current.kind is TokenKind.EOF:
+            raise self.error("empty expression")
+        node = self.expression()
+        if self.current.kind is not TokenKind.EOF:
+            token = self.current
+            hint = None
+            if token.kind in (TokenKind.IDENTIFIER, TokenKind.QUOTED_IDENTIFIER) or token.is_literal:
+                hint = "operands must be joined by an operator; did you forget a comma or 'and'?"
+            raise self.error(f"unexpected {token.describe()}", token, hint=hint)
+        return node
