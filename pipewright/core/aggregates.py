@@ -284,3 +284,70 @@ class Variance(Accumulator):
         if self.n <= self.ddof:
             return None
         return self.m2 / (self.n - self.ddof)
+
+
+@AGGREGATES.register("var_pop")
+class PopulationVariance(Variance):
+    ddof = 0
+
+
+@AGGREGATES.register("stddev", aliases=("std", "stddev_samp"))
+class StdDev(Variance):
+    def result(self) -> float | None:
+        var = super().result()
+        return None if var is None else math.sqrt(var)
+
+
+@AGGREGATES.register("stddev_pop")
+class PopulationStdDev(PopulationVariance):
+    def result(self) -> float | None:
+        var = super().result()
+        return None if var is None else math.sqrt(var)
+
+
+@AGGREGATES.register("mode")
+class Mode(Accumulator):
+    """Most frequent value; ties resolve to the value seen first."""
+
+    def __init__(self) -> None:
+        self.counts: Counter[Any] = Counter()
+        self.order: dict[Any, int] = {}
+
+    def _add(self, value: Any) -> None:
+        key = hashable(value)
+        self.counts[key] += 1
+        self.order.setdefault(key, len(self.order))
+
+    def result(self) -> Any:
+        if not self.counts:
+            return None
+        return min(self.counts, key=lambda k: (-self.counts[k], self.order[k]))
+
+    def merge(self, other: Accumulator) -> None:
+        assert isinstance(other, Mode)
+        for key, count in other.counts.items():
+            self.counts[key] += count
+            self.order.setdefault(key, len(self.order))
+
+
+@AGGREGATES.register("list", aliases=("collect", "array_agg"))
+class CollectList(_Collecting):
+    result_type = DataType.LIST
+
+    def result(self) -> list[Any]:
+        return list(self.values)
+
+
+@AGGREGATES.register("set", aliases=("collect_set",))
+class CollectSet(_Collecting):
+    result_type = DataType.LIST
+
+    def result(self) -> list[Any]:
+        seen: set[Any] = set()
+        out = []
+        for value in self.values:
+            key = hashable(value)
+            if key not in seen:
+                seen.add(key)
+                out.append(value)
+        return out
