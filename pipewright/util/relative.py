@@ -162,3 +162,64 @@ def parse_relative(text: str, now: dt.datetime | None = None, *, week_start: int
     if day is None:
         raise ParseError(f"cannot understand date phrase {original!r}", text=original)
     return _at_time(day, clock) if clock is not None else day
+
+
+def _at_time(day: dt.datetime, clock: dt.time) -> dt.datetime:
+    return day.replace(hour=clock.hour, minute=clock.minute, second=clock.second, microsecond=0)
+
+
+def _parse_iso(phrase: str, base: dt.datetime) -> dt.datetime | None:
+    if not re.match(r"^\d{4}-\d{2}-\d{2}", phrase):
+        return None
+    try:
+        value = dt.datetime.fromisoformat(phrase.upper().replace(" ", "T"))
+    except ValueError:
+        raise ParseError(f"invalid ISO date {phrase!r}", text=phrase) from None
+    if value.tzinfo is None and base.tzinfo is not None:
+        value = value.replace(tzinfo=base.tzinfo)
+    return value
+
+
+def _parse_offset(phrase: str, base: dt.datetime, original: str) -> dt.datetime | None:
+    shorthand = _SHORTHAND_RE.match(phrase)
+    if shorthand is not None:
+        return _apply_offset(base, shorthand.group("body"), -1 if shorthand.group("sign") == "-" else 1, original)
+    for pattern, sign in (
+        (r"^(?P<body>.+?)\s+(?:ago|before now|earlier)$", -1),
+        (r"^in\s+(?P<body>.+)$", 1),
+        (r"^(?P<body>.+?)\s+(?:from now|later|hence)$", 1),
+    ):
+        match = re.match(pattern, phrase)
+        if match is not None and _OFFSET_RE.match(match.group("body")):
+            return _apply_offset(base, match.group("body"), sign, original)
+    return None
+
+
+def _parse_day_phrase(phrase: str, base: dt.datetime, week_start: int) -> dt.datetime | None:
+    if phrase.removeprefix("the ") in _DAY_WORDS:
+        return _midnight(base) + dt.timedelta(days=_DAY_WORDS[phrase.removeprefix("the ")])
+    if phrase in _WEEKDAYS:
+        return _weekday_target(base, "", _WEEKDAYS[phrase], week_start)
+    boundary = re.match(r"^(?P<edge>start|beginning|end) of (?:the )?(?P<rest>.+)$", phrase)
+    if boundary is not None:
+        rest = boundary.group("rest")
+        unit = rest.split()[-1]
+        if unit not in _PERIODS:
+            return None
+        modifier = rest.split()[0] if len(rest.split()) == 2 else "this"
+        if modifier not in ("this", "next", "last", "previous"):
+            return None
+        start = _period_start(base, modifier, unit, week_start)
+        return start if boundary.group("edge") != "end" else end_of(start, unit, week_start=week_start)
+    words = phrase.split()
+    if len(words) == 2 and words[0] in ("this", "next", "last", "previous", "coming", "past"):
+        modifier = {"coming": "next", "past": "last", "previous": "last"}.get(words[0], words[0])
+        if words[1] in _WEEKDAYS:
+            return _weekday_target(base, modifier, _WEEKDAYS[words[1]], week_start)
+        if words[1] in _PERIODS:
+            return _period_start(base, modifier, words[1], week_start)
+    return None
+
+
+_HUMAN_UNITS = (("year", "y", 365 * 86400), ("month", "mo", 30 * 86400), ("week", "w", 7 * 86400), ("day", "d", 86400),
+                ("hour", "h", 3600), ("minute", "m", 60), ("second", "s", 1))
