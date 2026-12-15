@@ -59,3 +59,60 @@ def take_snapshot(root: PathLike, patterns: Iterable[str] = ("**/*",), *, exclud
             continue
         snapshot[rel] = (st.st_mtime_ns, st.st_size)
     return snapshot
+
+
+def diff_snapshots(old: Snapshot, new: Snapshot) -> Changes:
+    """Compare two snapshots; a file counts as modified when its mtime or size changed."""
+    created = sorted(path for path in new if path not in old)
+    deleted = sorted(path for path in old if path not in new)
+    modified = sorted(path for path, stamp in new.items() if path in old and old[path] != stamp)
+    return Changes(tuple(created), tuple(modified), tuple(deleted))
+
+
+class PollingWatcher:
+    """Poll the files under ``root`` matching ``patterns`` every ``interval`` seconds and report changes."""
+
+    def __init__(self, root: PathLike, *, patterns: Iterable[str] = ("**/*",), exclude: Iterable[str] = (),
+                 include_hidden: bool = False, interval: float = 1.0, clock: Callable[[], float] = time.monotonic) -> None:
+        if interval <= 0:
+            raise ConfigError("watch interval must be positive", details={"interval": interval})
+        self.root = Path(root)
+        self.patterns = list(patterns)
+        self.exclude = list(exclude)
+        self.include_hidden = include_hidden
+        self.interval = interval
+        self._clock = clock
+        self._stop = threading.Event()
+        self._snapshot = self._take()
+
+    def _take(self) -> Snapshot:
+        if not self.root.is_dir():
+            return {}
+        return take_snapshot(self.root, self.patterns, exclude=self.exclude, include_hidden=self.include_hidden)
+
+    def poll(self) -> Changes:
+        """Take a new snapshot and return what changed since the previous poll."""
+        current = self._take()
+        changes = diff_snapshots(self._snapshot, current)
+        self._snapshot = current
+        return changes
+
+    def stop(self) -> None:
+        """Ask a running :meth:`watch` loop to finish after its current poll."""
+        self._stop.set()
+
+    def watch(self, *, timeout: float | None = None, max_events: int | None = None) -> Iterator[Changes]:
+        """Yield non-empty :class:`Changes` until stopped, ``timeout`` passes or ``max_events`` were yielded."""
+        self._stop.clear()
+        deadline = None if timeout is None else self._clock() + timeout
+        emitted = 0
+        while not self._stop.is_set():
+            changes = self.poll()
+            if changes:
+                yield changes
+                emitted += 1
+                if max_events is not None and emitted >= max_events:
+                    return
+            if deadline is not None and self._clock() >= deadline:
+                return
+            self._stop.wait(self.interval)
