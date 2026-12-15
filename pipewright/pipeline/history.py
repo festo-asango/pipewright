@@ -102,3 +102,65 @@ class StepStats:
             "last_error": self.last_error,
             "flaky": self.flaky,
         }
+
+
+@dataclasses.dataclass
+class PipelineStats:
+    """Aggregated outcomes of the recent runs of one pipeline."""
+
+    pipeline: str
+    runs: int = 0
+    statuses: dict[str, int] = dataclasses.field(default_factory=dict)
+    durations: list[float] = dataclasses.field(default_factory=list)
+    steps: dict[str, StepStats] = dataclasses.field(default_factory=dict)
+    last_run_id: str | None = None
+    last_status: str | None = None
+
+    @property
+    def success_rate(self) -> float:
+        return self.statuses.get("succeeded", 0) / self.runs if self.runs else 0.0
+
+    @property
+    def flaky_steps(self) -> list[str]:
+        return [name for name, stats in self.steps.items() if stats.flaky]
+
+    def slowest(self, count: int = 5) -> list[StepStats]:
+        """Steps with the highest median duration."""
+        return sorted(self.steps.values(), key=lambda s: s.median_duration, reverse=True)[:count]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "pipeline": self.pipeline,
+            "runs": self.runs,
+            "statuses": dict(self.statuses),
+            "success_rate": round(self.success_rate, 4),
+            "median_duration": round(percentile(self.durations, 0.5), 6),
+            "last_run_id": self.last_run_id,
+            "last_status": self.last_status,
+            "flaky_steps": self.flaky_steps,
+            "steps": [s.to_dict() for s in self.steps.values()],
+        }
+
+    def format(self) -> str:
+        """Text table for terminals."""
+        head = (
+            f"pipeline {self.pipeline!r}: {self.runs} run(s), {self.success_rate:.0%} succeeded"
+            + (f", last {self.last_status} ({self.last_run_id})" if self.last_run_id else "")
+        )
+        rows = [("step", "runs", "ok", "failed", "median", "p95", "flaky")]
+        for stats in self.steps.values():
+            rows.append(
+                (
+                    stats.step,
+                    str(stats.runs),
+                    str(stats.succeeded),
+                    str(stats.failed),
+                    f"{stats.median_duration:.3f}s",
+                    f"{stats.p95_duration:.3f}s",
+                    "yes" if stats.flaky else "",
+                )
+            )
+        widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+        lines = [head]
+        lines.extend("  " + "  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip() for row in rows)
+        return "\n".join(lines)
