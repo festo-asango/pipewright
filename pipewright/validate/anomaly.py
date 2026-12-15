@@ -181,3 +181,93 @@ def zscore_anomalies(values: Sequence[Any], threshold: float = 3.0, *, rolling: 
 
 def iqr_anomalies(values: Sequence[Any], k: float = 1.5, *, rolling: bool = False) -> list[Anomaly]:
     return AnomalyDetector("iqr", k, min_history=2).detect(values, rolling=rolling)
+
+
+class MetricHistory:
+    """Time-stamped metric values, persisted as JSON between runs."""
+
+    def __init__(self, data: Mapping[str, Sequence[Sequence[Any]]] | None = None, *, max_points: int = 1000) -> None:
+        self.max_points = max_points
+        self._series: dict[str, list[tuple[str, float]]] = {}
+        for metric, points in (data or {}).items():
+            for stamp, value in points:
+                self._append(metric, str(stamp), float(value))
+
+    def _append(self, metric: str, stamp: str, value: float) -> None:
+        series = self._series.setdefault(metric, [])
+        series.append((stamp, value))
+        if len(series) > self.max_points:
+            del series[: len(series) - self.max_points]
+
+    def record(self, metric: str, value: Any, *, at: _dt.datetime | None = None) -> None:
+        number = as_float(value)
+        if number is None:
+            raise ConfigError(f"metric {metric!r} value must be numeric, got {value!r}")
+        moment = at or _dt.datetime.now(tz=_dt.timezone.utc)
+        self._append(metric, moment.isoformat(), number)
+
+    def record_report(self, report: ValidationReport, *, at: _dt.datetime | None = None, prefix: str = "") -> int:
+        """Record every numeric ``observed`` value of a report under ``prefix + rule_id``."""
+        moment = at or report.started_at
+        recorded = 0
+        for result in report.results:
+            if result.errored:
+                continue
+            number = as_float(result.observed)
+            if number is not None:
+                self.record(prefix + result.rule_id, number, at=moment)
+                recorded += 1
+        return recorded
+
+    def check_report(
+        self, report: ValidationReport, detector: AnomalyDetector | None = None, *, prefix: str = ""
+    ) -> dict[str, Anomaly]:
+        """Anomalous ``observed`` values of ``report`` compared with the recorded history.
+
+        Call this before :meth:`record_report` so a run is not judged against
+        itself.  Returns a mapping of metric name to anomaly.
+        """
+        detector = detector or AnomalyDetector()
+        found: dict[str, Anomaly] = {}
+        for result in report.results:
+            number = None if result.errored else as_float(result.observed)
+            if number is None:
+                continue
+            metric = prefix + result.rule_id
+            anomaly = self.check(metric, number, detector)
+            if anomaly is not None:
+                found[metric] = anomaly
+        return found
+
+    def values(self, metric: str) -> list[float]:
+        return [value for _, value in self._series.get(metric, [])]
+
+    def metrics(self) -> list[str]:
+        return sorted(self._series)
+
+    def check(self, metric: str, value: Any, detector: AnomalyDetector | None = None) -> Anomaly | None:
+        """Judge a new value of ``metric`` against its recorded history."""
+        detector = detector or AnomalyDetector()
+        return detector.check(self.values(metric), value, index=len(self.values(metric)))
+
+    def to_dict(self) -> dict[str, list[list[Any]]]:
+        return {metric: [[stamp, value] for stamp, value in points] for metric, points in self._series.items()}
+
+    def save(self, path: str | os.PathLike[str]) -> None:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        tmp.write_text(json.dumps(self.to_dict(), indent=1), encoding="utf-8")
+        os.replace(tmp, target)
+
+    @classmethod
+    def load(cls, path: str | os.PathLike[str], *, missing_ok: bool = True) -> "MetricHistory":
+        source = Path(path)
+        if not source.exists():
+            if missing_ok:
+                return cls()
+            raise ConfigError(f"metric history not found: {source}", details={"path": str(source)})
+        try:
+            return cls(json.loads(source.read_text(encoding="utf-8")))
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            raise ConfigError(f"invalid metric history in {source}: {exc}") from exc
