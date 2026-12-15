@@ -138,3 +138,97 @@ def merge_table_schemas(tables: Sequence[Table]) -> Schema:
     if merged is None:
         return Schema()
     return Schema(field.with_type(declared[field.name]) if field.dtype is DataType.NULL else field for field in merged)
+
+
+def concat_tables(tables: Sequence[Table], schema: Schema | None = None) -> Table:
+    """Concatenate tables, widening and coercing when their schemas differ."""
+    if not tables:
+        return Table.empty(schema)
+    if len(tables) == 1 and (schema is None or tables[0].schema == schema):
+        return tables[0]
+    merged = schema
+    if merged is None:
+        first = tables[0].schema
+        merged = first if all(t.schema == first for t in tables) else merge_table_schemas(tables)
+    rows: list[dict[str, Any]] = []
+    for table in tables:
+        if table.schema == merged:
+            rows.extend(table.rows)
+        else:
+            rows.extend(merged.coerce_row(row) for row in table.rows)
+    return Table(merged, rows, validate=False)
+
+
+def check_choice(option: str, value: Any, choices: Sequence[str]) -> str:
+    """Validate an enumerated option and return it."""
+    if value not in choices:
+        raise ConfigError(
+            f"invalid {option} {value!r}; expected one of {', '.join(map(repr, choices))}",
+            details={"option": option, "value": value},
+        )
+    return value
+
+
+def check_non_negative(option: str, value: int | None, *, allow_none: bool = True) -> int | None:
+    """Validate a count option such as ``limit`` or ``skip_rows``."""
+    if value is None and allow_none:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ConfigError(f"{option} must be a non-negative integer, got {value!r}")
+    return value
+
+
+class FileSource(InheritedOptions, Source):
+    """Base class for sources reading one or more local files.
+
+    Options shared by every file source:
+
+    ``path``
+        File, directory, glob pattern or a list of them.
+    ``encoding`` / ``encoding_errors``
+        Text codec (``auto`` guesses) and decoding error handler; a
+        byte-order mark always wins.
+    ``compression``
+        ``infer`` (extension, then magic bytes) or an explicit codec.
+    ``member``
+        Member to read from zip archives holding several files.
+    ``schema``
+        Explicit schema (see :func:`~pipewright.io.sidecar.parse_schema`),
+        ``"sidecar"`` or a schema file path.
+    ``source_file_column`` / ``source_file_style``
+        Add a column naming the file each row came from.
+    ``limit``
+        Stop after this many rows in total.
+    """
+
+    #: Text sources read through a decoder; binary ones override ``text_mode``.
+    text_mode: ClassVar[bool] = True
+
+    def __init__(
+        self,
+        path: PathSpec,
+        *,
+        encoding: str = "utf-8",
+        encoding_errors: str = "strict",
+        compression: str | None = "infer",
+        member: str | None = None,
+        schema: Any = None,
+        source_file_column: str | None = None,
+        source_file_style: str = "path",
+        limit: int | None = None,
+    ) -> None:
+        self.path = path
+        self.encoding = normalize_encoding(encoding)
+        self.encoding_errors = validate_errors(encoding_errors)
+        normalize_compression(compression)
+        self.compression = compression
+        self.member = member
+        self.schema_option = schema
+        self._static_schema = None if is_sidecar_spec(schema) else resolve_schema_option(schema)
+        if source_file_column is not None and not str(source_file_column).strip():
+            raise ConfigError("source_file_column must be a non-empty column name")
+        self.source_file_column = source_file_column
+        self.source_file_style = check_choice("source_file_style", source_file_style, ("path", "name", "stem", "relative"))
+        self.limit = check_non_negative("limit", limit)
+
+    # -- files ---------------------------------------------------------------
