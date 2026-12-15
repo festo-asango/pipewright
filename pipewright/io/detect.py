@@ -203,3 +203,42 @@ def open_source(path: Any = None, format: str | None = None, **options: Any) -> 
             raise ConfigError("open_source needs a path or an explicit format")
         format = detect_format(path)
     return _instantiate(SOURCES, "source", format, path, dict(options))
+
+
+def open_sink(path: Any = None, format: str | None = None, **options: Any) -> Sink:
+    """Create a sink for ``path``, choosing the connector by format."""
+    if format is None:
+        if path is None:
+            raise ConfigError("open_sink needs a path or an explicit format")
+        format = detect_format(path, for_writing=True)
+    return _instantiate(SINKS, "sink", format, path, dict(options))
+
+
+def read_table(path: Any, format: str | None = None, ctx: Any = None, **options: Any) -> Any:
+    """Shortcut: ``open_source(path, format, **options).read(ctx)``."""
+    return open_source(path, format, **options).read(ctx)
+
+
+def write_table(table: Any, path: Any, format: str | None = None, ctx: Any = None, **options: Any) -> Any:
+    """Shortcut: ``open_sink(path, format, **options).write(table, ctx)``."""
+    return open_sink(path, format, **options).write(table, ctx)
+
+
+def available_formats() -> dict[str, dict[str, Any]]:
+    """Registered formats with their aliases, directions and extensions."""
+    names = set(SOURCES.names()) | set(SINKS.names())
+    extensions = extension_map()
+    result: dict[str, dict[str, Any]] = {}
+    for name in sorted(names):
+        aliases = set()
+        if name in SOURCES:
+            aliases.update(SOURCES.aliases_of(name))
+        if name in SINKS:
+            aliases.update(SINKS.aliases_of(name))
+        result[name] = {
+            "source": name in SOURCES,
+            "sink": name in SINKS,
+            "aliases": sorted(aliases),
+            "extensions": sorted(ext for ext, fmt in extensions.items() if fmt == name),
+        }
+    return result
