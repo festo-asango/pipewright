@@ -376,3 +376,9 @@ class HttpSource(InheritedOptions, Source):
             result = result.head(self.limit)
         record_read(ctx, self.name, len(result))
         return result
+
+    def schema(self) -> Schema | None:
+        return self.explicit_schema
+
+    def describe(self) -> dict[str, Any]:
+        return {"type": self.name, "url": self.url, "format": self.format}
