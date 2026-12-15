@@ -391,3 +391,70 @@ def coerce(value: Any, dtype: DataType | str, *, strict: bool = False) -> Any:
         raise
     except (ValueError, TypeError, OverflowError, decimal.InvalidOperation) as exc:
         raise TypeCoercionError(value, dtype.value, str(exc)) from None
+
+
+def _to_bool(value: Any, strict: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float, decimal.Decimal)):
+        if strict and value not in (0, 1):
+            raise TypeCoercionError(value, "bool", "only 0 and 1 convert in strict mode")
+        return bool(value)
+    if isinstance(value, str):
+        return parse_bool(value)
+    raise TypeCoercionError(value, "bool")
+
+
+def _to_int(value: Any, strict: bool) -> int:
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, (float, decimal.Decimal)):
+        if isinstance(value, float) and math.isinf(value):
+            raise TypeCoercionError(value, "int", "infinite")
+        if strict and value != int(value):
+            raise TypeCoercionError(value, "int", "fractional part would be lost")
+        return int(value)
+    if isinstance(value, str):
+        if strict:
+            return parse_int(value)
+        try:
+            return parse_int(value)
+        except TypeCoercionError:
+            pass
+        try:
+            return int(parse_float(value))
+        except (TypeCoercionError, OverflowError):
+            raise TypeCoercionError(value, "int") from None
+    if isinstance(value, _dt.timedelta):
+        return int(value.total_seconds())
+    raise TypeCoercionError(value, "int")
+
+
+def _to_float(value: Any, strict: bool) -> float:
+    if isinstance(value, bool):
+        return float(value)
+    if isinstance(value, (int, float, decimal.Decimal)):
+        return float(value)
+    if isinstance(value, str):
+        return parse_float(value)
+    if isinstance(value, _dt.timedelta):
+        return value.total_seconds()
+    raise TypeCoercionError(value, "float")
+
+
+def _to_decimal(value: Any, strict: bool) -> decimal.Decimal:
+    if isinstance(value, decimal.Decimal):
+        return value
+    if isinstance(value, bool):
+        return decimal.Decimal(int(value))
+    if isinstance(value, int):
+        return decimal.Decimal(value)
+    if isinstance(value, float):
+        if math.isinf(value):
+            raise TypeCoercionError(value, "decimal", "infinite")
+        return decimal.Decimal(repr(value))
+    if isinstance(value, str):
+        return parse_decimal(value)
+    raise TypeCoercionError(value, "decimal")
