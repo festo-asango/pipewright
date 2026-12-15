@@ -158,3 +158,19 @@ def run_pipeline(
         keep_outputs=keep_outputs,
     )
     return runner.execute(plan, run_ctx, options)
+
+
+def resume_pipeline(
+    pipeline_or_path: PipelineLike,
+    run_dir: str | os.PathLike[str],
+    run_id: str | None = None,
+    **kwargs: Any,
+) -> RunResult:
+    """Resume ``run_id`` (default: the latest failed run of the pipeline) from ``run_dir``."""
+    pipeline = resolve_pipeline(pipeline_or_path)
+    if run_id is None:
+        latest = RunStore(run_dir).latest(pipeline.name, status="failed")
+        if latest is None:
+            raise ConfigError(f"no failed run of pipeline {pipeline.name!r} to resume in {run_dir}")
+        run_id = latest.run_id
+    return run_pipeline(pipeline, run_dir=run_dir, resume=run_id, **kwargs)
