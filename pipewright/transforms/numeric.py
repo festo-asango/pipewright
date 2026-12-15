@@ -147,3 +147,20 @@ _ROUNDING = {
     "down": decimal.ROUND_DOWN,
     "up": decimal.ROUND_UP,
 }
+
+
+def round_value(value: Any, digits: int, mode: str, multiple: float | None) -> Any:
+    """Round ``value`` to ``digits`` decimals (or to a ``multiple``) using ``mode``."""
+    if isinstance(value, float) and (math.isinf(value) or math.isnan(value)):
+        return value
+    number = value if isinstance(value, decimal.Decimal) else decimal.Decimal(repr(value) if isinstance(value, float) else value)
+    if multiple:
+        step = decimal.Decimal(repr(float(multiple)))
+        result = (number / step).quantize(decimal.Decimal(1), rounding=_ROUNDING[mode]) * step
+    else:
+        result = number.quantize(decimal.Decimal(1).scaleb(-digits), rounding=_ROUNDING[mode])
+    if isinstance(value, decimal.Decimal):
+        return result
+    if isinstance(value, int) and not isinstance(value, bool) and (digits <= 0 or multiple):
+        return int(result)
+    return float(result)
