@@ -280,3 +280,38 @@ class RegexExtract(TableTransform):
 
 
 _Form = Literal["NFC", "NFD", "NFKC", "NFKD"]
+
+
+@TRANSFORMS.register("unicode_normalize", aliases=("strip_accents",))
+class UnicodeNormalize(TextTransform):
+    """Apply Unicode normalisation, optionally removing accents.
+
+    Options:
+        form: ``NFC`` (default), ``NFD``, ``NFKC`` or ``NFKD``.
+        strip_accents: remove combining marks (``café`` -> ``cafe``).
+        ascii_only: drop every remaining non-ASCII character.
+    """
+
+    name = "unicode_normalize"
+
+    def __init__(
+        self,
+        columns: SelectorSpec = None,
+        form: str = "NFC",
+        strip_accents: bool = False,
+        ascii_only: bool = False,
+        suffix: str | None = None,
+    ) -> None:
+        super().__init__(columns, suffix)
+        self.form = check_choice(form, ("nfc", "nfd", "nfkc", "nfkd"), "form").upper()
+        self.strip_accents = bool(strip_accents)
+        self.ascii_only = bool(ascii_only)
+
+    def convert(self, text: str) -> str:
+        if self.strip_accents or self.ascii_only:
+            decomposed = unicodedata.normalize("NFKD", text)
+            text = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+        text = unicodedata.normalize(cast(_Form, self.form), text)
+        if self.ascii_only:
+            text = text.encode("ascii", "ignore").decode("ascii")
+        return text
