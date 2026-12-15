@@ -351,3 +351,76 @@ class CollectSet(_Collecting):
                 seen.add(key)
                 out.append(value)
         return out
+
+
+@AGGREGATES.register("string_agg", aliases=("join", "group_concat"))
+class StringAgg(_Collecting):
+    result_type = DataType.STRING
+
+    def __init__(self, separator: str = ",") -> None:
+        super().__init__()
+        self.separator = separator
+
+    def result(self) -> str | None:
+        if not self.values:
+            return None
+        return self.separator.join(str(v) for v in self.values)
+
+
+@AGGREGATES.register("bool_and", aliases=("all", "every"))
+class BoolAnd(Accumulator):
+    result_type = DataType.BOOL
+
+    def __init__(self) -> None:
+        self.value: bool | None = None
+
+    def _add(self, value: Any) -> None:
+        self.value = bool(value) if self.value is None else (self.value and bool(value))
+
+    def result(self) -> bool | None:
+        return self.value
+
+    def merge(self, other: Accumulator) -> None:
+        assert isinstance(other, BoolAnd)
+        if other.value is not None:
+            self._add(other.value)
+
+
+@AGGREGATES.register("bool_or", aliases=("any",))
+class BoolOr(BoolAnd):
+    def _add(self, value: Any) -> None:
+        self.value = bool(value) if self.value is None else (self.value or bool(value))
+
+
+def percentile(values: Iterable[Any], q: float) -> float | None:
+    """Linear interpolation between closest ranks (NumPy's default method)."""
+    ordered = sorted(float(v) for v in values if not is_null(v))
+    if not ordered:
+        return None
+    if len(ordered) == 1:
+        return ordered[0]
+    position = q * (len(ordered) - 1)
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return ordered[int(position)]
+    weight = position - lower
+    return ordered[lower] * (1 - weight) + ordered[upper] * weight
+
+
+def make_accumulator(name: str, **options: Any) -> Accumulator:
+    """Instantiate the registered accumulator ``name`` with options."""
+    cls = AGGREGATES.get(name)
+    try:
+        return cls(**options)
+    except TypeError as exc:
+        raise ConfigError(f"invalid options for aggregate {name!r}: {exc}") from exc
+
+
+def aggregate(name: str, values: Iterable[Any], **options: Any) -> Any:
+    """One-shot helper: ``aggregate("sum", [1, 2, 3]) == 6``."""
+    return make_accumulator(name, **options).add_many(values).result()
+
+
+def aggregate_output_type(name: str, input_type: DataType) -> DataType:
+    return AGGREGATES.get(name).output_type(input_type)
