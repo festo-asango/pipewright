@@ -170,3 +170,31 @@ def tokenize(sql: str) -> list[Token]:
             raise QueryError(f"unexpected character {char!r}", source=sql, position=pos)
     tokens.append(Token(TokenType.EOF, None, length, length))
     return tokens
+
+
+def _read_quoted(sql: str, start: int, quote: str, what: str) -> tuple[str, int]:
+    """Read a quoted token starting at ``start``; a doubled quote escapes itself."""
+    parts: list[str] = []
+    pos = start + 1
+    while True:
+        close = sql.find(quote, pos)
+        if close == -1:
+            raise QueryError(f"unterminated {what}", source=sql, position=start)
+        parts.append(sql[pos:close])
+        if sql.startswith(quote * 2, close):
+            parts.append(quote)
+            pos = close + 2
+            continue
+        return "".join(parts), close + 1
+
+
+def quote_identifier(name: str) -> str:
+    """Render ``name`` as an identifier, quoting it only when necessary."""
+    if _PLAIN_IDENT_RE.match(name) and name.upper() not in KEYWORDS:
+        return name
+    return '"' + name.replace('"', '""') + '"'
+
+
+def quote_string(text: str) -> str:
+    """Render ``text`` as a single-quoted SQL string literal."""
+    return "'" + text.replace("'", "''") + "'"
