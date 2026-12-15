@@ -96,3 +96,25 @@ class Condition:
 
 _cache: dict[tuple[str, str | None], Condition] = {}
 _cache_lock = threading.Lock()
+
+
+def compile_condition(source: str | bool, *, step: str | None = None) -> Condition:
+    """Compile (and memoise) a condition for ``step``."""
+    key = (str(source), step)
+    with _cache_lock:
+        cached = _cache.get(key)
+    if cached is not None:
+        return cached
+    condition = Condition(source, step=step)
+    with _cache_lock:
+        if len(_cache) > 512:
+            _cache.clear()
+        _cache[key] = condition
+    return condition
+
+
+def evaluate_condition(source: str | bool | None, params: Mapping[str, Any], *, step: str | None = None) -> bool:
+    """True when ``source`` is empty or evaluates truthy against ``params``."""
+    if source is None or (isinstance(source, str) and not source.strip()):
+        return True
+    return compile_condition(source, step=step).evaluate(params)
