@@ -246,3 +246,71 @@ def _ltrim(value: Any, characters: Any = None) -> str:
 @sql_function("rtrim", returns=DataType.STRING)
 def _rtrim(value: Any, characters: Any = None) -> str:
     return to_text(value).rstrip(None if characters is None else to_text(characters))
+
+
+@sql_function("replace", returns=DataType.STRING)
+def _replace(value: Any, old: Any, new: Any) -> str:
+    old_text = to_text(old)
+    if not old_text:
+        return to_text(value)
+    return to_text(value).replace(old_text, to_text(new))
+
+
+@sql_function("concat", strict=False, returns=DataType.STRING, min_args=1)
+def _concat(*values: Any) -> str:
+    return "".join(to_text(v) for v in values if not is_null(v))
+
+
+@sql_function("strpos", "instr", returns=DataType.INT)
+def _strpos(value: Any, needle: Any) -> int:
+    return to_text(value).find(to_text(needle)) + 1
+
+
+# -- numbers ------------------------------------------------------------------
+
+
+@sql_function("abs")
+def _abs(value: Any) -> Any:
+    return abs(_number(value, "abs"))
+
+
+def _quantize(value: Any, digits: int, rounding: str) -> Any:
+    exponent = decimal.Decimal(1).scaleb(-digits)
+    if isinstance(value, decimal.Decimal):
+        return value.quantize(exponent, rounding=rounding)
+    result = decimal.Decimal(repr(value) if isinstance(value, float) else value).quantize(exponent, rounding=rounding)
+    if isinstance(value, int):
+        return int(result)
+    return float(result)
+
+
+@sql_function("round")
+def _round(value: Any, digits: Any = 0) -> Any:
+    number = _number(value, "round")
+    if isinstance(number, float) and not math.isfinite(number):
+        return number
+    return _quantize(number, _int(digits, "round() digits"), decimal.ROUND_HALF_UP)
+
+
+@sql_function("floor")
+def _floor(value: Any) -> Any:
+    number = _number(value, "floor")
+    if isinstance(number, decimal.Decimal):
+        return number.to_integral_value(rounding=decimal.ROUND_FLOOR)
+    return number if isinstance(number, int) else float(math.floor(number))
+
+
+@sql_function("ceil", "ceiling")
+def _ceil(value: Any) -> Any:
+    number = _number(value, "ceil")
+    if isinstance(number, decimal.Decimal):
+        return number.to_integral_value(rounding=decimal.ROUND_CEILING)
+    return number if isinstance(number, int) else float(math.ceil(number))
+
+
+@sql_function("sqrt", returns=DataType.FLOAT)
+def _sqrt(value: Any) -> float:
+    number = float(_number(value, "sqrt"))
+    if number < 0:
+        raise QueryError(f"cannot take the square root of a negative number ({value!r})")
+    return math.sqrt(number)
