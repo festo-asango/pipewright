@@ -128,3 +128,75 @@ def _equal(a: Any, b: Any, tolerance: float) -> bool:
     if isinstance(a, bool) != isinstance(b, bool):
         return False
     return bool(a == b)
+
+
+def _index(table: Table, key: list[str], label: str) -> dict[tuple[Any, ...], Row]:
+    index: dict[tuple[Any, ...], Row] = {}
+    for row in table:
+        values = tuple(row[k] for k in key)
+        if any(is_null(v) for v in values):
+            raise SchemaError(f"{label} table has a null key", details={"key": key, "row": {k: row[k] for k in key}})
+        lookup = tuple(hashable(v) for v in values)
+        if lookup in index:
+            raise SchemaError(f"{label} table has duplicate key {values!r}", details={"key": key})
+        index[lookup] = row
+    return index
+
+
+def table_diff(
+    old: Table,
+    new: Table,
+    key: str | Sequence[str],
+    *,
+    columns: Sequence[str] | None = None,
+    tolerance: float = 0.0,
+) -> TableDiff:
+    """Compare ``old`` and ``new`` row by row, matching rows on ``key``.
+
+    Compared columns default to every non-key column present in both
+    tables; ``columns`` restricts the comparison.  Numeric values within
+    ``tolerance`` count as equal.  Null and duplicate keys raise
+    :class:`~pipewright.core.errors.SchemaError`.
+    """
+    keys = [key] if isinstance(key, str) else list(key)
+    if not keys:
+        raise ConfigError("table_diff needs at least one key column")
+    if tolerance < 0:
+        raise ConfigError("tolerance must not be negative", details={"tolerance": tolerance})
+    old.schema.require(keys)
+    new.schema.require(keys)
+    shared = [c for c in old.columns if c in new.schema and c not in keys]
+    if columns is not None:
+        old.schema.require(columns)
+        new.schema.require(columns)
+        shared = [c for c in columns if c not in keys]
+    old_index = _index(old, keys, "old")
+    new_index = _index(new, keys, "new")
+    added = [row for lookup, row in new_index.items() if lookup not in old_index]
+    removed = [row for lookup, row in old_index.items() if lookup not in new_index]
+    changed: list[RowChange] = []
+    unchanged = 0
+    for lookup, new_row in new_index.items():
+        old_row = old_index.get(lookup)
+        if old_row is None:
+            continue
+        diffs = [ColumnChange(c, old_row[c], new_row[c]) for c in shared if not _equal(old_row[c], new_row[c], tolerance)]
+        if diffs:
+            changed.append(RowChange(tuple(new_row[k] for k in keys), diffs, old_row, new_row))
+        else:
+            unchanged += 1
+    retyped = [
+        (f.name, f.dtype, new.schema.dtype_of(f.name))
+        for f in old.schema
+        if f.name in new.schema and new.schema.dtype_of(f.name) != f.dtype
+    ]
+    return TableDiff(
+        key=keys,
+        added=Table(new.schema, added, validate=False),
+        removed=Table(old.schema, removed, validate=False),
+        changed=changed,
+        unchanged=unchanged,
+        columns_added=[c for c in new.columns if c not in old.schema],
+        columns_removed=[c for c in old.columns if c not in new.schema],
+        columns_retyped=retyped,
+    )
