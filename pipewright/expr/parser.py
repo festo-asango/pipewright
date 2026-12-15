@@ -215,3 +215,76 @@ class Parser:
             operand = self.expression(BP_NOT)
             return Not(operand, pos=token.start, end=operand.end)
         return self._case(token)
+
+    def _operator_prefix(self, token: Token) -> Node:
+        op = token.value
+        if op in ("-", "+"):
+            operand = self.expression(BP_UNARY)
+            return Unary(op, operand, pos=token.start, end=operand.end)
+        if op == "(":
+            if self.current.is_op(")"):
+                raise self.error("empty parentheses", self.current)
+            inner = self.expression()
+            closer = self.expect_op(")", "to close parenthesis", token)
+            return inner.at(token.start, closer.end)
+        if op == "[":
+            items = self._comma_list("]", token, allow_empty=True, allow_trailing=True)
+            return ListExpr(tuple(items), pos=token.start, end=self.tokens[self.index - 1].end)
+        hint = None
+        if op in COMPARISON_OPERATORS or op in ("*", "/", "%", "||"):
+            hint = f"{op!r} needs an operand on its left"
+        raise self.error(f"unexpected {token.describe()}", token, hint=hint)
+
+    def _identifier(self, token: Token) -> Node:
+        name = token.value
+        lowered = name.lower()
+        nxt = self.current
+        if lowered in TYPED_LITERAL_PREFIXES and nxt.kind is TokenKind.STRING:
+            self.advance()
+            try:
+                value = parse_typed_literal(lowered, nxt.value)
+            except (ExpressionError, TypeCoercionError) as exc:
+                raise make_error(
+                    f"invalid {lowered} literal: {exc.message}",
+                    self.source,
+                    nxt.start,
+                    end=nxt.end,
+                    hint=exc.details.get("hint"),
+                ) from None
+            return Literal(value, pos=token.start, end=nxt.end)
+        if nxt.is_op("("):
+            if lowered in ("cast", "try_cast"):
+                return self._cast(token, safe=lowered == "try_cast")
+            return self._call(token)
+        return self._column(name, token)
+
+    def _column(self, name: str, token: Token) -> Column:
+        if name not in self.columns:
+            self.columns.append(name)
+        return Column(name, pos=token.start, end=token.end)
+
+    def _call(self, name_token: Token) -> Call:
+        opener = self.advance()
+        args = self._comma_list(")", opener, allow_empty=True, allow_trailing=False)
+        end = self.tokens[self.index - 1].end
+        return Call(name_token.value.lower(), tuple(args), pos=name_token.start, end=end)
+
+    def _comma_list(self, closer: str, opener: Token, *, allow_empty: bool, allow_trailing: bool) -> list[Node]:
+        items: list[Node] = []
+        if self.current.is_op(closer):
+            if not allow_empty:
+                raise self.error(f"expected at least one value inside {opener.text}{closer}")
+            self.advance()
+            return items
+        while True:
+            items.append(self.expression())
+            if self.current.is_op(","):
+                comma = self.advance()
+                if self.current.is_op(closer):
+                    if not allow_trailing:
+                        raise self.error("trailing comma is not allowed here", comma)
+                    break
+                continue
+            break
+        self.expect_op(closer, f"after list of {len(items)} item(s)", opener)
+        return items
