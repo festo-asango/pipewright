@@ -544,3 +544,98 @@ def _to_bytes(value: Any, strict: bool) -> bytes:
                 pass
         return value.encode("utf-8")
     raise TypeCoercionError(value, "bytes")
+
+
+def _to_list(value: Any, strict: bool) -> list:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, (tuple, set, frozenset)):
+        return list(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("["):
+            decoded = json.loads(stripped)
+            if isinstance(decoded, list):
+                return decoded
+        if strict:
+            raise TypeCoercionError(value, "list", "expected a JSON array")
+        return [part.strip() for part in stripped.split(",")] if stripped else []
+    if strict:
+        raise TypeCoercionError(value, "list")
+    return [value]
+
+
+def _to_map(value: Any, strict: bool) -> dict:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        decoded = json.loads(value)
+        if isinstance(decoded, dict):
+            return decoded
+        raise TypeCoercionError(value, "map", "expected a JSON object")
+    if isinstance(value, (list, tuple)) and all(isinstance(p, (list, tuple)) and len(p) == 2 for p in value):
+        return {k: v for k, v in value}
+    raise TypeCoercionError(value, "map")
+
+
+_COERCERS: dict[DataType, Callable[[Any, bool], Any]] = {
+    DataType.BOOL: _to_bool,
+    DataType.INT: _to_int,
+    DataType.FLOAT: _to_float,
+    DataType.DECIMAL: _to_decimal,
+    DataType.STRING: _to_string,
+    DataType.DATE: _to_date,
+    DataType.DATETIME: _to_datetime,
+    DataType.TIME: _to_time,
+    DataType.DURATION: _to_duration,
+    DataType.BYTES: _to_bytes,
+    DataType.LIST: _to_list,
+    DataType.MAP: _to_map,
+}
+
+
+# ---------------------------------------------------------------------------
+# Inference
+# ---------------------------------------------------------------------------
+
+
+def type_of(value: Any) -> DataType:
+    """Logical type of an already-typed Python value (no string parsing)."""
+    if is_null(value):
+        return DataType.NULL
+    if isinstance(value, bool):
+        return DataType.BOOL
+    if isinstance(value, int):
+        return DataType.INT
+    if isinstance(value, float):
+        return DataType.FLOAT
+    if isinstance(value, decimal.Decimal):
+        return DataType.DECIMAL
+    if isinstance(value, str):
+        return DataType.STRING
+    if isinstance(value, _dt.datetime):
+        return DataType.DATETIME
+    if isinstance(value, _dt.date):
+        return DataType.DATE
+    if isinstance(value, _dt.time):
+        return DataType.TIME
+    if isinstance(value, _dt.timedelta):
+        return DataType.DURATION
+    if isinstance(value, (bytes, bytearray)):
+        return DataType.BYTES
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return DataType.LIST
+    if isinstance(value, dict):
+        return DataType.MAP
+    return DataType.ANY
+
+
+# Order matters: the first type whose parser accepts the text wins.
+_STRING_INFERENCE_ORDER: tuple[tuple[DataType, Callable[[str], Any]], ...] = (
+    (DataType.INT, lambda s: _INT_RE.match(s.strip()) and int(s)),
+    (DataType.FLOAT, lambda s: _FLOAT_RE.match(s.strip()) and float(s)),
+    (DataType.BOOL, parse_bool),
+    (DataType.DATE, lambda s: _dt.date.fromisoformat(s.strip())),
+    (DataType.DATETIME, lambda s: _dt.datetime.fromisoformat(s.strip().replace("Z", "+00:00"))),
+    (DataType.TIME, lambda s: _dt.time.fromisoformat(s.strip())),
+)
