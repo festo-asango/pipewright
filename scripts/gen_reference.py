@@ -99,3 +99,24 @@ def render() -> str:
             out.append("| " + " | ".join(row) + " |")
         out.append("")
     return "\n".join(out)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--check", action="store_true", help="fail if docs/reference.md is out of date")
+    args = parser.parse_args(argv)
+    sys.path.insert(0, str(ROOT))
+    content = render()
+    if args.check:
+        current = TARGET.read_text(encoding="utf-8") if TARGET.exists() else ""
+        if current != content:
+            print(f"{TARGET.relative_to(ROOT)} is out of date; run python scripts/gen_reference.py", file=sys.stderr)
+            return 1
+        return 0
+    TARGET.write_text(content, encoding="utf-8")
+    print(f"wrote {TARGET.relative_to(ROOT)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
