@@ -154,3 +154,88 @@ class BandScale:
 
     def center(self, category: Any) -> float:
         return self(category) + self.bandwidth / 2
+
+
+@dataclasses.dataclass(frozen=True)
+class Bin:
+    """Half-open histogram bin ``[low, high)`` (the last bin also includes ``high``)."""
+
+    low: float
+    high: float
+    count: int
+
+    def label(self, decimals: int | None = None) -> str:
+        places = decimals if decimals is not None else decimals_for_step(self.high - self.low)
+        return f"{format_number(self.low, places)}–{format_number(self.high, places)}"
+
+
+def bin_count(values: Sequence[float], rule: str = "auto") -> int:
+    """Number of histogram bins by Sturges' rule, Freedman-Diaconis, or ``auto`` (the larger)."""
+    n = len(values)
+    if n < 2:
+        return 1
+    sturges = math.ceil(math.log2(n)) + 1
+    if rule == "sturges":
+        return sturges
+    ordered = sorted(values)
+    q1 = _quantile(ordered, 0.25)
+    q3 = _quantile(ordered, 0.75)
+    spread = ordered[-1] - ordered[0]
+    fd = sturges
+    if q3 > q1 and spread > 0:
+        width = 2 * (q3 - q1) / n ** (1 / 3)
+        fd = math.ceil(spread / width)
+    if rule in ("fd", "freedman-diaconis"):
+        return max(1, fd)
+    if rule == "auto":
+        return max(1, min(max(sturges, fd), 50))
+    raise ConfigError(f"unknown binning rule {rule!r}; expected auto, sturges or fd")
+
+
+def _quantile(ordered: Sequence[float], q: float) -> float:
+    position = q * (len(ordered) - 1)
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    weight = position - lower
+    return ordered[lower] * (1 - weight) + ordered[upper] * weight
+
+
+def histogram_bins(
+    values: Iterable[Any],
+    bins: int | str = "auto",
+    *,
+    value_range: tuple[float, float] | None = None,
+    nice: bool = True,
+) -> list[Bin]:
+    """Count numeric ``values`` into equal-width bins.
+
+    Nulls and non-finite values are ignored.  With ``nice`` the bin edges
+    are snapped to round numbers (so the actual number of bins may differ
+    slightly from the request).  Values outside ``value_range`` are dropped.
+    """
+    numbers = [float(v) for v in values if not is_null(v) and not isinstance(v, bool) and math.isfinite(float(v))]
+    if value_range is not None:
+        low, high = value_range
+        if low >= high:
+            raise ConfigError("histogram range must have low < high", details={"range": value_range})
+        numbers = [v for v in numbers if low <= v <= high]
+    elif numbers:
+        low, high = min(numbers), max(numbers)
+    else:
+        return []
+    count = bins if isinstance(bins, int) else bin_count(numbers, bins)
+    if count < 1:
+        raise ConfigError("number of bins must be at least 1", details={"bins": bins})
+    if low == high:
+        return [Bin(low - 0.5, high + 0.5, len(numbers))]
+    if nice and value_range is None:
+        step = nice_number((high - low) / count)
+        low = math.floor(low / step + 1e-9) * step
+        high = math.ceil(high / step - 1e-9) * step
+        count = max(1, int(round((high - low) / step)))
+    width = (high - low) / count
+    counts = [0] * count
+    for value in numbers:
+        index = int((value - low) / width)
+        counts[min(max(index, 0), count - 1)] += 1
+    return [Bin(_clean(low + i * width, width), _clean(low + (i + 1) * width, width), c) for i, c in enumerate(counts)]
