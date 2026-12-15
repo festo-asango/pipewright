@@ -276,3 +276,69 @@ class ExpressionParser(abc.ABC):
             return name.upper(), resolve_type_name(name)
         except QueryError as exc:
             raise QueryError(exc.message, source=self.sql, position=start.pos) from None
+
+    def _parse_primary(self) -> Expr:
+        token = self.current
+        kind = token.type
+        if kind is TokenType.NUMBER:
+            self.advance()
+            return literal(token.value, pos=token.pos)
+        if kind is TokenType.STRING:
+            self.advance()
+            return Literal(token.value, DataType.STRING, pos=token.pos)
+        if kind is TokenType.PARAM:
+            self.advance()
+            if token.value is None:
+                self.positional_params += 1
+                return Parameter(index=self.positional_params - 1, pos=token.pos)
+            return Parameter(name=token.value, pos=token.pos)
+        if kind is TokenType.OP and token.value == "(":
+            return self._parse_parenthesized()
+        if kind is TokenType.OP and token.value == "*":
+            self.error("'*' is only allowed in a select list or COUNT(*)")
+        if kind is TokenType.KEYWORD:
+            return self._parse_keyword_primary(token)
+        if kind is TokenType.IDENT:
+            return self._parse_identifier_primary(token)
+        self.unexpected("an expression")
+
+    def _parse_parenthesized(self) -> Expr:
+        start = self.expect_op("(")
+        if self.at_query_start():
+            query = self.parse_query()
+            self.expect_op(")")
+            return ScalarSubquery(query, pos=start.pos)
+        expr = self.parse_expr()
+        if self.at_op(","):
+            self.error("row value constructors are not supported")
+        self.expect_op(")")
+        return expr
+
+    def _parse_keyword_primary(self, token: Token) -> Expr:
+        word = token.value
+        if word in ("TRUE", "FALSE"):
+            self.advance()
+            return Literal(word == "TRUE", DataType.BOOL, pos=token.pos)
+        if word == "NULL":
+            self.advance()
+            return Literal(None, DataType.NULL, pos=token.pos)
+        if word == "CASE":
+            return self._parse_case()
+        if word == "CAST":
+            self.advance()
+            self.expect_op("(")
+            operand = self.parse_expr()
+            self.expect_keyword("AS")
+            type_name, dtype = self.parse_type_name()
+            self.expect_op(")")
+            return Cast(operand, dtype, type_name, pos=token.pos)
+        if word == "EXISTS":
+            self.advance()
+            self.expect_op("(")
+            query = self.parse_query()
+            self.expect_op(")")
+            return Exists(query, pos=token.pos)
+        if word in _KEYWORD_FUNCTIONS and self.peek().is_op("("):
+            self.advance()
+            return self._parse_function(word.lower(), token)
+        self.unexpected("an expression")
