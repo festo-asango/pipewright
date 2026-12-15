@@ -184,3 +184,51 @@ class JoinOp(Operator):
                 self.right_width,
             )
         return nested_loop_join(left_rows, right_rows, self.residual, self.kind, self.left_width, self.right_width)
+
+
+class AggregateOp(Operator):
+    def __init__(self, plan: Aggregate, ctx: ExecutionContext) -> None:
+        super().__init__(plan, ctx)
+        self.child = build_operator(plan.input, ctx)
+        self.keys = [self.compile(e) for e in plan.group_by]
+        self.specs = []
+        for call in plan.aggregates:
+            arg = self.compile(call.args[0]) if call.args else None
+            self.specs.append((call, arg, dict(call.options)))
+        # Instantiate once up front so invalid options fail even on empty input.
+        self._new_state()
+
+    def _new_state(self) -> tuple[list[Accumulator], list[set[Any] | None]]:
+        accumulators = [make_accumulator(call.name, **options) for call, _, options in self.specs]
+        seen: list[set[Any] | None] = [set() if call.distinct else None for call, _, _ in self.specs]
+        return accumulators, seen
+
+    def rows(self) -> list[Row]:
+        groups: dict[tuple[Any, ...], tuple[Row, list[Accumulator], list[set[Any] | None]]] = {}
+        keys = self.keys
+        for row in self.child.rows():
+            values = tuple(key(row) for key in keys)
+            group_key = tuple(hashable(v) for v in values)
+            state = groups.get(group_key)
+            if state is None:
+                state = groups[group_key] = (values, *self._new_state())
+            _, accumulators, seen = state
+            for (call, arg, _), accumulator, distinct in zip(self.specs, accumulators, seen):
+                value = arg(row) if arg is not None else True
+                if distinct is not None:
+                    if is_null(value):
+                        continue
+                    marker = hashable(value)
+                    if marker in distinct:
+                        continue
+                    distinct.add(marker)
+                try:
+                    accumulator.add(value)
+                except (TypeError, ValueError, ArithmeticError) as exc:
+                    raise QueryError(f"cannot compute {call.to_sql()} over value {value!r}: {exc}") from None
+        if not groups and not keys:
+            groups[()] = ((), *self._new_state())
+        out = []
+        for values, accumulators, _ in groups.values():
+            out.append(values + tuple(acc.result() for acc in accumulators))
+        return out
