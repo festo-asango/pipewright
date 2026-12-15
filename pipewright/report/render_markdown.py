@@ -71,3 +71,95 @@ def _inline_code(text: str) -> str:
     fence = "`" * (longest + 1)
     padding = " " if text.startswith("`") or text.endswith("`") else ""
     return f"{fence}{padding}{text}{padding}{fence}"
+
+
+def _link_target(href: str) -> str:
+    return href.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+
+
+def inline_to_markdown(text: str) -> str:
+    """Re-emit inline markup as Markdown with literal text escaped."""
+    return render_spans(
+        parse_inline(text),
+        text=escape_markdown,
+        code=_inline_code,
+        em=lambda t: f"*{t}*",
+        strong=lambda t: f"**{t}**",
+        link=lambda label, href: f"[{label}]({_link_target(href)})" if safe_href(href) else label,
+    )
+
+
+def markdown_table(headers: list[str], rows: list[list[str]], aligns: list[Alignment]) -> str:
+    """GitHub pipe table from formatted strings (cells are escaped here)."""
+    if not headers:
+        return ""
+    head = "| " + " | ".join(escape_cell(h) or " " for h in headers) + " |"
+    rule = "| " + " | ".join(_ALIGN_RULES[a] for a in aligns) + " |"
+    body = ["| " + " | ".join(escape_cell(c) for c in row) + " |" for row in rows]
+    return "\n".join([head, rule, *body])
+
+
+@RENDERERS.register("markdown", aliases=("md", "gfm"))
+class MarkdownRenderer(Renderer):
+    """GitHub-flavoured Markdown output.
+
+    Options: ``toc`` (table of contents after the title), ``github_alerts``
+    (``> [!NOTE]`` callouts; otherwise bold-labelled quotes), ``charts``
+    (``ascii`` draws text charts in code fences, ``table`` emits the chart
+    data as a table, ``none`` omits them), ``chart_width``,
+    ``explicit_anchors`` (emit ``<a id>`` tags before headings) and
+    ``show_metadata``.
+    """
+
+    name = "markdown"
+    extensions = (".md", ".markdown")
+    media_type = "text/markdown"
+
+    def __init__(
+        self,
+        toc: bool = False,
+        github_alerts: bool = True,
+        charts: str = "ascii",
+        chart_width: int = 72,
+        explicit_anchors: bool = False,
+        show_metadata: bool = True,
+    ) -> None:
+        super().__init__()
+        if charts not in CHART_MODES:
+            raise ConfigError(f"unknown chart mode {charts!r}", details={"available": list(CHART_MODES)})
+        self.toc = toc
+        self.github_alerts = github_alerts
+        self.charts = charts
+        self.chart_width = chart_width
+        self.explicit_anchors = explicit_anchors
+        self.show_metadata = show_metadata
+
+    def _heading(self, text: str, level: int, anchor: str = "") -> str:
+        line = f"{'#' * level} {inline_to_markdown(text.replace(chr(10), ' '))}"
+        if self.explicit_anchors and anchor:
+            return f'<a id="{anchor}"></a>\n\n{line}'
+        return line
+
+    def render_title(self, report: Report) -> str:
+        parts = [self._heading(report.title, 1)]
+        if report.subtitle:
+            parts.append(inline_to_markdown(report.subtitle))
+        if self.show_metadata and report.metadata:
+            parts.append("\n".join(f"- **{escape_markdown(str(k))}:** {escape_markdown(format_value(v))}" for k, v in report.metadata.items()))
+        if self.toc:
+            toc = self.table_of_contents(report)
+            if toc:
+                parts.append(toc)
+        return "\n\n".join(parts)
+
+    def table_of_contents(self, report: Report) -> str:
+        """Nested bullet list linking to every section and heading."""
+        entries = report.outline()
+        if not entries:
+            return ""
+        base = min(e.level for e in entries)
+        lines = ["**Contents**", ""]
+        for entry in entries:
+            indent = "  " * (entry.level - base)
+            lines.append(f"{indent}- [{escape_markdown(entry.title)}](#{entry.anchor})")
+        return "\n".join(lines)
