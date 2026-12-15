@@ -164,3 +164,29 @@ class CsvSource(FileSource):
         self.sniff_bytes = sniff_bytes
 
     # -- scanning ------------------------------------------------------------
+
+    def _prepare(self, stream: TextIO) -> tuple[_Lines, DialectOptions, bool]:
+        """Skip leading rows, sniff dialect/header and return the line iterator."""
+        raw = iter(stream)
+        for _ in range(self.skip_rows):
+            if next(raw, None) is None:
+                break
+        buffered: list[str] = []
+        dialect = self.dialect
+        header = self.header
+        if self.sniff or header == "auto":
+            size = 0
+            for line in raw:
+                buffered.append(line)
+                size += len(line)
+                if size >= self.sniff_bytes:
+                    break
+            sample = "".join(
+                line for line in buffered if not (self.comment and line.lstrip().startswith(self.comment))
+            )
+            if self.sniff:
+                dialect = sniff_dialect(sample, self.dialect)
+            if header == "auto":
+                header = sniff_header(sample, dialect)
+        lines = _Lines(itertools.chain(buffered, raw), comment=self.comment, start=self.skip_rows)
+        return lines, dialect, bool(header)
