@@ -152,3 +152,34 @@ class _Pass(NodeTransformer):
         return node
 
     # -- boolean simplification ----------------------------------------------------------
+
+    def visit_BoolOp(self, node: BoolOp) -> Node:
+        node = self.generic_visit(node)  # type: ignore[assignment]
+        if not self.optimizer.simplify_booleans:
+            return node
+        absorbing = node.op == "or"  # true absorbs 'or', false absorbs 'and'
+        kept: list[Node] = []
+        changed = False
+        for operand in node.operands:
+            if isinstance(operand, Literal) and operand.value is not None:
+                if runtime.truth(operand.value) is absorbing:
+                    self.note(f"{node.op} absorbed by constant")
+                    return Literal(absorbing, pos=node.pos, end=node.end)
+                changed = True  # identity element: true in 'and', false in 'or'
+            elif isinstance(operand, BoolOp) and operand.op == node.op:
+                kept.extend(operand.operands)
+                changed = True
+            else:
+                kept.append(operand)
+        if not changed:
+            return node
+        if not kept:
+            self.note(f"{node.op} of constants")
+            return Literal(not absorbing, pos=node.pos, end=node.end)
+        if len(kept) == 1:
+            if self.is_boolean(kept[0]):
+                self.note(f"{node.op} identity removed")
+                return kept[0]
+            return node
+        self.note(f"{node.op} identity removed")
+        return BoolOp(node.op, tuple(kept), pos=node.pos, end=node.end)
