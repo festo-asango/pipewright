@@ -324,3 +324,56 @@ def _multi_inputs(step: Step, transform: MultiInputTransform, pairs: list[tuple[
             details={"step": step.id, "option": "inputs"},
         )
     return {name: table for name, (_, table) in zip(expected, pairs)}
+
+
+def execute_component(built: BuiltComponent, tables: Mapping[str, Table], ctx: Any) -> ComponentOutput:
+    """Run the component once with the upstream ``tables`` (keyed by step id)."""
+    step = built.step
+    pairs = input_pairs(step, tables)
+    instance = built.instance
+    if step.kind is StepKind.SOURCE:
+        return ComponentOutput(_expect_table(step, instance.read(ctx), "read()"))
+    if step.kind is StepKind.TRANSFORM:
+        if isinstance(instance, MultiInputTransform):
+            result = instance.apply_many(_multi_inputs(step, instance, pairs), ctx)
+        else:
+            result = instance.apply(_single(step, pairs), ctx)
+        return ComponentOutput(_expect_table(step, result, "apply()"))
+    if step.kind is StepKind.SINK:
+        table = _single(step, pairs)
+        written = instance.write(table, ctx)
+        rows = written.rows_written if isinstance(written, WriteResult) else len(table)
+        return ComponentOutput(table, rows, written if isinstance(written, WriteResult) else None)
+    if step.kind is StepKind.VALIDATE:
+        table = _single(step, pairs)
+        try:
+            result = instance.apply(table, ctx)
+        except ValidationFailed as exc:
+            if built.on_failure != "warn":
+                raise
+            return ComponentOutput(table, warnings=[exc.message, *(str(f) for f in exc.failures)])
+        return ComponentOutput(_expect_table(step, result, "apply()") if result is not None else table)
+    value = instance.invoke(pairs, ctx, built.options, step=step.id)
+    if isinstance(value, WriteResult):
+        return ComponentOutput(None, value.rows_written, value)
+    return ComponentOutput(normalize_result(value, step=step.id))
+
+
+def _expect_table(step: Step, value: Any, method: str) -> Table:
+    if not isinstance(value, Table):
+        raise PipelineError(
+            f"step {step.id!r}: {step.type!r}.{method} returned {type(value).__name__}, expected a Table",
+            details={"step": step.id},
+        )
+    return value
+
+
+def describe_components() -> dict[str, list[str]]:
+    """Names of all registered components per kind (after loading built-ins)."""
+    load_builtin_components()
+    return {
+        "source": SOURCES.names(),
+        "transform": TRANSFORMS.names(),
+        "sink": SINKS.names(),
+        "rule": RULES.names(),
+    }
