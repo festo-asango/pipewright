@@ -1,0 +1,23 @@
+name = "orders"
+description = "Clean paid orders, enrich them with customer data and summarise revenue by region."
+
+[params]
+min_amount = { type = "float", default = 0.0 }
+out_dir = { type = "string", default = "out" }
+
+[[steps]]
+id = "orders"
+source = "csv"
+path = "data/orders.csv"
+
+[[steps]]
+id = "customers"
+source = "csv"
+path = "data/customers.csv"
+
+[[steps]]
+id = "paid"
+kind = "transform"
+type = "filter"
+input = "orders"
+where = "status == 'paid' and amount >= ${param.min_amount}"
