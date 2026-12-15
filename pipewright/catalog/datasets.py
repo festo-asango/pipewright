@@ -168,3 +168,96 @@ class DatasetStore:
             sql += " LIMIT ? OFFSET ?"
             params.extend([limit, offset])
         return [self._record(row) for row in self.db.query(sql, params)]
+
+    def count(self, **filters: Any) -> int:
+        clauses, params = self._filters(**filters)
+        return int(self.db.scalar(f"SELECT COUNT(*) FROM datasets d{clauses}", params, default=0))
+
+    @staticmethod
+    def _filters(
+        *, owner: str | None = None, format: str | None = None, tag: str | None = None, name_like: str | None = None
+    ) -> tuple[str, list[Any]]:
+        conditions: list[str] = []
+        params: list[Any] = []
+        if owner is not None:
+            conditions.append("d.owner = ?")
+            params.append(owner)
+        if format is not None:
+            conditions.append("lower(d.format) = lower(?)")
+            params.append(format)
+        if tag is not None:
+            conditions.append("EXISTS (SELECT 1 FROM dataset_tags t WHERE t.dataset_id = d.id AND t.tag = ?)")
+            params.append(normalize_tag(tag))
+        if name_like is not None:
+            pattern = name_like.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_").replace("*", "%")
+            conditions.append("d.name LIKE ? ESCAPE '\\'")
+            params.append(pattern)
+        return (" WHERE " + " AND ".join(conditions) if conditions else ""), params
+
+    # -- writes ------------------------------------------------------------------------
+
+    def register(
+        self,
+        name: str,
+        *,
+        location: str = "",
+        format: str = "",
+        schema: Schema | Mapping[str, Any] | Sequence[Any] | None = None,
+        tags: Iterable[str] = (),
+        owner: str = "",
+        description: str = "",
+        properties: Mapping[str, Any] | None = None,
+        exist_ok: bool = False,
+    ) -> DatasetRecord:
+        """Create a dataset.
+
+        With ``exist_ok`` an existing dataset is updated with every non-empty
+        argument instead of raising :class:`DuplicateError`; tags are added.
+        """
+        _check_name(name)
+        resolved_schema = _coerce_schema(schema)
+        tag_list = sorted({normalize_tag(t) for t in tags})
+        if self.exists(name):
+            if not exist_ok:
+                raise DuplicateError(f"dataset {name!r} is already registered", details={"dataset": name})
+            changes: dict[str, Any] = {
+                key: value
+                for key, value in (
+                    ("location", location),
+                    ("format", format),
+                    ("owner", owner),
+                    ("description", description),
+                )
+                if value
+            }
+            if resolved_schema is not None:
+                changes["schema"] = resolved_schema
+            if properties:
+                changes["properties"] = dict(properties)
+            with self.db.transaction():
+                self.update(name, merge_properties=True, **changes)
+                if tag_list:
+                    self.add_tags(name, *tag_list)
+            return self.get(name)
+        now = to_timestamp(self.clock())
+        with self.db.transaction():
+            cursor = self.db.execute(
+                "INSERT INTO datasets (name, location, format, schema_json, owner, description, properties_json,"
+                " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    name,
+                    location,
+                    format,
+                    dumps(resolved_schema.to_dict()) if resolved_schema is not None else None,
+                    owner,
+                    description,
+                    dumps(dict(properties or {})),
+                    now,
+                    now,
+                ),
+            )
+            self.db.executemany(
+                "INSERT INTO dataset_tags (dataset_id, tag) VALUES (?, ?)",
+                [(cursor.lastrowid, tag) for tag in tag_list],
+            )
+        return self.get(name)
