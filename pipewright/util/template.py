@@ -385,3 +385,50 @@ def _split_pipes(text: str) -> list[str]:
         current.append(ch)
     parts.append("".join(current))
     return parts
+
+
+def _get(obj: Any, key: str) -> Any:
+    if isinstance(obj, Mapping):
+        if key in obj:
+            return obj[key]
+        if key.isdigit() and int(key) in obj:
+            return obj[int(key)]
+        return _MISSING
+    if isinstance(obj, (list, tuple)) and (key.isdigit() or key.startswith("-") and key[1:].isdigit()):
+        index = int(key)
+        return obj[index] if -len(obj) <= index < len(obj) else _MISSING
+    if key.startswith("_") or obj is None or isinstance(obj, (str, int, float, bool)):
+        return _MISSING
+    return getattr(obj, key, _MISSING)
+
+
+def _is_iterable(value: Any) -> bool:
+    return not isinstance(value, (str, bytes, Mapping)) and hasattr(value, "__iter__")
+
+
+def _as_items(value: Any) -> list[Any]:
+    """Normalise a section value: ``[]`` means "do not render"."""
+    if value is None or value is False:
+        return []
+    if isinstance(value, (list, tuple)) or _is_iterable(value):
+        return list(value)
+    return [value] if value else []
+
+
+def _to_text(value: Any) -> str:
+    return ("true" if value else "false") if isinstance(value, bool) else str(value)
+
+
+def _preview(value: Any) -> str:
+    text = repr(value)
+    return text if len(text) <= 40 else text[:37] + "..."
+
+
+@functools.lru_cache(maxsize=256)
+def _compiled(source: str) -> Template:
+    return Template(source)
+
+
+def render(source: str, context: Mapping[str, Any] | Any = None, /, **values: Any) -> str:
+    """Compile (with caching of recent sources) and render ``source`` with default settings."""
+    return _compiled(source).render(context, **values)
