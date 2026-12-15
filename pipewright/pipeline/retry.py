@@ -335,3 +335,15 @@ def call_with_retry(
             if on_retry is not None:
                 on_retry(attempt, exc, delay)
             _wait(delay, cancel_token, sleep)
+
+
+def _wait(delay: float, cancel_token: CancelToken | None, sleep: Callable[[float], None] | None) -> None:
+    if delay <= 0:
+        return
+    if sleep is not None:
+        sleep(delay)
+    elif cancel_token is not None:
+        if cancel_token.wait(delay):
+            raise Cancelled(cancel_token.reason or "cancelled during retry backoff")
+    else:
+        time.sleep(delay)
