@@ -342,3 +342,70 @@ class ExpressionParser(abc.ABC):
             self.advance()
             return self._parse_function(word.lower(), token)
         self.unexpected("an expression")
+
+    def _parse_identifier_primary(self, token: Token) -> Expr:
+        upper = token.value.upper() if not token.quoted else ""
+        following = self.peek()
+        if upper in _TYPED_LITERALS and following.type is TokenType.STRING:
+            self.advance()
+            self.advance()
+            return self._typed_literal(_TYPED_LITERALS[upper], following)
+        self.advance()
+        if self.at_op("(") and not token.quoted:
+            return self._parse_function(token.value.lower(), token)
+        if upper in _NILADIC:
+            return FunctionCall(upper.lower(), pos=token.pos)
+        parts = [token.value]
+        while self.at_op("."):
+            self.advance()
+            if self.accept_op("*"):
+                if len(parts) > 1:
+                    self.error("'*' may only follow a single table name", token)
+                return Star(parts[0], pos=token.pos)
+            parts.append(self.expect_identifier("a column name"))
+        if len(parts) > 3:
+            self.error(f"too many name parts in {'.'.join(parts)!r}", token)
+        return ColumnRef(tuple(parts), pos=token.pos)
+
+    def _typed_literal(self, dtype: DataType, token: Token) -> Literal:
+        parsers = {DataType.DATE: parse_date, DataType.DATETIME: parse_datetime, DataType.TIME: parse_time}
+        try:
+            value: _dt.date | _dt.time = parsers[dtype](token.value)
+        except TypeCoercionError:
+            self.error(f"invalid {dtype.value} literal {token.value!r}", token)
+        return Literal(value, dtype, pos=token.pos)
+
+    def _parse_case(self) -> Expr:
+        start = self.expect_keyword("CASE")
+        operand = None if self.at_keyword("WHEN") else self.parse_expr()
+        whens = []
+        while when := self.accept_keyword("WHEN"):
+            condition = self.parse_expr()
+            self.expect_keyword("THEN")
+            whens.append(WhenClause(condition, self.parse_expr(), pos=when.pos))
+        if not whens:
+            self.unexpected("WHEN")
+        default = self.parse_expr() if self.accept_keyword("ELSE") else None
+        self.expect_keyword("END")
+        return Case(operand, tuple(whens), default, pos=start.pos)
+
+    # -- function calls -------------------------------------------------------
+
+    def _parse_function(self, name: str, token: Token) -> Expr:
+        self.expect_op("(")
+        if name == "extract":
+            return self._parse_extract(token)
+        distinct = False
+        star = False
+        args: tuple[Expr, ...] = ()
+        if self.accept_op("*"):
+            star = True
+        elif not self.at_op(")"):
+            if self.accept_keyword("DISTINCT"):
+                distinct = True
+            else:
+                self.accept_keyword("ALL")
+            args = self.parse_expr_list()
+        self.expect_op(")")
+        window = self._parse_window_spec() if self.accept_keyword("OVER") else None
+        return FunctionCall(name, args, distinct, star, window, pos=token.pos)
