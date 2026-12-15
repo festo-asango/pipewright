@@ -288,3 +288,92 @@ class Parser:
             break
         self.expect_op(closer, f"after list of {len(items)} item(s)", opener)
         return items
+
+    def _cast(self, name_token: Token, *, safe: bool) -> Cast:
+        opener = self.advance()
+        operand = self.expression()
+        self.expect_keyword("as", "in cast(... as type)")
+        target = self._type_name()
+        closer = self.expect_op(")", "to close cast", opener)
+        return Cast(operand, target, safe, pos=name_token.start, end=closer.end)
+
+    def _type_name(self) -> DataType:
+        token = self.current
+        if token.kind not in (TokenKind.IDENTIFIER, TokenKind.KEYWORD):
+            raise self.error(f"expected a type name, found {token.describe()}")
+        self.advance()
+        try:
+            dtype = DataType.parse(token.text)
+        except TypeCoercionError:
+            names = sorted({t.value for t in DataType} - {"null"})
+            raise self.error(
+                f"unknown type {token.text!r}",
+                token,
+                hint="known types: " + ", ".join(names),
+            ) from None
+        if self.current.is_op("("):
+            # SQL type modifiers such as varchar(20) or decimal(10, 2) are accepted and ignored.
+            opener = self.advance()
+            while not self.current.is_op(")"):
+                if self.current.kind is not TokenKind.INTEGER:
+                    raise self.error("type modifiers must be integers")
+                self.advance()
+                if self.current.is_op(","):
+                    self.advance()
+            self.expect_op(")", "to close type modifiers", opener)
+        return dtype
+
+    def _case(self, case_token: Token) -> Case:
+        operand: Node | None = None
+        if not self.current.is_keyword("when"):
+            operand = self.expression()
+        whens: list[When] = []
+        while self.current.is_keyword("when"):
+            when_token = self.advance()
+            condition = self.expression()
+            self.expect_keyword("then", "after 'when' condition")
+            result = self.expression()
+            whens.append(When(condition, result, pos=when_token.start, end=result.end))
+        if not whens:
+            raise self.error("case expression needs at least one 'when' branch")
+        default: Node | None = None
+        if self.current.is_keyword("else"):
+            self.advance()
+            default = self.expression()
+        end_token = self.expect_keyword("end", "to close 'case'")
+        return Case(operand, tuple(whens), default, pos=case_token.start, end=end_token.end)
+
+    # -- infix positions -----------------------------------------------------------
+
+    def infix(self, token: Token, left: Node) -> Node:
+        if token.kind is TokenKind.KEYWORD:
+            return self._keyword_infix(token, left)
+        op = token.value
+        if op in ("+", "-", "*", "/", "%", "||"):
+            right = self.expression(_OPERATOR_BP[op])
+            return BinaryOp(op, left, right, pos=left.pos, end=right.end)
+        if op in COMPARISON_OPERATORS:
+            right = self.expression(BP_COMPARE)
+            if self.current.kind is TokenKind.OPERATOR and self.current.value in COMPARISON_OPERATORS:
+                raise self.error(
+                    "comparison operators cannot be chained",
+                    self.current,
+                    hint="combine comparisons with 'and', e.g. a < b and b < c, or use 'between'",
+                )
+            normalised = _NORMALISED_COMPARISON.get(op, op)
+            return Comparison(normalised, left, right, pos=left.pos, end=right.end)
+        if op in REGEX_OPERATORS:
+            pattern = self.expression(BP_PREDICATE)
+            return RegexMatch(
+                left, pattern, negated=op.startswith("!"), case_insensitive=op.endswith("*"), pos=left.pos, end=pattern.end
+            )
+        if op == ".":
+            return self._member(left)
+        if op == "[":
+            index = self.expression()
+            closer = self.expect_op("]", "to close index", token)
+            return Index(left, index, pos=left.pos, end=closer.end)
+        if op == "::":
+            target = self._type_name()
+            return Cast(left, target, pos=left.pos, end=self.tokens[self.index - 1].end)
+        raise self.error(f"unexpected {token.describe()}", token)
