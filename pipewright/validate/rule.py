@@ -390,3 +390,67 @@ class Rule(Configurable, abc.ABC):
             row_level=self.row_level,
             details=dict(details or {}),
         )
+
+    def error_result(self, message: str, *, details: Mapping[str, Any] | None = None) -> CheckResult:
+        """Result for a rule that could not be evaluated."""
+        result = self.make_result(False, f"rule could not be evaluated: {message}", details=details)
+        result.error = message
+        return result
+
+
+class RowRule(Rule):
+    """Rule that judges each selected row independently.
+
+    Subclasses implement :meth:`row_passes` and usually
+    :meth:`describe_failure`; ``failing_values`` defaults to the value of the
+    rule's column (or a tuple for several columns).
+    """
+
+    row_level = True
+
+    @abc.abstractmethod
+    def row_passes(self, row: Row) -> bool:
+        """Whether ``row`` satisfies the rule."""
+
+    def offending_value(self, row: Row) -> Any:
+        columns = self.columns
+        if not columns:
+            return None
+        if len(columns) == 1:
+            return row[columns[0]]
+        return tuple(row[name] for name in columns)
+
+    def describe_failure(self, failing: int, checked: int) -> str:
+        return f"{failing} of {checked} rows failed"
+
+    def describe_success(self, checked: int) -> str:
+        return f"all {checked} rows passed"
+
+    def examples_in_message(self) -> bool:
+        """Whether failure messages should quote a few offending values."""
+        return True
+
+    def prepare(self, table: Table) -> None:
+        """Hook called once before rows are checked (e.g. to resolve column types)."""
+
+    def evaluate(self, table: Table, indices: Sequence[int]) -> CheckResult:
+        self.prepare(table)
+        rows = table.rows
+        failing: list[int] = []
+        values: list[Any] = []
+        for index in indices:
+            row = rows[index]
+            if not self.row_passes(row):
+                failing.append(index)
+                if len(values) < self.sample_size:
+                    values.append(self.offending_value(row))
+        checked = len(indices)
+        if failing:
+            message = self.describe_failure(len(failing), checked)
+            if values and self.examples_in_message():
+                message += "; e.g. " + ", ".join(format_value(v) for v in values[:3])
+            return self.make_result(
+                False, message, failing_indices=failing, failing_values=values,
+                observed=len(failing), checked_count=checked,
+            )
+        return self.make_result(True, self.describe_success(checked), observed=0, checked_count=checked)
