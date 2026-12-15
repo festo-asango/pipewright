@@ -199,3 +199,15 @@ class Split(TableTransform):
                     out[name] = parts[i] if i < len(parts) else None
             rows.append({n: out[n] for n in names})
         return Table(schema, rows, validate=False)
+
+
+def flatten_mapping(value: Mapping[str, Any], prefix: str, separator: str, max_depth: int | None, depth: int = 1) -> dict[str, Any]:
+    """Flatten nested dicts into ``{"a.b.c": value}`` pairs."""
+    flat: dict[str, Any] = {}
+    for key, item in value.items():
+        name = f"{prefix}{separator}{key}" if prefix else str(key)
+        if isinstance(item, Mapping) and item and (max_depth is None or depth < max_depth):
+            flat.update(flatten_mapping(item, name, separator, max_depth, depth + 1))
+        else:
+            flat[name] = item
+    return flat
