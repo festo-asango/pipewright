@@ -378,3 +378,19 @@ class CronExpression:
         while len(result) < count:
             result.append(next(iterator))
         return result
+
+    def between(self, start: _dt.datetime, end: _dt.datetime, *, limit: int | None = None) -> list[_dt.datetime]:
+        """Fire times ``t`` with ``start < t <= end`` (at most ``limit``)."""
+        end_utc = to_utc(end, self.timezone)
+        result: list[_dt.datetime] = []
+        for moment in self.iter(start):
+            if moment.astimezone(UTC) > end_utc:
+                break
+            result.append(moment)
+            if limit is not None and len(result) >= limit:
+                break
+        return result
+
+
+_MONTH_TITLES = tuple(name.title() for name in cf.MONTH_NAMES)
+
