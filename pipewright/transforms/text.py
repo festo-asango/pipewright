@@ -209,3 +209,74 @@ class RegexReplace(TextTransform):
 
     def convert(self, text: str) -> str:
         return self._regex.sub(self.replacement, text, count=self.count or 0)
+
+
+@TRANSFORMS.register("regex_extract")
+class RegexExtract(TableTransform):
+    """Extract regex groups from a column into new columns.
+
+    With ``outputs`` the i-th output receives group i+1 (or the named group
+    of the same name).  Without ``outputs``, named groups become columns;
+    a pattern without groups writes the whole match to ``<column>_match``.
+    ``all_matches`` produces lists of every match instead of the first.
+    """
+
+    name = "regex_extract"
+
+    def __init__(
+        self,
+        column: str,
+        pattern: str,
+        outputs: str | Sequence[str] | None = None,
+        all_matches: bool = False,
+        ignore_case: bool = False,
+    ) -> None:
+        self.column = column
+        self.pattern = pattern
+        self.ignore_case = bool(ignore_case)
+        self._regex = _compile(pattern, self.ignore_case, "pattern")
+        self.all_matches = bool(all_matches)
+        names = as_list(outputs, "outputs")
+        group_names = sorted(self._regex.groupindex, key=lambda group: self._regex.groupindex[group])
+        if not names:
+            names = group_names or [f"{column}_match"]
+        groups = self._regex.groups
+        if groups and len(names) > groups:
+            raise TransformError(f"regex_extract has {len(names)} outputs but the pattern has {groups} group(s)")
+        self.outputs = names
+        self._selectors: list[int | str] = []
+        for i, name in enumerate(names):
+            if name in self._regex.groupindex:
+                self._selectors.append(name)
+            else:
+                self._selectors.append(i + 1 if groups else 0)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        input_schema.field(self.column)
+        dtype = DataType.LIST if self.all_matches else DataType.STRING
+        schema = input_schema
+        for name in self.outputs:
+            schema = schema.replace(Field(name, dtype))
+        return schema
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = self.output_schema(table.schema)
+        names = schema.names
+        rows: list[Row] = []
+        for row in table.rows:
+            value = row[self.column]
+            out = dict(row)
+            text = None if is_null(value) else str(value)
+            if self.all_matches:
+                matches = list(self._regex.finditer(text)) if text is not None else None
+                for name, selector in zip(self.outputs, self._selectors):
+                    out[name] = None if matches is None else [m.group(selector) for m in matches]
+            else:
+                match = self._regex.search(text) if text is not None else None
+                for name, selector in zip(self.outputs, self._selectors):
+                    out[name] = match.group(selector) if match else None
+            rows.append({n: out[n] for n in names})
+        return Table(schema, rows, validate=False)
+
+
+_Form = Literal["NFC", "NFD", "NFKC", "NFKD"]
