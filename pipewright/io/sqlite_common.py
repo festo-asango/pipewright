@@ -206,3 +206,34 @@ def connect(path: Any, ctx: Any = None, *, timeout: float = 30.0, must_exist: bo
         yield connection
     finally:
         connection.close()
+
+
+def table_exists(connection: sqlite3.Connection, table: str) -> bool:
+    """Whether a table or view called ``table`` exists."""
+    schema, dot, name = table.partition(".")
+    master = f"{quote_identifier(schema)}.sqlite_master" if dot and _IDENTIFIER_RE.match(schema) else "sqlite_master"
+    lookup = name if dot and _IDENTIFIER_RE.match(schema) else table
+    row = connection.execute(
+        f"SELECT 1 FROM {master} WHERE type IN ('table', 'view') AND name = ?", (lookup,)
+    ).fetchone()
+    return row is not None
+
+
+def table_schema(connection: sqlite3.Connection, table: str) -> Schema:
+    """Logical schema of an existing table from ``PRAGMA table_info``."""
+    rows = connection.execute(f"PRAGMA table_info({quote_table(table)})").fetchall()
+    if not rows:
+        raise ConnectorError(f"table {table!r} does not exist", details={"table": table})
+    fields = []
+    for _cid, name, declared, notnull, _default, _pk in rows:
+        fields.append(Field(name, dtype_from_declared(declared), nullable=not notnull))
+    return Schema(fields)
+
+
+def list_tables(path: Any, ctx: Any = None) -> list[str]:
+    """Names of the user tables and views in a database file."""
+    with connect(path, ctx, must_exist=True) as connection:
+        rows = connection.execute(
+            "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+    return [row[0] for row in rows]
