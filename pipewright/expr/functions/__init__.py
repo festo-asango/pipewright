@@ -179,3 +179,13 @@ __all__ = [
     "resolve",
     "scalar",
 ]
+
+
+def list_functions(category: str | None = None) -> list[ScalarFunction]:
+    """Registered functions (built-in and plugin), optionally filtered by category."""
+    result = []
+    for name in FUNCTIONS.names():
+        function = resolve(name)
+        if function is not None and (category is None or function.category == category):
+            result.append(function)
+    return result
