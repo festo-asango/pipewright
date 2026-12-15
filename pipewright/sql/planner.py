@@ -372,3 +372,49 @@ class Planner:
             if sort_keys:
                 plan = Sort(plan, tuple(sort_keys))
         return plan
+
+    def _expand_stars(self, select: Select, scope: Scope) -> list[tuple[Expr, str]]:
+        items: list[tuple[Expr, str]] = []
+        for item in select.items:
+            expr = item.expr
+            if isinstance(expr, Star):
+                if item.alias is not None:
+                    raise self.error("'*' cannot have an alias", item)
+                expanded = scope.star(expr.qualifier, position=expr.pos)
+                if not expanded and select.from_ is None:
+                    raise self.error("SELECT * requires a FROM clause", item)
+                items.extend(expanded)
+                continue
+            items.append((expr, item.alias or self._default_name(expr)))
+        return items
+
+    @staticmethod
+    def _default_name(expr: Expr) -> str:
+        if isinstance(expr, ColumnRef):
+            return expr.name
+        return expr.to_sql()
+
+    def _group_exprs(self, select: Select, items: list[tuple[Expr, str]], scope: Scope) -> list[Expr]:
+        binder = Binder(self, scope, clause="GROUP BY")
+        out: list[Expr] = []
+        for expr in select.group_by:
+            ordinal = self._ordinal(expr, len(items), "GROUP BY")
+            target: Node = expr
+            if ordinal is not None:
+                target = items[ordinal][0]
+            elif isinstance(expr, ColumnRef) and len(expr.parts) == 1:
+                try:
+                    scope.resolve(expr)
+                except QueryError:
+                    aliased = [e for e, name in items if name == expr.name]
+                    if len(aliased) != 1:
+                        raise
+                    target = aliased[0]
+            if contains_aggregate(target):
+                raise self.error("aggregate functions are not allowed in GROUP BY", expr)
+            if window_calls([target]):
+                raise self.error("window functions are not allowed in GROUP BY", expr)
+            bound = binder.bind(target)
+            if bound not in out:
+                out.append(bound)
+        return out
