@@ -70,3 +70,48 @@ def humanize_bytes(size: Number, *, binary: bool = True, precision: int = 1, str
         exponent += 1
         scaled = value / base**exponent
     return f"{sign}{_fixed(scaled, precision, strip_zeros)} {units[exponent]}"
+
+
+def parse_size(text: str | int, *, binary_ambiguous: bool = False) -> int:
+    """Parse a size such as ``"10MB"``, ``"1.5 GiB"``, ``"512k"`` or ``"2048"`` into bytes.
+
+    ``KiB``/``MiB``... are always powers of 1024 and ``kB``/``MB``...
+    powers of 1000.  Bare prefixes like ``"512k"`` or ``"4G"`` follow the
+    decimal convention unless ``binary_ambiguous`` is true, matching what
+    tools such as ``dd`` and container runtimes do.  Fractional results are
+    rounded to the nearest byte.
+    """
+    if isinstance(text, int):
+        return text
+    match = _SIZE_RE.match(text)
+    if match is None:
+        raise ParseError(f"cannot parse size {text!r}", text=text)
+    number = decimal.Decimal(match.group("num").replace("_", "").replace(",", ""))
+    unit = match.group("unit").lower()
+    multiplier = 1
+    if unit and unit[0] in _SIZE_PREFIXES:
+        binary = unit[1:2] == "i" or (binary_ambiguous and len(unit) == 1)
+        multiplier = (1024 if binary else 1000) ** (_SIZE_PREFIXES.index(unit[0]) + 1)
+    return int((number * multiplier).to_integral_value(decimal.ROUND_HALF_UP))
+
+
+def _fixed(value: float, precision: int, strip_zeros: bool) -> str:
+    text = f"{value:.{precision}f}"
+    return text.rstrip("0").rstrip(".") if strip_zeros and "." in text else text
+
+
+def si_format(value: Number, unit: str = "", *, precision: int = 1, strip_zeros: bool = True) -> str:
+    """Format with an SI prefix: ``si_format(0.0042, "s")`` -> ``"4.2 ms"``, ``si_format(12500, "Hz")`` -> ``"12.5 kHz"``."""
+    _check_precision(precision)
+    number = float(value)
+    if number == 0 or not math.isfinite(number):
+        body = "0" if number == 0 else str(number)
+        return f"{body} {unit}".strip()
+    exponent = math.floor(math.log10(abs(number)) / 3)
+    exponent = max(-(len(_SI_SMALL) - 1), min(exponent, len(_SI_LARGE) - 1))
+    scaled = number / 1000**exponent
+    if abs(round(scaled, precision)) >= 1000 and exponent < len(_SI_LARGE) - 1:
+        exponent += 1
+        scaled = number / 1000**exponent
+    prefix = _SI_LARGE[exponent] if exponent >= 0 else _SI_SMALL[-exponent]
+    return f"{_fixed(scaled, precision, strip_zeros)} {prefix}{unit}".rstrip()
