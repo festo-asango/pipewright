@@ -109,3 +109,47 @@ class RunEvents:
             counts=counts,
             error=result.error,
         )
+
+
+class ProgressPrinter:
+    """Writes one human-readable line per event to a text stream."""
+
+    def __init__(self, bus: EventBus, stream: TextIO, *, verbose: bool = False) -> None:
+        self.stream = stream
+        self.verbose = verbose
+        self._lock = threading.Lock()
+        self._subs: list[Subscription] = [bus.subscribe("run.*", self._handle), bus.subscribe("step.*", self._handle)]
+
+    def format(self, event: Event) -> str | None:
+        p = event.payload
+        kind = event.kind
+        if kind == RUN_STARTED:
+            return f"run {p.get('run_id')}: starting {p.get('pipeline')} ({len(p.get('steps', []))} steps, {p.get('executor')})"
+        if kind == STEP_STARTED:
+            return f"  > {p.get('step')} ({p.get('kind')}: {p.get('component')})" if self.verbose else None
+        if kind == STEP_RETRY:
+            return f"  ! {p.get('step')} attempt {p.get('attempt')} failed ({p.get('error')}); retrying in {p.get('delay'):g}s"
+        if kind == STEP_FINISHED:
+            flags = " [cached]" if p.get("cached") else (" [restored]" if p.get("restored") else "")
+            rows = f", {p.get('rows_out')} rows" if p.get("rows_out") is not None else ""
+            return f"  ok {p.get('step')} in {p.get('duration'):.3f}s{rows}{flags}"
+        if kind == STEP_FAILED:
+            return f"  FAILED {p.get('step')}: {p.get('error')}"
+        if kind == STEP_SKIPPED:
+            return f"  - {p.get('step')} {p.get('status', 'skipped')}: {p.get('reason')}" if self.verbose else None
+        if kind == RUN_FINISHED:
+            counts = ", ".join(f"{n} {s}" for s, n in sorted(p.get("counts", {}).items()))
+            return f"run {p.get('run_id')}: {str(p.get('status')).upper()} in {p.get('duration'):.3f}s ({counts})"
+        return None
+
+    def _handle(self, event: Event) -> None:
+        line = self.format(event)
+        if line is not None:
+            with self._lock:
+                self.stream.write(line + "\n")
+                self.stream.flush()
+
+    def close(self) -> None:
+        for sub in self._subs:
+            sub.cancel()
+        self._subs.clear()
