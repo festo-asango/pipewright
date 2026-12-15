@@ -94,3 +94,79 @@ def parse_call(text: str) -> CallSpec:
         inner = distinct_match.group("rest")
     args = tuple(split_args(inner, context=text))
     return CallSpec(name=name, args=args, distinct=distinct, filter=condition, source=text.strip())
+
+
+def _matching_paren(text: str, open_index: int) -> int:
+    depth = 0
+    quote: str | None = None
+    i = open_index
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\" and quote != "`":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in "'\"`":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise TransformError(f"unbalanced parentheses in {text!r}", details={"spec": text})
+
+
+def split_args(text: str, *, context: str = "") -> list[str]:
+    """Split at top-level commas; an empty argument list yields ``[]``."""
+    if not text.strip():
+        return []
+    args: list[str] = []
+    depth = 0
+    quote: str | None = None
+    current: list[str] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            current.append(ch)
+            if ch == "\\" and quote != "`" and i + 1 < len(text):
+                current.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in "'\"`":
+            quote = ch
+            current.append(ch)
+        elif ch == "(":
+            depth += 1
+            current.append(ch)
+        elif ch == ")":
+            depth -= 1
+            current.append(ch)
+        elif ch == "," and depth == 0:
+            args.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    if quote or depth:
+        raise TransformError(f"unterminated quote or parenthesis in {context or text!r}", details={"spec": context or text})
+    args.append("".join(current).strip())
+    if any(not a for a in args):
+        raise TransformError(f"empty argument in {context or text!r}", details={"spec": context or text})
+    return args
+
+
+def column_name(text: str) -> str | None:
+    """Return the column named by ``text`` if it is an identifier or back-ticked."""
+    stripped = text.strip()
+    if len(stripped) > 2 and stripped[0] == stripped[-1] == "`":
+        return stripped[1:-1]
+    if _IDENT_RE.match(stripped) and stripped.lower() not in ("true", "false", "null"):
+        return stripped
+    return None
