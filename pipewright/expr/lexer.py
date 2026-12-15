@@ -151,3 +151,65 @@ class Lexer:
         if is_float:
             return Token(TokenKind.FLOAT, float(cleaned), start, self.pos, text)
         return Token(TokenKind.INTEGER, int(cleaned), start, self.pos, text)
+
+    def _string(self, quote: str) -> Token:
+        start = self.pos
+        self.pos += 1
+        source = self.source
+        parts: list[str] = []
+        while True:
+            if self.pos >= self.length:
+                raise self.error(
+                    "unterminated string literal",
+                    start,
+                    end=self.length,
+                    hint=f"add a closing {quote} quote",
+                )
+            ch = source[self.pos]
+            if ch == quote:
+                if self._peek(1) == quote:
+                    parts.append(quote)
+                    self.pos += 2
+                    continue
+                self.pos += 1
+                break
+            if ch == "\\":
+                parts.append(self._escape())
+                continue
+            parts.append(ch)
+            self.pos += 1
+        return Token(TokenKind.STRING, "".join(parts), start, self.pos, source[start:self.pos])
+
+    def _escape(self) -> str:
+        """Decode the escape sequence starting at the backslash under ``pos``."""
+        start = self.pos
+        nxt = self._peek(1)
+        if not nxt:
+            raise self.error("unterminated escape sequence at end of string", start)
+        if nxt in _HEX_ESCAPES:
+            width = _HEX_ESCAPES[nxt]
+            digits = self.source[self.pos + 2:self.pos + 2 + width]
+            if len(digits) != width or any(c not in "0123456789abcdefABCDEF" for c in digits):
+                raise self.error(
+                    f"invalid \\{nxt} escape: expected {width} hexadecimal digits",
+                    start,
+                    end=min(self.length, self.pos + 2 + width),
+                )
+            code = int(digits, 16)
+            if code > 0x10FFFF:
+                raise self.error(f"escape \\{nxt}{digits} is outside the unicode range", start)
+            self.pos += 2 + width
+            return chr(code)
+        if nxt in _OCTAL_DIGITS and (nxt != "0" or self._peek(2) in _OCTAL_DIGITS):
+            end = self.pos + 1
+            while end < self.length and end - self.pos <= 3 and self.source[end] in _OCTAL_DIGITS:
+                end += 1
+            code = int(self.source[self.pos + 1:end], 8)
+            self.pos = end
+            return chr(code)
+        if nxt in _SIMPLE_ESCAPES:
+            self.pos += 2
+            return _SIMPLE_ESCAPES[nxt]
+        # Unknown escape: keep it verbatim (important for regex patterns).
+        self.pos += 2
+        return "\\" + nxt
