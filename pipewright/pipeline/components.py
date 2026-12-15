@@ -257,3 +257,70 @@ def build_component(step: Step, options: Mapping[str, Any]) -> BuiltComponent:
         instance = RuleAdapter(instance, step=step.id)
     _check_kind(step, instance)
     return BuiltComponent(step, instance, on_failure=on_failure, options=component_options)
+
+
+def _check_kind(step: Step, instance: Any) -> None:
+    expected: dict[StepKind, tuple[type, ...]] = {
+        StepKind.SOURCE: (Source,),
+        StepKind.TRANSFORM: (Transform,),
+        StepKind.SINK: (Sink,),
+        StepKind.VALIDATE: (Transform, RuleAdapter),
+    }
+    types = expected.get(step.kind)
+    if types and not isinstance(instance, types):
+        raise ConfigError(
+            f"step {step.id!r}: component {step.type!r} is a {type(instance).__name__}, not a {step.kind.value}",
+            details={"step": step.id, "option": "type"},
+        )
+
+
+@dataclasses.dataclass
+class ComponentOutput:
+    """What running a component produced."""
+
+    table: Table | None
+    rows_written: int | None = None
+    write_result: WriteResult | None = None
+    warnings: list[str] = dataclasses.field(default_factory=list)
+
+
+def input_pairs(step: Step, tables: Mapping[str, Table]) -> list[tuple[str, Table]]:
+    """``(input name, table)`` pairs; positional inputs are named by their step id."""
+    pairs: list[tuple[str, Table]] = []
+    for item in step.inputs:
+        if item.step not in tables:
+            raise PipelineError(
+                f"step {step.id!r}: output of input step {item.step!r} is not available",
+                details={"step": step.id, "input": item.step},
+            )
+        pairs.append((item.name or item.step, tables[item.step]))
+    return pairs
+
+
+def _single(step: Step, pairs: list[tuple[str, Table]]) -> Table:
+    if len(pairs) != 1:
+        raise PipelineError(
+            f"{step.kind.value} step {step.id!r} takes exactly one input, got {len(pairs)}",
+            details={"step": step.id, "option": "inputs"},
+        )
+    return pairs[0][1]
+
+
+def _multi_inputs(step: Step, transform: MultiInputTransform, pairs: list[tuple[str, Table]]) -> dict[str, Table]:
+    expected = tuple(transform.inputs)
+    if step.has_named_inputs:
+        named = dict(pairs)
+        missing = [n for n in expected if n not in named]
+        if missing:
+            raise PipelineError(
+                f"step {step.id!r}: transform {step.type!r} needs input(s) {', '.join(missing)}",
+                details={"step": step.id, "option": "inputs", "expected": list(expected)},
+            )
+        return named
+    if len(pairs) != len(expected):
+        raise PipelineError(
+            f"step {step.id!r}: transform {step.type!r} takes {len(expected)} inputs "
+            f"({', '.join(expected)}), got {len(pairs)}",
+            details={"step": step.id, "option": "inputs"},
+        )
+    return {name: table for name, (_, table) in zip(expected, pairs)}
