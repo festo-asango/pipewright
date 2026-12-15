@@ -131,3 +131,8 @@ _{PROG}() {{
 }}
 complete -o default -F _{PROG} {PROG}
 """
+
+
+def _zsh_assoc(name: str, items: dict[str, str]) -> str:
+    body = "\n".join(f"  {_single_quote(k)} {_single_quote(v)}" for k, v in items.items())
+    return f"typeset -gA {name}\n{name}=(\n{body}\n)"
