@@ -323,3 +323,73 @@ def _regex(pattern: Any, flags: str | None = None) -> re.Pattern[str]:
         return re.compile(text, value)
     except re.error as exc:
         raise ExpressionError(f"invalid regular expression {text!r}: {exc}") from None
+
+
+def _check_regex(args: list[Any]) -> str | None:
+    pattern = constant_string(args, 1)
+    if pattern is None:
+        return None
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        return f"invalid regular expression {pattern!r}: {exc}"
+    return None
+
+
+@scalar(
+    "regex_match",
+    "s:text",
+    "pattern:string",
+    "flags:string?",
+    returns=_BOOL,
+    category="string",
+    aliases=("regexp_like", "rlike"),
+    validator=_check_regex,
+)
+def regex_match(s: Any, pattern: Any, flags: str | None = None) -> bool:
+    """True if ``pattern`` matches anywhere in the text (flags: ``i``, ``m``, ``s``, ``x``)."""
+    return _regex(pattern, flags).search(to_text(s)) is not None
+
+
+@scalar(
+    "regex_extract",
+    "s:text",
+    "pattern:string",
+    "group:int?",
+    returns=_STRING,
+    category="string",
+    aliases=("regexp_extract", "regexp_substr"),
+    validator=_check_regex,
+)
+def regex_extract(s: Any, pattern: Any, group: Any = None) -> str | None:
+    """First match of ``pattern``: the given group, else group 1 if the pattern has groups, else the whole match."""
+    regex = _regex(pattern)
+    match = regex.search(to_text(s))
+    if match is None:
+        return None
+    if group is None:
+        index = 1 if regex.groups else 0
+    else:
+        index = _int(group, "regex_extract() group")
+        if not 0 <= index <= regex.groups:
+            raise ExpressionError(f"regex_extract() group {index} does not exist; the pattern has {regex.groups}")
+    return match.group(index)
+
+
+@scalar(
+    "regex_replace",
+    "s:text",
+    "pattern:string",
+    "replacement:text",
+    "flags:string?",
+    returns=_STRING,
+    category="string",
+    aliases=("regexp_replace",),
+    validator=_check_regex,
+)
+def regex_replace(s: Any, pattern: Any, replacement: Any, flags: str | None = None) -> str:
+    """Replace every match of ``pattern``; ``\\1`` in the replacement refers to group 1."""
+    try:
+        return _regex(pattern, flags).sub(to_text(replacement), to_text(s))
+    except (re.error, IndexError) as exc:
+        raise ExpressionError(f"regex_replace(): invalid replacement {replacement!r}: {exc}") from None
