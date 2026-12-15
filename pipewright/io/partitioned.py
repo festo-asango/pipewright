@@ -254,3 +254,60 @@ class PartitionedSource(InheritedOptions, Source):
         self.partition_types = {key: DataType.parse(t) for key, t in (partition_types or {}).items()}
         self.infer_partition_types = bool(infer_partition_types)
         self.null_value = null_value
+
+    def discover(self, ctx: Any = None) -> tuple[Path, list[tuple[Path, dict[str, str | None]]], dict[str, Any] | None]:
+        """Root directory, data files with their partition values, and dataset metadata."""
+        root = resolve_path(self.path, ctx)
+        if not root.is_dir():
+            raise ConnectorError(f"partitioned dataset not found: {root}", details={"path": str(root)})
+        metadata = _read_dataset_file(root)
+        null = self.null_value or (metadata or {}).get("null_value") or DEFAULT_NULL
+        found: list[tuple[Path, dict[str, str | None]]] = []
+        keys: tuple[str, ...] | None = None
+        for directory, subdirs, names in os.walk(root):
+            subdirs[:] = sorted((d for d in subdirs if not d.startswith((".", "_"))), key=natural_key)
+            for name in sorted(names, key=natural_key):
+                if is_ignored_name(name):
+                    continue
+                path = Path(directory) / name
+                values = parse_partition_path(path.relative_to(root), null)
+                if keys is None:
+                    keys = tuple(values)
+                elif tuple(values) != keys:
+                    raise ConnectorError(
+                        f"inconsistent partition layout: {path.relative_to(root)} has {list(values)}, expected {list(keys)}",
+                        details={"path": str(path)},
+                    )
+                if self._selected(values):
+                    found.append((path, values))
+        unknown = [key for key in self.filters if keys is not None and key not in keys]
+        if unknown:
+            raise ConfigError(f"filters name unknown partition columns: {', '.join(unknown)}", details={"available": list(keys or ())})
+        return root, found, metadata
+
+    def _selected(self, values: Mapping[str, str | None]) -> bool:
+        for key, allowed in self.filters.items():
+            if key in values and values[key] not in allowed:
+                return False
+        return True
+
+    def _partition_fields(self, files: list[tuple[Path, dict[str, str | None]]], metadata: dict[str, Any] | None) -> list[Field]:
+        recorded = Schema.from_dict(metadata["schema"]) if metadata and "schema" in metadata else None
+        keys = list(files[0][1]) if files else list((metadata or {}).get("partition_by", []))
+        fields = []
+        for key in keys:
+            if key in self.partition_types:
+                fields.append(Field(key, self.partition_types[key]))
+            elif recorded is not None and key in recorded:
+                fields.append(recorded.field(key))
+            elif self.infer_partition_types:
+                fields.append(Field(key, infer_text_column([values[key] for _, values in files])))
+            else:
+                fields.append(Field(key, DataType.STRING))
+        return fields
+
+    def _source(self, path: Path, metadata: dict[str, Any] | None) -> Source:
+        fmt = self.format or (metadata or {}).get("format") or format_from_extension(path)
+        if fmt is None:
+            raise ConnectorError(f"cannot determine the format of {path}; pass format=...", details={"path": str(path)})
+        return open_source(path, format=fmt, **self.options)
