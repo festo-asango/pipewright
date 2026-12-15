@@ -280,3 +280,56 @@ class RunResult:
                 for sid, table in self.outputs.items()
             }
         return data
+
+    def summary(self) -> str:
+        """Multi-line text report of the run."""
+        counts = {s: len(self._with(s)) for s in StepStatus if self._with(s)}
+        head = (
+            f"run {self.run_id} of {self.pipeline!r}: {self.status.value.upper()} in {_fmt(self.duration)} "
+            f"(started {_stamp(self.started_at)} UTC)"
+        )
+        tally = ", ".join(f"{n} {s.value}" for s, n in counts.items())
+        lines = [head, f"steps: {len(self.steps)} ({tally})" if tally else "steps: 0"]
+        rows = [("step", "status", "attempts", "rows in", "rows out", "time", "note")]
+        for r in self.steps.values():
+            note = r.error or r.reason or ""
+            if r.cached:
+                note = "cached" + (f"; {note}" if note else "")
+            if r.restored:
+                note = "restored" + (f"; {note}" if note else "")
+            if r.warnings:
+                note = (note + "; " if note else "") + f"{len(r.warnings)} warning(s)"
+            rows.append(
+                (
+                    r.step_id,
+                    r.status.value,
+                    str(r.attempts),
+                    "-" if r.rows_in is None else str(r.rows_in),
+                    "-" if r.rows_out is None else str(r.rows_out),
+                    _fmt(r.duration) if r.status is not StepStatus.SKIPPED else "-",
+                    note if len(note) <= 60 else note[:57] + "...",
+                )
+            )
+        widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+        for index, row in enumerate(rows):
+            lines.append("  " + "  ".join(cell.ljust(w) for cell, w in zip(row, widths)).rstrip())
+            if index == 0:
+                lines.append("  " + "  ".join("-" * w for w in widths))
+        if self.error and not self.failed:
+            lines.append(f"error: {self.error}")
+        return "\n".join(lines)
+
+
+def to_jsonable(value: Any) -> Any:
+    """Convert parameter values and rows to JSON-compatible data."""
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, (_dt.date, _dt.time)):
+        return value.isoformat()
+    if isinstance(value, _dt.timedelta):
+        return value.total_seconds()
+    if isinstance(value, Mapping):
+        return {str(k): to_jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [to_jsonable(v) for v in value]
+    return str(value)
