@@ -95,3 +95,68 @@ def mad(values: Sequence[float]) -> float | None:
     if center is None:
         return None
     return median(abs(v - center) for v in values)
+
+
+def iqr(values: Iterable[float]) -> tuple[float, float, float] | None:
+    """``(q1, q3, q3 - q1)`` or ``None`` for an empty sample."""
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    q1 = quantile_sorted(ordered, 0.25)
+    q3 = quantile_sorted(ordered, 0.75)
+    assert q1 is not None and q3 is not None
+    return q1, q3, q3 - q1
+
+
+def equal_width_edges(low: float, high: float, bins: int) -> list[float]:
+    """``bins + 1`` edges splitting ``[low, high]`` evenly (one unit-wide bin if ``low == high``)."""
+    if bins < 1:
+        raise ValueError("number of bins must be positive")
+    if high < low:
+        raise ValueError("histogram range is empty")
+    if high == low:
+        return [low - 0.5, high + 0.5]
+    width = (high - low) / bins
+    return [low + width * i for i in range(bins)] + [high]
+
+
+def quantile_edges(values: Iterable[float], bins: int) -> list[float]:
+    """Edges at evenly spaced quantiles, de-duplicated (fewer bins for discrete data)."""
+    ordered = sorted(values)
+    if not ordered:
+        return []
+    edges = [quantile_sorted(ordered, i / bins) for i in range(bins + 1)]
+    unique: list[float] = []
+    for edge in edges:
+        assert edge is not None
+        if not unique or edge > unique[-1]:
+            unique.append(edge)
+    if len(unique) == 1:
+        unique = [unique[0] - 0.5, unique[0] + 0.5]
+    return unique
+
+
+def bin_index(value: float, edges: Sequence[float], *, clamp: bool = True) -> int | None:
+    """Index of the bin containing ``value``; out-of-range values go to the edge bins if ``clamp``."""
+    last = len(edges) - 2
+    if value < edges[0]:
+        return 0 if clamp else None
+    if value >= edges[-1]:
+        return last if clamp or value == edges[-1] else None
+    lo, hi = 0, last
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if edges[mid] <= value:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def bin_counts(values: Iterable[float], edges: Sequence[float], *, clamp: bool = True) -> list[int]:
+    counts = [0] * (len(edges) - 1)
+    for value in values:
+        index = bin_index(value, edges, clamp=clamp)
+        if index is not None:
+            counts[index] += 1
+    return counts
