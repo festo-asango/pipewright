@@ -156,3 +156,68 @@ def normalize_step_entry(entry: Any, index: int, origin: str = "<dict>", *, part
     if options:
         result["options"] = options
     return result
+
+
+def _merge_steps(base: list[dict[str, Any]], child: list[dict[str, Any]], remove: Any, origin: str) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {entry["id"]: entry for entry in base}
+    if isinstance(remove, str):
+        remove = [remove]
+    if not isinstance(remove, list):
+        raise ConfigError(f"remove_steps{_where(origin)} must be a list of step ids", details={"origin": origin})
+    for step_id in remove:
+        if step_id not in merged:
+            hint = suggest(str(step_id), merged)
+            message = f"remove_steps{_where(origin)} names unknown inherited step {step_id!r}"
+            if hint:
+                message += f"; did you mean {hint!r}?"
+            raise ConfigError(message, details={"origin": origin, "step": step_id})
+        del merged[step_id]
+    for entry in child:
+        entry = dict(entry)
+        replace = bool(entry.pop("replace", False))
+        current = merged.get(entry["id"])
+        if current is None or replace:
+            merged[entry["id"]] = entry
+        else:
+            merged[entry["id"]] = deep_merge(current, entry)
+    return list(merged.values())
+
+
+def merge_configs(base: Mapping[str, Any], child: Mapping[str, Any], *, origin: str = "<dict>") -> dict[str, Any]:
+    """Apply ``child`` on top of an inherited ``base`` configuration (both normalised)."""
+    result = dict(base)
+    for key in ("name", "description"):
+        if key in child:
+            result[key] = child[key]
+    for key in ("params", "defaults", "settings", "metadata"):
+        if key in child:
+            result[key] = deep_merge(base.get(key, {}), child[key])
+    result["steps"] = _merge_steps(list(base.get("steps", [])), list(child.get("steps", [])), child.get("remove_steps", []), origin)
+    return result
+
+
+def normalize_config(data: Mapping[str, Any], *, origin: str = "<dict>") -> dict[str, Any]:
+    """Check top-level keys and normalise every step table."""
+    if not isinstance(data, Mapping):
+        raise ConfigError(f"pipeline definition{_where(origin)} must be a table", details={"origin": origin})
+    for key in data:
+        if key not in TOP_LEVEL_KEYS:
+            hint = suggest(key, TOP_LEVEL_KEYS)
+            message = f"unknown top-level key {key!r}{_where(origin)}"
+            if hint:
+                message += f"; did you mean {hint!r}?"
+            raise ConfigError(message, details={"origin": origin, "option": key})
+    result = dict(data)
+    steps = data.get("steps", [])
+    if not isinstance(steps, list):
+        raise ConfigError(f"'steps'{_where(origin)} must be an array of tables ([[steps]])", details={"origin": origin})
+    partial = bool(data.get("extends"))
+    result["steps"] = [normalize_step_entry(entry, i, origin, partial=partial) for i, entry in enumerate(steps)]
+    ids = [entry["id"] for entry in result["steps"]]
+    duplicates = sorted({i for i in ids if ids.count(i) > 1})
+    if duplicates:
+        raise ConfigError(f"step id {duplicates[0]!r} is defined twice{_where(origin)}", details={"origin": origin, "step": duplicates[0]})
+    for key in ("params", "defaults", "settings", "metadata"):
+        if key in result and not isinstance(result[key], Mapping):
+            raise ConfigError(f"'{key}'{_where(origin)} must be a table", details={"origin": origin, "option": key})
+    return result
