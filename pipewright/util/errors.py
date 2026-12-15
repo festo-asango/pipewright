@@ -63,3 +63,58 @@ class TemplateError(UtilError):
 
     def __str__(self) -> str:
         return self.message
+
+
+class JSONPathError(UtilError, ValueError):
+    """A JSONPath expression is malformed; ``position`` indexes the offending character."""
+
+    code = "jsonpath_error"
+
+    def __init__(self, message: str, *, path: str | None = None, position: int | None = None) -> None:
+        super().__init__(message, details={k: v for k, v in (("path", path), ("position", position)) if v is not None})
+        self.path = path
+        self.position = position
+
+    def pointer(self) -> str:
+        """Render the path with a caret under the offending position."""
+        if self.path is None or self.position is None:
+            return ""
+        return f"{self.path}\n{' ' * self.position}^"
+
+
+class RetryError(UtilError):
+    """All retry attempts were used up (or the deadline passed) without success."""
+
+    code = "retry_exhausted"
+
+    def __init__(self, attempts: int, *, last_exception: BaseException | None = None, last_result: Any = None,
+                 elapsed: float = 0.0, reason: str = "attempts exhausted") -> None:
+        message = f"gave up after {attempts} attempt(s): {reason}"
+        if last_exception is not None:
+            message += f"; last error: {type(last_exception).__name__}: {last_exception}"
+        super().__init__(message, details={"attempts": attempts, "elapsed": round(elapsed, 3)})
+        self.attempts = attempts
+        self.last_exception = last_exception
+        self.last_result = last_result
+        self.elapsed = elapsed
+
+
+class LockTimeout(UtilError, TimeoutError):
+    """A file lock could not be acquired within the requested timeout."""
+
+    code = "lock_timeout"
+
+    def __init__(self, path: str, timeout: float) -> None:
+        super().__init__(f"could not acquire lock on {path!r} within {timeout:g}s", details={"path": path})
+        self.path = path
+        self.timeout = timeout
+
+
+class RateLimitExceeded(UtilError):
+    """A rate limiter refused a request; ``retry_after`` says when to try again."""
+
+    code = "rate_limited"
+
+    def __init__(self, retry_after: float) -> None:
+        super().__init__(f"rate limit exceeded; retry after {retry_after:.3f}s", details={"retry_after": retry_after})
+        self.retry_after = retry_after
