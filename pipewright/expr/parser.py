@@ -442,3 +442,29 @@ class Parser:
         items = self._comma_list(")", opener, allow_empty=False, allow_trailing=False)
         end = self.tokens[self.index - 1].end
         return InList(left, tuple(items), negated, pos=left.pos, end=end)
+
+    def _between(self, left: Node, negated: bool) -> Between:
+        low = self.expression(BP_PREDICATE)
+        self.expect_keyword("and", "in 'between ... and ...'")
+        high = self.expression(BP_PREDICATE)
+        return Between(left, low, high, negated, pos=left.pos, end=high.end)
+
+    def _like(self, left: Node, negated: bool, case_insensitive: bool) -> Like:
+        pattern = self.expression(BP_PREDICATE)
+        return Like(left, pattern, negated, case_insensitive, pos=left.pos, end=pattern.end)
+
+
+def parse(source: str) -> Node:
+    """Parse ``source`` into an expression tree.
+
+    Raises :class:`~pipewright.core.errors.ExpressionError` with the offending
+    position for lexical and syntax errors.
+    """
+    return Parser(source).parse()
+
+
+def parse_with_columns(source: str) -> tuple[Node, list[str]]:
+    """Parse ``source`` and also return referenced column names in order of appearance."""
+    parser = Parser(source)
+    node = parser.parse()
+    return node, parser.columns
