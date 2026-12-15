@@ -222,3 +222,123 @@ def memoize(fn: F | None = None, *, maxsize: int | None = 128, ttl: float | None
         return wrapper  # type: ignore[return-value]
 
     return decorate(fn) if fn is not None else decorate
+
+
+class DiskCache:
+    """A directory of cached values that persists across processes.
+
+    ``serializer`` is ``"json"`` (portable; JSON values only) or ``"pickle"``
+    (any picklable object; only load caches you wrote yourself).  Keys may be
+    any JSON-like value and are hashed with
+    :func:`~pipewright.core.ids.stable_hash` into file names.  ``clock`` is
+    wall-clock time because expiry must survive restarts.  Writes are atomic
+    and corrupt entries are treated as misses.
+    """
+
+    _SUFFIX = {"json": ".json", "pickle": ".pkl"}
+
+    def __init__(self, directory: str | os.PathLike[str], *, serializer: str = "json", default_ttl: float | None = None,
+                 clock: Callable[[], float] = time.time) -> None:
+        if serializer not in self._SUFFIX:
+            raise ConfigError(f"unknown serializer {serializer!r}; expected 'json' or 'pickle'", details={"serializer": serializer})
+        if default_ttl is not None and default_ttl <= 0:
+            raise ConfigError("default_ttl must be positive", details={"default_ttl": default_ttl})
+        self.directory = Path(directory)
+        self.serializer = serializer
+        self.default_ttl = default_ttl
+        self._clock = clock
+
+    def path_for(self, key: Any) -> Path:
+        """File that stores ``key``."""
+        digest = stable_hash(key, 40)
+        return self.directory / digest[:2] / (digest[2:] + self._SUFFIX[self.serializer])
+
+    def _read(self, path: Path) -> tuple[float | None, Any]:
+        if self.serializer == "json":
+            envelope = json.loads(path.read_text(encoding="utf-8"))
+            return envelope["expires"], envelope["value"]
+        with open(path, "rb") as handle:
+            expires, value = pickle.load(handle)
+        return expires, value
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        """Return the stored value, or ``default`` if missing, expired or unreadable."""
+        path = self.path_for(key)
+        try:
+            expires, value = self._read(path)
+        except FileNotFoundError:
+            return default
+        except _UNREADABLE:
+            expires = -math.inf
+        if expires is not None and self._clock() >= expires:
+            self._remove(path)
+            return default
+        return value
+
+    def set(self, key: Any, value: Any, ttl: float | None | object = _MISSING) -> Path:
+        """Store ``value`` under ``key`` and return the entry's path."""
+        lifetime = self.default_ttl if ttl is _MISSING else ttl
+        if lifetime is not None and lifetime <= 0:  # type: ignore[operator]
+            raise ConfigError("entry ttl must be positive", details={"ttl": lifetime})
+        expires = None if lifetime is None else self._clock() + lifetime  # type: ignore[operator]
+        path = self.path_for(key)
+        if self.serializer == "json":
+            try:
+                payload = json.dumps({"key": repr(key), "expires": expires, "value": value}, sort_keys=True)
+            except (TypeError, ValueError) as exc:
+                raise ConfigError(f"value for key {key!r} is not JSON-serialisable: {exc}") from exc
+            with atomic_write(path, "w", fsync=False) as handle:
+                handle.write(payload)
+        else:
+            data = pickle.dumps((expires, value), protocol=pickle.HIGHEST_PROTOCOL)
+            with atomic_write(path, "wb", fsync=False) as handle:
+                handle.write(data)
+        return path
+
+    def get_or_set(self, key: Any, factory: Callable[[], Any], ttl: float | None | object = _MISSING) -> Any:
+        """Return the cached value or compute and store ``factory()``."""
+        value = self.get(key, _MISSING)
+        if value is _MISSING:
+            value = factory()
+            self.set(key, value, ttl)
+        return value
+
+    def delete(self, key: Any) -> bool:
+        """Remove ``key``; returns whether an entry existed."""
+        return self._remove(self.path_for(key))
+
+    def _remove(self, path: Path) -> bool:
+        with contextlib.suppress(FileNotFoundError):
+            path.unlink()
+            return True
+        return False
+
+    def _entries(self) -> Iterator[Path]:
+        if not self.directory.is_dir():
+            return iter(())
+        return self.directory.glob(f"??/*{self._SUFFIX[self.serializer]}")
+
+    def __contains__(self, key: Any) -> bool:
+        return self.get(key, _MISSING) is not _MISSING
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self._entries())
+
+    def clear(self) -> int:
+        """Delete every entry; returns how many were removed."""
+        return sum(self._remove(path) for path in list(self._entries()))
+
+    def prune(self) -> int:
+        """Delete expired and unreadable entries; returns how many were removed."""
+        removed = 0
+        now = self._clock()
+        for path in list(self._entries()):
+            try:
+                expires, _ = self._read(path)
+            except FileNotFoundError:
+                continue
+            except _UNREADABLE:
+                expires = -math.inf
+            if expires is not None and now >= expires:
+                removed += self._remove(path)
+        return removed
