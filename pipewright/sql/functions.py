@@ -131,3 +131,57 @@ def lookup_function(name: str) -> SqlFunction | None:
         return None
     deterministic = getattr(entry, "deterministic", False) is True
     return SqlFunction(key, entry, 0, None, strict=False, deterministic=deterministic, returns=DataType.ANY)
+
+
+def is_volatile(expr: Node) -> bool:
+    """True if ``expr`` contains a subquery or a non-deterministic function.
+
+    Volatile expressions must be evaluated exactly where the query puts
+    them, so the optimizer neither folds nor moves them.
+    """
+    for node in expr.walk():
+        if isinstance(node, SubqueryExpr):
+            return True
+        if isinstance(node, FunctionCall):
+            function = lookup_function(node.name)
+            if function is None or not function.deterministic:
+                return True
+    return False
+
+
+def function_names() -> list[str]:
+    """Every scalar function name callable from SQL."""
+    return sorted(set(BUILTINS) | set(FUNCTIONS.names()))
+
+
+def unknown_function_error(name: str, extra: Sequence[str] = (), *, source: str | None = None, position: int | None = None) -> QueryError:
+    """Build a "no such function" error with a spelling suggestion."""
+    hint = suggest(name, [*function_names(), *extra])
+    message = f"unknown function {name}()"
+    if hint:
+        message += f"; did you mean {hint}()?"
+    return QueryError(message, source=source, position=position)
+
+
+def _common(types: Sequence[DataType]) -> DataType:
+    result = DataType.NULL
+    for dtype in types:
+        result = common_supertype(result, dtype)
+    return DataType.ANY if result is DataType.NULL else result
+
+
+def _int(value: Any, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float, decimal.Decimal)):
+        raise QueryError(f"{what} must be an integer, got {value!r}")
+    if value != int(value):
+        raise QueryError(f"{what} must be an integer, got {value!r}")
+    return int(value)
+
+
+def _number(value: Any, fn: str) -> int | float | decimal.Decimal:
+    if isinstance(value, bool) or not isinstance(value, (int, float, decimal.Decimal)):
+        raise QueryError(f"{fn}() expects a number, got {type_of(value).value} {value!r}")
+    return value
+
+
+# -- strings ----------------------------------------------------------------
