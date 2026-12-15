@@ -299,3 +299,76 @@ class Cast(Node):
     target: DataType
     safe: bool = False
     _children: ClassVar[tuple[str, ...]] = ("operand",)
+
+
+def walk(node: Node) -> Iterator[Node]:
+    """Yield ``node`` and all of its descendants in pre-order."""
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        yield current
+        stack.extend(reversed(current.children()))
+
+
+def count_nodes(node: Node) -> int:
+    """Total number of nodes in the tree."""
+    return sum(1 for _ in walk(node))
+
+
+def depth(node: Node) -> int:
+    """Height of the tree (a lone literal has depth 1)."""
+    children = node.children()
+    return 1 + (max(depth(child) for child in children) if children else 0)
+
+
+class NodeVisitor(Generic[T]):
+    """Dispatches ``visit(node)`` to ``visit_<ClassName>(node, *args)``.
+
+    Unhandled node types go to :meth:`generic_visit`, which by default visits
+    every child and returns ``None``.  Extra positional and keyword arguments
+    are forwarded unchanged, which lets evaluators thread the current row
+    through the traversal.
+    """
+
+    _method_cache: ClassVar[dict[tuple[type, type], str]] = {}
+
+    def visit(self, node: Node, *args: Any, **kwargs: Any) -> T:
+        key = (type(self), type(node))
+        name = NodeVisitor._method_cache.get(key)
+        if name is None:
+            candidate = "visit_" + type(node).__name__
+            name = candidate if hasattr(self, candidate) else "generic_visit"
+            NodeVisitor._method_cache[key] = name
+        return getattr(self, name)(node, *args, **kwargs)
+
+    def generic_visit(self, node: Node, *args: Any, **kwargs: Any) -> Any:
+        for child in node.children():
+            self.visit(child, *args, **kwargs)
+        return None
+
+
+class NodeTransformer(NodeVisitor[Node]):
+    """Visitor that rebuilds the tree.
+
+    The default :meth:`generic_visit` transforms the children and returns a
+    copy of the node only if one of them changed, so untouched subtrees are
+    shared with the input.
+    """
+
+    def generic_visit(self, node: Node, *args: Any, **kwargs: Any) -> Node:
+        return node.replace_children(lambda child: self.visit(child, *args, **kwargs))
+
+
+def lit(value: Any) -> Literal:
+    """Shorthand for :class:`Literal`."""
+    return Literal(value)
+
+
+def col(name: str) -> Column:
+    """Shorthand for :class:`Column`."""
+    return Column(name)
+
+
+def call(name: str, *args: Node) -> Call:
+    """Shorthand for :class:`Call` (the name is lower-cased)."""
+    return Call(name.lower(), tuple(args))
