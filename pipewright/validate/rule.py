@@ -454,3 +454,68 @@ class RowRule(Rule):
                 observed=len(failing), checked_count=checked,
             )
         return self.make_result(True, self.describe_success(checked), observed=0, checked_count=checked)
+
+
+def register_rule(name: str | None = None, *, aliases: tuple[str, ...] = ()) -> Any:
+    """Class decorator registering a rule in :data:`RULES`."""
+    return RULES.register(name, aliases=aliases)
+
+
+def rule_class(type_name: str) -> type[Rule]:
+    """Look up a registered rule class, raising :class:`ConfigError` if unknown."""
+    try:
+        cls = RULES.get(type_name)
+    except NotFoundError:
+        candidates = [*RULES.names(), *(alias for name in RULES.names() for alias in RULES.aliases_of(name))]
+        hint = suggest(type_name, candidates)
+        message = f"no rule named {type_name!r}" + (f"; did you mean {hint!r}?" if hint else "")
+        raise ConfigError(message, details={"rule_type": type_name, "available": RULES.names()}) from None
+    if not (isinstance(cls, type) and issubclass(cls, Rule)):
+        raise ConfigError(f"registered rule {type_name!r} is not a Rule subclass", details={"rule_type": type_name})
+    return cls
+
+
+def build_rule(config: Rule | Mapping[str, Any], **overrides: Any) -> Rule:
+    """Create a rule from a configuration dictionary.
+
+    The rule type comes from the ``type`` key (``rule`` is accepted as an
+    alias).  An existing :class:`Rule` is returned unchanged unless
+    ``overrides`` are given, in which case it is rebuilt from its config.
+    """
+    if isinstance(config, Rule):
+        if not overrides:
+            return config
+        config = config.to_config()
+    if not isinstance(config, Mapping):
+        raise ConfigError(f"rule configuration must be a mapping, got {type(config).__name__}")
+    options = dict(config)
+    options.update(overrides)
+    type_name = options.pop("type", None) or options.pop("rule", None)
+    if not type_name or not isinstance(type_name, str):
+        raise ConfigError("rule configuration requires a 'type'", details={"config": jsonable(dict(config))})
+    cls = rule_class(type_name)
+    try:
+        rule = cls.from_options(options)
+    except ConfigError as exc:
+        raise exc.with_details(rule_type=type_name)
+    assert isinstance(rule, Rule)
+    return rule
+
+
+def build_rules(configs: Iterable[Rule | Mapping[str, Any]]) -> list[Rule]:
+    """Build several rules, adding the list position to configuration errors."""
+    rules = []
+    for position, config in enumerate(configs):
+        try:
+            rules.append(build_rule(config))
+        except ConfigError as exc:
+            raise exc.with_details(position=position)
+    return rules
+
+
+def bind_schema(expression: str, schema: Schema | None, option: str, rule: str) -> CompiledExpr:
+    """Compile ``expression`` for ``rule``, converting syntax errors to :class:`ConfigError`."""
+    try:
+        return compile_expr(expression, schema)
+    except ExpressionError as exc:
+        raise ConfigError(f"{rule}: invalid {option} expression: {exc}", details={option: expression}) from exc
