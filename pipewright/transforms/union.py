@@ -93,3 +93,38 @@ class Union(MultiTableTransform):
             shared = set.intersection(*(set(s.names) for s in schemas))
             merged = Schema(f if f.name in shared else f.with_nullable(True) for f in merged)
         return merged
+
+    def process_many(self, tables: Mapping[str, Table], ctx: Any = None) -> Table:
+        names = list(tables)
+        inputs = [tables[n] for n in names]
+        schema = self.output_schema_many({n: t.schema for n, t in tables.items()})
+        assert schema is not None
+        if self.source_column and self.source_column in self._merge([t.schema for t in inputs], names):
+            raise TransformError(f"union source_column {self.source_column!r} already exists in an input")
+        targets = [f for f in schema if f.name != self.source_column]
+        rows: list[Row] = []
+        for input_name, table in zip(names, inputs):
+            pairs: list[tuple[str, str | None]]
+            if self.mode == "by_position":
+                pairs = list(zip((f.name for f in targets), table.columns))
+            else:
+                pairs = [(f.name, f.name if f.name in table.schema else None) for f in targets]
+            converters = self._converters(targets, table.schema, pairs)
+            for row in table.rows:
+                out: Row = {}
+                for (target, source), convert in zip(pairs, converters):
+                    value = row[source] if source is not None else None
+                    out[target] = convert(value) if convert is not None else value
+                if self.source_column:
+                    out[self.source_column] = input_name
+                rows.append(out)
+        if self.distinct:
+            seen: set[tuple] = set()
+            unique: list[Row] = []
+            for row in rows:
+                key = tuple(hashable(v) for v in row.values())
+                if key not in seen:
+                    seen.add(key)
+                    unique.append(row)
+            rows = unique
+        return Table(schema, rows, validate=False)
