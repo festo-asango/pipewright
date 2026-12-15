@@ -71,3 +71,48 @@ def stylesheet(scope: str = ".pw-chart") -> str:
         f"{scope} .pw-bar:hover,{scope} .pw-dot:hover,{scope} .pw-slice:hover{{opacity:.8}}"
         + series
     )
+
+
+def fmt(value: float) -> str:
+    """Compact coordinate: at most two decimals, no trailing zeros."""
+    if not math.isfinite(value):
+        raise ConfigError(f"non-finite SVG coordinate {value!r}")
+    text = f"{value:.2f}".rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text
+
+
+class Element:
+    """An SVG element with attributes, child elements and optional text."""
+
+    __slots__ = ("tag", "attrs", "children", "text")
+
+    def __init__(self, tag: str, text: str | None = None, **attrs: Any) -> None:
+        self.tag = tag
+        self.text = text
+        self.children: list[Element] = []
+        self.attrs: dict[str, Any] = {}
+        for key, value in attrs.items():
+            self.attrs[key.rstrip("_").replace("_", "-")] = value
+
+    def add(self, *children: "Element | None") -> "Element":
+        """Append children (``None`` entries are skipped); returns ``self``."""
+        self.children.extend(c for c in children if c is not None)
+        return self
+
+    def extend(self, children: Iterable["Element"]) -> "Element":
+        self.children.extend(children)
+        return self
+
+    def render(self) -> str:
+        parts = [f"<{self.tag}"]
+        for key, value in self.attrs.items():
+            if value is None or value is False:
+                continue
+            if isinstance(value, float):
+                value = fmt(value)
+            parts.append(f' {key}="{html.escape(str(value), quote=True)}"')
+        if not self.children and self.text is None:
+            return "".join(parts) + "/>"
+        inner = html.escape(self.text, quote=False) if self.text is not None else ""
+        inner += "".join(child.render() for child in self.children)
+        return "".join(parts) + f">{inner}</{self.tag}>"
