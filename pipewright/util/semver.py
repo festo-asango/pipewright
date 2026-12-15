@@ -49,3 +49,118 @@ def _pre_key(pre: tuple[str | int, ...]) -> tuple:
     if not pre:
         return (1,)
     return (0, *((0, part, "") if isinstance(part, int) else (1, 0, part) for part in pre), (-1,))
+
+
+def _split_identifiers(text: str | None, *, numeric: bool) -> tuple[str | int, ...]:
+    if not text:
+        return ()
+    parts: list[str | int] = []
+    for part in text.split("."):
+        parts.append(int(part) if numeric and part.isdigit() else part)
+    return tuple(parts)
+
+
+@functools.total_ordering
+@dataclasses.dataclass(frozen=True)
+class Version:
+    """An immutable semantic version ordered by SemVer precedence (build metadata ignored)."""
+
+    major: int
+    minor: int = 0
+    patch: int = 0
+    prerelease: tuple[str | int, ...] = ()
+    build: tuple[str, ...] = dataclasses.field(default=(), compare=False)
+
+    @classmethod
+    def parse(cls, text: "str | Version", *, loose: bool = False) -> "Version":
+        """Parse ``"1.2.3-rc.1+build.5"``; ``loose`` also accepts ``"v1.2"`` or ``"1.2.3rc1"``."""
+        if isinstance(text, Version):
+            return text
+        source = text.strip()
+        match = (_LOOSE_RE if loose else _VERSION_RE).match(source)
+        if match is None:
+            hint = "" if loose else " (pass loose=True to accept partial versions such as 'v1.2')"
+            raise ParseError(f"invalid semantic version {text!r}{hint}", text=text)
+        pre = match.group("pre")
+        if pre and not loose:
+            for part in pre.split("."):
+                if part.isdigit() and len(part) > 1 and part.startswith("0"):
+                    raise ParseError(f"numeric pre-release identifier {part!r} has a leading zero", text=text)
+        build = tuple(str(p) for p in _split_identifiers(match.group("build"), numeric=False))
+        major, minor, patch = (int(match.group(name) or 0) for name in ("major", "minor", "patch"))
+        return cls(major, minor, patch, _split_identifiers(pre, numeric=True), build)
+
+    def __str__(self) -> str:
+        text = f"{self.major}.{self.minor}.{self.patch}"
+        if self.prerelease:
+            text += "-" + ".".join(str(p) for p in self.prerelease)
+        if self.build:
+            text += "+" + ".".join(self.build)
+        return text
+
+    def __repr__(self) -> str:
+        return f"Version({str(self)!r})"
+
+    def _key(self) -> tuple:
+        return (self.major, self.minor, self.patch, _pre_key(self.prerelease))
+
+    def __lt__(self, other: object) -> bool:
+        if isinstance(other, str):
+            other = Version.parse(other)
+        if not isinstance(other, Version):
+            return NotImplemented
+        return self._key() < other._key()
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, str):
+            try:
+                other = Version.parse(other)
+            except ParseError:
+                return False
+        if not isinstance(other, Version):
+            return NotImplemented
+        return self._key() == other._key()
+
+    def __hash__(self) -> int:
+        return hash(self._key())
+
+    @property
+    def is_prerelease(self) -> bool:
+        return bool(self.prerelease)
+
+    @property
+    def release(self) -> "Version":
+        """This version without pre-release and build metadata."""
+        return Version(self.major, self.minor, self.patch)
+
+    def bump(self, part: str, *, prerelease_tag: str = "rc") -> "Version":
+        """Return the next version.
+
+        ``part`` is ``"major"``, ``"minor"``, ``"patch"`` or ``"prerelease"``.
+        Bumping a pre-release's own level finalises it (``1.2.0-rc.1`` bumped
+        by ``minor`` is ``1.2.0``).  ``"prerelease"`` increments the last
+        numeric identifier (``1.2.0-rc.1`` -> ``1.2.0-rc.2``) or starts
+        ``<next patch>-<tag>.1`` for a release.
+        """
+        if part == "major":
+            if self.prerelease and self.minor == 0 and self.patch == 0:
+                return self.release
+            return Version(self.major + 1, 0, 0)
+        if part == "minor":
+            if self.prerelease and self.patch == 0:
+                return self.release
+            return Version(self.major, self.minor + 1, 0)
+        if part == "patch":
+            if self.prerelease:
+                return self.release
+            return Version(self.major, self.minor, self.patch + 1)
+        if part == "prerelease":
+            if not self.prerelease:
+                return Version(self.major, self.minor, self.patch + 1, (prerelease_tag, 1))
+            parts = list(self.prerelease)
+            for index in range(len(parts) - 1, -1, -1):
+                if isinstance(parts[index], int):
+                    parts[index] = parts[index] + 1  # type: ignore[operator]
+                    return Version(self.major, self.minor, self.patch, tuple(parts))
+            return Version(self.major, self.minor, self.patch, (*parts, 1))
+        raise ParseError(f"unknown version part {part!r}; expected major, minor, patch or prerelease", text=part)
