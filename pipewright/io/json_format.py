@@ -149,3 +149,89 @@ class JsonSource(FileSource):
         with self.open_text(path, newline=None) as stream:
             document = self.load(stream, str(path))
         return self.parse_document(document, str(path), self.schema_for(path, ctx))
+
+
+@SINKS.register()
+class JsonSink(FileSink):
+    """Write a table as a JSON array of objects.
+
+    ``pretty`` indents with ``indent`` spaces; otherwise the output is
+    compact.  ``records_path`` wraps the array in an envelope object
+    (``{"data": {"items": [...]}}`` for ``data.items``) and ``envelope``
+    supplies extra top-level members.  ``unflatten`` turns dotted columns
+    back into nested objects.  ``orient="columns"`` writes
+    ``{"col": [values...]}`` instead of records.  ``decimal_as`` writes
+    decimals as numbers or strings; ``drop_nulls`` omits null members.
+    Appending re-reads the existing array and rewrites the file atomically.
+    """
+
+    name = "json"
+    streaming_append = False
+    newline = None
+
+    def __init__(
+        self,
+        path: Any,
+        *,
+        pretty: bool = True,
+        indent: int = 2,
+        sort_keys: bool = False,
+        ensure_ascii: bool = False,
+        records_path: str | None = None,
+        envelope: Mapping[str, Any] | None = None,
+        unflatten: bool = False,
+        sep: str = ".",
+        orient: str = "records",
+        decimal_as: str = "number",
+        drop_nulls: bool = False,
+        **options: Any,
+    ) -> None:
+        super().__init__(path, **options)
+        self.pretty = bool(pretty)
+        self.indent = int(indent)
+        self.sort_keys = bool(sort_keys)
+        self.ensure_ascii = bool(ensure_ascii)
+        self.records_path = records_path
+        self.envelope = dict(envelope or {})
+        self.unflatten = bool(unflatten)
+        self.sep = sep
+        self.orient = check_choice("orient", orient, ("records", "columns"))
+        self.decimal_as = check_decimal_as(decimal_as)
+        self.drop_nulls = bool(drop_nulls)
+
+    def document(self, table: Table) -> Any:
+        """The JSON-ready document for ``table``."""
+        rows: Iterable[dict[str, Any]] = (
+            to_json_row(row, decimal_as=self.decimal_as, drop_nulls=self.drop_nulls) for row in table.rows
+        )
+        if self.orient == "columns":
+            converted = list(rows)
+            payload: Any = {name: [row.get(name) for row in converted] for name in table.columns}
+        else:
+            payload = [unflatten_record(row, sep=self.sep) for row in rows] if self.unflatten else list(rows)
+        if self.records_path:
+            return set_dotted(dict(self.envelope), self.records_path, payload, sep=self.sep)
+        if self.envelope:
+            raise ConnectorError("'envelope' requires 'records_path' to say where the records go")
+        return payload
+
+    def write_stream(self, stream: TextIO, table: Table, *, appending: bool) -> None:
+        options: dict[str, Any] = {"ensure_ascii": self.ensure_ascii, "sort_keys": self.sort_keys}
+        if self.pretty:
+            options["indent"] = self.indent
+        else:
+            options["separators"] = (",", ":")
+        json.dump(self.document(table), stream, **options)
+        stream.write("\n")
+
+    def read_existing(self, target: Path) -> Table:
+        source = JsonSource(
+            target,
+            records_path=self.records_path,
+            orient=self.orient,
+            flatten=self.unflatten,
+            sep=self.sep,
+            encoding=self.encoding,
+            compression=self.compression,
+        )
+        return source.read()
