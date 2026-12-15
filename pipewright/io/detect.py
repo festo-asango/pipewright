@@ -61,3 +61,78 @@ def register_extension(extension: str, fmt: str, *, replace: bool = False) -> No
         if current is not None and current != fmt and not replace:
             raise ConfigError(f"extension {ext!r} is already mapped to {current!r}")
         _EXTENSIONS[ext] = fmt
+
+
+def extension_map() -> dict[str, str]:
+    """Copy of the extension-to-format table."""
+    with _lock:
+        return dict(_EXTENSIONS)
+
+
+def format_from_extension(path: str | os.PathLike) -> str | None:
+    """Format implied by the extension of ``path``, ignoring compression suffixes."""
+    stripped, _ = split_compression_suffix(Path(os.fspath(path)))
+    with _lock:
+        return _EXTENSIONS.get(stripped.suffix.lower())
+
+
+def is_partitioned_dir(path: Path) -> bool:
+    """True if ``path`` is a directory with ``key=value`` sub-directories."""
+    if not path.is_dir():
+        return False
+    return any(child.is_dir() and _PARTITION_DIR_RE.match(child.name) for child in path.iterdir())
+
+
+def sniff_format(sample: bytes) -> str | None:
+    """Guess a format from the first bytes of a file (after decompression).
+
+    Recognises SQLite databases, JSON documents, JSON Lines, XML, HTML,
+    Markdown tables and delimited text; returns ``None`` for binary data.
+    """
+    if sample.startswith(b"SQLite format 3\x00"):
+        return "sqlite"
+    if b"\x00" in sample[:1024] and not sample.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return None
+    text = sample.decode("utf-8", errors="replace").lstrip("﻿ \t\r\n")
+    if not text:
+        return None
+    lowered = text[:512].lower()
+    if text.startswith("["):
+        return "json"
+    if text.startswith("{"):
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        complete = lines[:-1] if len(lines) > 1 else lines
+        if len(lines) > 1 and all(line.startswith("{") and line.endswith("}") for line in complete):
+            return "jsonl"
+        return "json"
+    if lowered.startswith(("<!doctype html", "<html")) or "<table" in lowered:
+        return "html"
+    if text.startswith("<"):
+        return "xml"
+    lines = text.splitlines()
+    first = lines[0]
+    second = lines[1] if len(lines) > 1 else ""
+    if first.startswith("|") or _MD_SEPARATOR_RE.match(second):
+        return "markdown"
+    if "\t" in first:
+        return "tsv"
+    if first.count("|") >= 2 and first.count("|") > first.count(","):
+        return "psv"
+    return "csv"
+
+
+def sniff_file_format(path: Path) -> str | None:
+    """Read the beginning of ``path`` (decompressing if needed) and sniff it."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(_SNIFF_BYTES)
+    except OSError:
+        return None
+    codec = sniff_compression(head)
+    if codec != NONE:
+        try:
+            with open_binary_reader(path, codec) as stream:
+                head = stream.read(_SNIFF_BYTES)
+        except (ConnectorError, OSError, EOFError):
+            return None
+    return sniff_format(head)
