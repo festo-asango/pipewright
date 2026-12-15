@@ -409,3 +409,47 @@ class ExpressionParser(abc.ABC):
         self.expect_op(")")
         window = self._parse_window_spec() if self.accept_keyword("OVER") else None
         return FunctionCall(name, args, distinct, star, window, pos=token.pos)
+
+    def _parse_extract(self, token: Token) -> Expr:
+        """Parse the rest of ``EXTRACT(field FROM value)`` into a ``date_part`` call."""
+        if self.current.type not in (TokenType.IDENT, TokenType.STRING):
+            self.unexpected("a date part name")
+        field = str(self.advance().value).lower()
+        self.expect_keyword("FROM")
+        value = self.parse_expr()
+        self.expect_op(")")
+        return FunctionCall("date_part", (Literal(field, DataType.STRING), value), pos=token.pos)
+
+    def _parse_window_spec(self) -> WindowSpec:
+        self.expect_op("(")
+        partition: tuple[Expr, ...] = ()
+        order: tuple[SortItem, ...] = ()
+        if self.accept_keyword("PARTITION"):
+            self.expect_keyword("BY")
+            partition = self.parse_expr_list()
+        if self.accept_keyword("ORDER"):
+            self.expect_keyword("BY")
+            order = self.parse_sort_items()
+        self.expect_op(")")
+        return WindowSpec(partition, order)
+
+    def parse_sort_items(self) -> tuple[SortItem, ...]:
+        """Parse ``expr [ASC|DESC] [NULLS FIRST|LAST], ...``."""
+        items = []
+        while True:
+            expr = self.parse_expr()
+            descending = False
+            if self.accept_keyword("DESC"):
+                descending = True
+            else:
+                self.accept_keyword("ASC")
+            nulls_first = None
+            if self.accept_word("NULLS"):
+                if self.accept_word("FIRST"):
+                    nulls_first = True
+                else:
+                    self.expect_word("LAST")
+                    nulls_first = False
+            items.append(SortItem(expr, descending, nulls_first, pos=expr.pos))
+            if not self.accept_op(","):
+                return tuple(items)
