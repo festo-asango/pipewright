@@ -181,3 +181,72 @@ class EventLog:
             return []
         with target.open(encoding="utf-8") as handle:
             return [json.loads(line) for line in handle if line.strip()]
+
+
+class RunTimeline:
+    """Records when each step started and finished, for a Gantt-style view.
+
+    Useful with the threaded executor to see which steps overlapped and
+    where the run spent its time.
+    """
+
+    def __init__(self, bus: EventBus) -> None:
+        self.started: dict[str, float] = {}
+        self.finished: dict[str, tuple[float, str]] = {}
+        self._lock = threading.Lock()
+        self._subs = [bus.subscribe(STEP_STARTED, self._on_start), bus.subscribe("step.*", self._on_end)]
+
+    def _on_start(self, event: Event) -> None:
+        with self._lock:
+            self.started.setdefault(event.payload["step"], event.timestamp)
+
+    def _on_end(self, event: Event) -> None:
+        if event.kind not in (STEP_FINISHED, STEP_FAILED):
+            return
+        status = "failed" if event.kind == STEP_FAILED else str(event.payload.get("status", "succeeded"))
+        with self._lock:
+            self.finished[event.payload["step"]] = (event.timestamp, status)
+
+    def spans(self) -> list[tuple[str, float, float, str]]:
+        """``(step, start, end, status)`` relative to the first start, in start order."""
+        with self._lock:
+            if not self.started:
+                return []
+            origin = min(self.started.values())
+            rows = []
+            for step, start in sorted(self.started.items(), key=lambda item: item[1]):
+                end, status = self.finished.get(step, (start, "running"))
+                rows.append((step, start - origin, end - origin, status))
+            return rows
+
+    def max_concurrency(self) -> int:
+        """Largest number of steps that were running at the same time."""
+        points: list[tuple[float, int]] = []
+        for _step, start, end, _status in self.spans():
+            points.append((start, 1))
+            points.append((end, -1))
+        running = peak = 0
+        for _time, delta in sorted(points, key=lambda p: (p[0], p[1])):
+            running += delta
+            peak = max(peak, running)
+        return peak
+
+    def render(self, width: int = 50) -> str:
+        """One bar per step scaled to ``width`` characters."""
+        spans = self.spans()
+        if not spans:
+            return "(no steps ran)"
+        total = max(end for _s, _b, end, _st in spans) or 1e-9
+        label = max(len(step) for step, *_ in spans)
+        lines = []
+        for step, start, end, status in spans:
+            left = int(round(start / total * width))
+            length = max(1, int(round((end - start) / total * width)))
+            bar = " " * left + ("x" if status == "failed" else "#") * length
+            lines.append(f"{step.ljust(label)} |{bar.ljust(width)}| {end - start:.3f}s {status}")
+        return "\n".join(lines)
+
+    def close(self) -> None:
+        for sub in self._subs:
+            sub.cancel()
+        self._subs.clear()
