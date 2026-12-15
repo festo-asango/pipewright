@@ -190,3 +190,95 @@ def _tokenize(source: str, name: str) -> list[_Token]:
     if text_start < len(source):
         tokens.append(_Token("text", source[text_start:], *positions.at(text_start)))
     return tokens
+
+
+def _unescape(text: str) -> str:
+    return re.sub(r"\\(.)", r"\1", text)
+
+
+class Template:
+    """A compiled template.
+
+    ``name`` appears in error messages and ``filters`` adds or overrides
+    filters (``name -> callable(value, *args)``).  With ``strict`` missing
+    variables raise :class:`~pipewright.util.errors.TemplateError` instead of
+    rendering as empty strings (unless a ``default`` filter is applied).
+    ``autoescape`` HTML-escapes ``{{ }}`` output.
+    """
+
+    def __init__(self, source: str, *, name: str = "<template>", filters: Mapping[str, Callable[..., Any]] | None = None,
+                 strict: bool = False, autoescape: bool = True) -> None:
+        self.source = source
+        self.name = name
+        self.filters = {**DEFAULT_FILTERS, **(filters or {})}
+        self.strict = strict
+        self.autoescape = autoescape
+        self._nodes = self._parse(_tokenize(source, name))
+
+    def _error(self, message: str, line: int | None = None, column: int | None = None) -> TemplateError:
+        return TemplateError(message, name=self.name, line=line, column=column)
+
+    def _parse(self, tokens: Sequence[_Token]) -> list[Any]:
+        root: list[Any] = []
+        stack: list[tuple[_Token, list[Any]]] = []
+        current = root
+        for token in tokens:
+            if token.kind == "text":
+                current.append(token.value)
+            elif token.kind in ("var", "raw"):
+                current.append(_Var(self._parse_expr(token), escape=token.kind == "var" and self.autoescape))
+            elif token.kind in ("section", "inverted"):
+                children: list[Any] = []
+                current.append(_Section(self._parse_expr(token), token.kind == "inverted", children))
+                stack.append((token, current))
+                current = children
+            elif token.kind == "close":
+                if not stack:
+                    raise self._error(f"closing tag {{{{/ {token.value} }}}} has no open section", token.line, token.column)
+                opened, parent = stack.pop()
+                if token.value not in (opened.value, _split_pipes(opened.value)[0].strip()):
+                    message = f"closing tag {{{{/ {token.value} }}}} does not match section {opened.value!r} opened at line {opened.line}"
+                    raise self._error(message, token.line, token.column)
+                current = parent
+        if stack:
+            opened = stack[-1][0]
+            raise self._error(f"section {opened.value!r} is never closed", opened.line, opened.column)
+        return root
+
+    def _parse_expr(self, token: _Token) -> _Expr:
+        parts = _split_pipes(token.value)
+        path = parts[0].strip()
+        if not _PATH_RE.match(path):
+            raise self._error(f"invalid variable name {path!r}", token.line, token.column)
+        filters = []
+        for raw in parts[1:]:
+            name, _, arg_text = raw.strip().partition(":")
+            name = name.strip()
+            fn = self.filters.get(name)
+            if fn is None:
+                known = ", ".join(sorted(self.filters))
+                raise self._error(f"unknown filter {name!r} (known filters: {known})", token.line, token.column)
+            filters.append(_Filter(name, fn, self._parse_args(arg_text, token) if arg_text.strip() else ()))
+        return _Expr(path, tuple(filters), token.line, token.column)
+
+    def _parse_args(self, text: str, token: _Token) -> tuple[tuple[str, Any], ...]:
+        args: list[tuple[str, Any]] = []
+        pos = 0
+        while pos < len(text):
+            match = _ARG_RE.match(text, pos)
+            if match is None or match.end() == pos:
+                raise self._error(f"invalid filter argument near {text[pos:]!r}", token.line, token.column)
+            quoted = match.group("dq") if match.group("dq") is not None else match.group("sq")
+            if quoted is not None:
+                args.append(("lit", _unescape(quoted)))
+            elif match.group("num") is not None:
+                number = match.group("num")
+                args.append(("lit", float(number) if "." in number else int(number)))
+            elif match.group("const") is not None:
+                args.append(("lit", {"true": True, "false": False}.get(match.group("const"))))
+            else:
+                args.append(("path", match.group("path")))
+            pos = match.end()
+            if match.group("sep") == "" and pos < len(text):
+                raise self._error(f"expected ',' between filter arguments in {text!r}", token.line, token.column)
+        return tuple(args)
