@@ -191,3 +191,54 @@ class Aggregate(TableTransform):
 
         emit(0, ())
         return rows
+
+    def _refine(self, schema: Schema, rows: list[Row]) -> Schema:
+        """Replace ``any`` aggregation types with types inferred from results."""
+        fields = []
+        outputs = {spec.output for spec in self.specs}
+        for field in schema:
+            if field.name in outputs and field.dtype is DataType.ANY:
+                field = field.with_type(infer_dtype(row[field.name] for row in rows))
+            fields.append(field)
+        return Schema(fields)
+
+
+@TRANSFORMS.register("count_by", aliases=("value_counts",))
+class CountBy(TableTransform):
+    """Count rows per distinct combination of key columns.
+
+    Options:
+        by: key column(s).
+        output: name of the count column (default ``count``).
+        sort: ``count`` (default; most frequent first), ``keys`` or ``none``.
+        normalize: emit shares of the total instead of counts.
+    """
+
+    name = "count_by"
+
+    def __init__(self, by: str | Sequence[str], output: str = "count", sort: str = "count", normalize: bool = False) -> None:
+        self.by = as_list(by, "by", allow_empty=False)
+        self.output = output
+        self.sort = check_choice(sort, ("count", "keys", "none"), "sort")
+        self.normalize = bool(normalize)
+        if output in self.by:
+            raise TransformError(f"count_by output {output!r} clashes with a key column")
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        dtype = DataType.FLOAT if self.normalize else DataType.INT
+        return Schema([*(input_schema.field(k) for k in self.by), Field(self.output, dtype, nullable=False)])
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = self.output_schema(table.schema)
+        groups = table.group_rows(self.by)
+        total = table.num_rows
+        rows: list[Row] = []
+        for members in groups.values():
+            row = {k: members[0][k] for k in self.by}
+            row[self.output] = len(members) / total if self.normalize else len(members)
+            rows.append(row)
+        if self.sort == "count":
+            rows = sort_rows(rows, parse_sort_keys(self.output, descending=True))
+        elif self.sort == "keys":
+            rows = sort_rows(rows, parse_sort_keys(self.by))
+        return Table(schema, rows, validate=False)
