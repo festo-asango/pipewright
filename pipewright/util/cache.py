@@ -169,3 +169,56 @@ class _Unhashable:
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, _Unhashable) and other.digest == self.digest
+
+
+def _freeze(value: Any) -> Hashable:
+    try:
+        hash(value)
+    except TypeError:
+        return _Unhashable(value)
+    return value
+
+
+def make_key(args: tuple[Any, ...], kwargs: dict[str, Any], *, typed: bool = False) -> Hashable:
+    """Default memoize key: positional args plus sorted keyword args.
+
+    Unhashable values (lists, dicts) are keyed by a content hash, so calls
+    with equal lists share an entry.  With ``typed`` ``1`` and ``1.0`` are
+    cached separately.
+    """
+    key: tuple[Any, ...] = tuple(_freeze(a) for a in args)
+    if kwargs:
+        key += (_MISSING,) + tuple((name, _freeze(kwargs[name])) for name in sorted(kwargs))
+    if typed:
+        key += tuple(type(a) for a in args) + tuple(type(kwargs[name]) for name in sorted(kwargs))
+    return key
+
+
+def memoize(fn: F | None = None, *, maxsize: int | None = 128, ttl: float | None = None, key: Callable[..., Hashable] | None = None,
+            typed: bool = False, cache: LRUCache | None = None, clock: Callable[[], float] = time.monotonic) -> Any:
+    """Cache a function's results; usable bare (``@memoize``) or with options.
+
+    ``key`` receives the call's arguments and returns the cache key, e.g.
+    ``key=lambda user, **_: user.id``.  Exceptions are not cached.  The
+    wrapper exposes ``cache``, ``cache_clear()`` and ``cache_info()``.
+    """
+
+    def decorate(func: F) -> F:
+        store: LRUCache = cache if cache is not None else LRUCache(maxsize, ttl, clock=clock)
+        build_key = key or (lambda *args, **kwargs: make_key(args, kwargs, typed=typed))
+
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            cache_key = build_key(*args, **kwargs)
+            value = store.get(cache_key, _MISSING)
+            if value is _MISSING:
+                value = func(*args, **kwargs)
+                store.set(cache_key, value)
+            return value
+
+        wrapper.cache = store  # type: ignore[attr-defined]
+        wrapper.cache_clear = store.clear  # type: ignore[attr-defined]
+        wrapper.cache_info = store.stats  # type: ignore[attr-defined]
+        return wrapper  # type: ignore[return-value]
+
+    return decorate(fn) if fn is not None else decorate
