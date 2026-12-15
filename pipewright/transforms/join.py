@@ -123,3 +123,44 @@ class Join(MultiTableTransform):
         self.indicator = indicator
 
     # -- planning ---------------------------------------------------------
+
+    def plan(self, left: Schema, right: Schema) -> JoinPlan:
+        """Resolve keys and the output layout; raises on unknown columns or clashes."""
+        left.require(self.left_on)
+        right.require(self.right_on)
+        if self.how in ("semi", "anti"):
+            left_only = [_OutputColumn(n, "left", n) for n in left.names]
+            return JoinPlan(self.left_on, self.right_on, left_only, left)
+
+        merged = {r: l for l, r in zip(self.left_on, self.right_on) if l == r}
+        right_names = select_columns(right, self.right_columns, default_all=True)
+        right_names = [n for n in right_names if n not in merged]
+        clashes = set(left.names) & set(right_names)
+        left_suffix, right_suffix = self.suffixes
+        columns: list[_OutputColumn] = []
+        fields: list[Field] = []
+        left_nullable = self.how in ("right", "full")
+        right_nullable = self.how in ("left", "full")
+        merged_left = {l: r for r, l in merged.items()}
+        for field in left:
+            name = field.name + left_suffix if field.name in clashes else field.name
+            fallback = merged_left.get(field.name) if self.how in ("right", "full") else None
+            dtype = field.dtype
+            if fallback is not None:
+                dtype = common_supertype(field.dtype, right.field(fallback).dtype)
+                nullable = field.nullable or right.field(fallback).nullable
+            else:
+                nullable = field.nullable or left_nullable
+            columns.append(_OutputColumn(name, "left", field.name, fallback))
+            fields.append(dataclasses.replace(field, name=name, dtype=dtype, nullable=nullable))
+        for source in right_names:
+            field = right.field(source)
+            name = source + right_suffix if source in clashes else source
+            columns.append(_OutputColumn(name, "right", source))
+            fields.append(dataclasses.replace(field, name=name, nullable=field.nullable or right_nullable))
+        if self.indicator:
+            if self.indicator in {c.name for c in columns}:
+                raise TransformError(f"join indicator column {self.indicator!r} clashes with an output column")
+            fields.append(Field(self.indicator, DataType.STRING, nullable=False))
+        check_unique((f.name for f in fields), "join")
+        return JoinPlan(self.left_on, self.right_on, columns, Schema(fields))
