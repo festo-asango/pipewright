@@ -138,3 +138,35 @@ class CommandGroup:
         if handler is not None:
             parser.set_defaults(handler=handler)
         return parser
+
+
+def subcommands(parser: argparse.ArgumentParser, *, dest: str, title: str = "commands", required: bool = False) -> CommandGroup:
+    """Create a subcommand group on ``parser``.
+
+    Unless ``required`` is set, running the parent without a subcommand
+    prints its help and exits with the usage status.
+    """
+    action = parser.add_subparsers(dest=dest, title=title, metavar="COMMAND")
+    action.required = required
+    parser.set_defaults(handler=functools.partial(_print_help, parser))
+    return CommandGroup(action)
+
+
+def _print_help(parser: argparse.ArgumentParser, args: argparse.Namespace, app: "CliApp") -> int:
+    parser.print_help(app.output.stdout)
+    return 2
+
+
+def ordered_commands() -> list[Command]:
+    """Registered commands in help order."""
+    return sorted((COMMANDS.get(name) for name in COMMANDS.names()), key=lambda c: (c.order, c.name))
+
+
+def install_commands(parser: argparse.ArgumentParser) -> None:
+    """Add every registered command to the top-level ``parser``."""
+    group = subcommands(parser, dest="command")
+    for entry in ordered_commands():
+        sub = group.add(entry.name, help=entry.help, aliases=entry.aliases, description=entry.description)
+        handler = entry.configure(sub)
+        if handler is not None:
+            sub.set_defaults(handler=handler)
