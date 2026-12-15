@@ -277,3 +277,8 @@ class Lexer:
         elif ch == ";":
             hint = "an expression cannot contain statements"
         raise self.error(f"unexpected character {ch!r}", start, hint=hint)
+
+
+def tokenize(source: str) -> list[Token]:
+    """Tokenize ``source``; the result always ends with an ``EOF`` token."""
+    return Lexer(source).tokenize()
