@@ -320,3 +320,20 @@ class TextRenderer(Renderer):
     def render_code(self, block: CodeBlock, depth: int) -> str:
         body = indent(block.code.expandtabs(4).rstrip("\n"), "    ")
         return f"{clean(block.title)}:\n{body}" if block.title else body
+
+    def render_callout(self, block: Callout, depth: int) -> str:
+        icon = _CALLOUT_ICONS[self.unicode][block.level]
+        bar = "│ " if self.unicode else "| "
+        heading = f"{icon} {block.label}"
+        body = wrap(inline_to_text(block.text), self.width - display_width(bar))
+        return "\n".join([f"{bar}{heading}"] + [f"{bar}{line}".rstrip() for line in body])
+
+    def render_divider(self, block: Divider, depth: int) -> str:
+        return ("─" if self.unicode else "-") * self.width
+
+
+def table_to_text(table: Any, **options: Any) -> str:
+    """Render a single core table as a text grid (``max_rows``, ``formats``... as for :class:`TableBlock`)."""
+    renderer_options = {k: options.pop(k) for k in list(options) if k in ("width", "unicode", "table_style", "max_cell_width", "wrap_cells", "row_lines")}
+    renderer = TextRenderer(**renderer_options)
+    return renderer.render_table(TableBlock(table, **options), 0)
