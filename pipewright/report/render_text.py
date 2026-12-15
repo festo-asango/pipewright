@@ -208,3 +208,88 @@ class TextRenderer(Renderer):
         self.chart_height = chart_height
         self.show_metadata = show_metadata
         self._counters: list[int] = []
+
+    def render(self, report: Report) -> str:
+        self._counters = []
+        return super().render(report)
+
+    def _heading(self, text: str, level: int) -> str:
+        text = clean(text)
+        char = _UNDERLINES.get(level)
+        if char is None:
+            return f"{'▸' if self.unicode else '>'} {text}"
+        return f"{text}\n{underline(text, char)}"
+
+    def render_title(self, report: Report) -> str:
+        parts = [self._heading(report.title, 1)]
+        if report.subtitle:
+            parts.append("\n".join(wrap(inline_to_text(report.subtitle), self.width)))
+        if self.show_metadata and report.metadata:
+            parts.append(self._pairs([(str(k), format_value(v)) for k, v in report.metadata.items()]))
+        return "\n\n".join(parts)
+
+    def _number(self, depth: int) -> str:
+        del self._counters[depth + 1 :]
+        while len(self._counters) <= depth:
+            self._counters.append(0)
+        self._counters[depth] += 1
+        return ".".join(str(n) for n in self._counters[: depth + 1])
+
+    def section_heading(self, section: Section, depth: int) -> str:
+        title = section.title
+        if self.number_sections:
+            title = f"{self._number(depth)} {title}"
+        return self._heading(title, section_level(depth))
+
+    def render_heading(self, block: Heading, depth: int) -> str:
+        return self._heading(block.text, block.level)
+
+    def render_paragraph(self, block: Paragraph, depth: int) -> str:
+        return "\n".join(wrap(inline_to_text(block.text), self.width))
+
+    def render_list(self, block: BulletList, depth: int) -> str:
+        lines = []
+        bullet = "•" if self.unicode else "-"
+        marker_width = len(f"{len(block.items)}.") if block.ordered else 1
+        for number, item in enumerate(block.items, start=1):
+            marker = f"{number}.".rjust(marker_width) if block.ordered else bullet
+            hang = " " * (display_width(marker) + 1)
+            lines.extend(wrap(inline_to_text(item), self.width, initial_indent=marker + " ", subsequent_indent=hang))
+        return "\n".join(lines)
+
+    def render_table(self, block: TableBlock, depth: int) -> str:
+        visible = block.visible_table()
+        formats = block.column_formats()
+        columns = visible.columns
+        headers = header_labels(columns, formats)
+        rows = format_rows(visible.rows, columns, formats)
+        aligns = [formats[c].align or Alignment.LEFT for c in columns]
+        parts = []
+        if block.title:
+            parts.append(clean(block.title))
+        if not columns:
+            parts.append("(no columns)")
+            return "\n".join(parts)
+        grid = render_grid(
+            headers,
+            rows,
+            aligns,
+            width=self.width,
+            style=self.table_style,
+            max_cell_width=self.max_cell_width,
+            column_limits=[formats[c].max_width for c in columns],
+            wrap_cells=self.wrap_cells,
+            row_lines=self.row_lines,
+        )
+        parts.append(grid)
+        if not rows:
+            parts.append("(no rows)")
+        if block.hidden_rows:
+            ellipsis = "…" if self.unicode else "..."
+            parts.append(
+                f"{ellipsis} {format_integer(block.hidden_rows)} more row{'s' if block.hidden_rows != 1 else ''} "
+                f"(showing {format_integer(visible.num_rows)} of {format_integer(block.table.num_rows)})"
+            )
+        if block.caption:
+            parts.append("\n".join(wrap(inline_to_text(block.caption), self.width)))
+        return "\n".join(parts)
