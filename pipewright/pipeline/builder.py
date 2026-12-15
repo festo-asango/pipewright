@@ -214,3 +214,49 @@ def step(
         return wrapped
 
     return decorate(fn) if fn is not None else decorate
+
+
+def register_function(fn: Callable[..., Any], name: str | None = None, *, replace: bool = False) -> StepFunction:
+    """Register ``fn`` in :data:`STEP_FUNCTIONS` and return it as a :class:`StepFunction`."""
+    wrapped = fn if isinstance(fn, StepFunction) else StepFunction(fn)
+    key = name or wrapped.registered_name or wrapped.id
+    wrapped.registered_name = key
+    STEP_FUNCTIONS.add(key, wrapped, replace=replace)
+    return wrapped
+
+
+def resolve_function(reference: str | Callable[..., Any], *, step: str | None = None) -> StepFunction:
+    """Find a step function by registry name or ``package.module:attribute`` path."""
+    if isinstance(reference, StepFunction):
+        return reference
+    if callable(reference):
+        return StepFunction(reference)
+    where = f"step {step!r}: " if step else ""
+    if reference in STEP_FUNCTIONS:
+        return STEP_FUNCTIONS.get(reference)
+    module_name, sep, attr = reference.partition(":")
+    if not sep:
+        module_name, _, attr = reference.rpartition(".")
+    if not module_name or not attr:
+        hint = suggest(reference, STEP_FUNCTIONS.names())
+        message = f"{where}unknown step function {reference!r}"
+        if hint:
+            message += f"; did you mean {hint!r}?"
+        raise ConfigError(message, details={"step": step, "option": "type"})
+    try:
+        module = importlib.import_module(module_name)
+    except ImportError as exc:
+        raise ConfigError(
+            f"{where}cannot import module {module_name!r} for step function {reference!r}: {exc}",
+            details={"step": step, "option": "type"},
+        ) from None
+    target: Any = module
+    for part in attr.split("."):
+        target = getattr(target, part, None)
+        if target is None:
+            raise ConfigError(
+                f"{where}module {module_name!r} has no attribute {attr!r}", details={"step": step, "option": "type"}
+            )
+    if not callable(target):
+        raise ConfigError(f"{where}{reference!r} is not callable", details={"step": step, "option": "type"})
+    return target if isinstance(target, StepFunction) else StepFunction(target)
