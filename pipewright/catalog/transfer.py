@@ -137,3 +137,69 @@ def _guard(kind: str, index: int, action: Any) -> Any:
         raise CatalogError(f"invalid {kind} #{index} in catalog import: {exc!r}", details={"index": index}) from exc
     except PipewrightError as exc:
         raise CatalogError(f"cannot import {kind} #{index}: {exc.message}", details={"index": index}) from exc
+
+
+def _import_dataset(db: CatalogDatabase, entry: Mapping[str, Any]) -> None:
+    schema = entry.get("schema")
+    if schema is not None:
+        Schema.from_dict(schema)  # validate before writing
+    created = to_timestamp(entry.get("created_at") or utcnow())
+    updated = to_timestamp(entry.get("updated_at") or created)
+    db.execute(
+        "INSERT INTO datasets (name, location, format, schema_json, owner, description, properties_json, created_at,"
+        " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET location = excluded.location,"
+        " format = excluded.format, schema_json = excluded.schema_json, owner = excluded.owner,"
+        " description = excluded.description, properties_json = excluded.properties_json,"
+        " updated_at = excluded.updated_at",
+        (
+            entry["name"],
+            entry.get("location", ""),
+            entry.get("format", ""),
+            dumps(schema),
+            entry.get("owner", ""),
+            entry.get("description", ""),
+            dumps(entry.get("properties") or {}),
+            created,
+            updated,
+        ),
+    )
+    dataset_id = db.scalar("SELECT id FROM datasets WHERE name = ?", (entry["name"],))
+    db.execute("DELETE FROM dataset_tags WHERE dataset_id = ?", (dataset_id,))
+    db.executemany(
+        "INSERT OR IGNORE INTO dataset_tags (dataset_id, tag) VALUES (?, ?)",
+        [(dataset_id, normalize_tag(tag)) for tag in entry.get("tags", [])],
+    )
+
+
+def _import_version(db: CatalogDatabase, entry: Mapping[str, Any]) -> int:
+    dataset_id = db.scalar("SELECT id FROM datasets WHERE name = ?", (entry["dataset"],))
+    if dataset_id is None:
+        raise CatalogError(f"version refers to unknown dataset {entry['dataset']!r}")
+    cursor = db.execute(
+        "INSERT OR IGNORE INTO dataset_versions (dataset_id, version, row_count, content_hash, column_stats_json,"
+        " schema_json, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            dataset_id,
+            int(entry["version"]),
+            entry.get("row_count"),
+            entry.get("content_hash"),
+            dumps(entry.get("column_stats") or {}),
+            dumps(entry.get("schema")),
+            entry.get("run_id"),
+            to_timestamp(entry.get("created_at") or utcnow()),
+        ),
+    )
+    return cursor.rowcount
+
+
+def _run_record(entry: Mapping[str, Any]) -> RunRecord:
+    return RunRecord(
+        run_id=entry["run_id"],
+        pipeline=entry["pipeline"],
+        status=RunStatus.parse(entry.get("status", "success")),
+        params=dict(entry.get("params") or {}),
+        metrics=dict(entry.get("metrics") or {}),
+        error=entry.get("error"),
+        started_at=from_timestamp(entry.get("started_at")),
+        finished_at=from_timestamp(entry.get("finished_at")),
+    )
