@@ -263,3 +263,29 @@ class HttpSource(InheritedOptions, Source):
         return result
 
     # -- parsing -------------------------------------------------------------------
+
+    def detect(self, response: HttpResponse) -> str:
+        """Payload format for ``response`` when ``format="auto"``."""
+        if self.format != "auto":
+            return self.format
+        content_type = response.content_type
+        for marker, fmt in _CONTENT_TYPES:
+            if marker in content_type:
+                return fmt
+        by_extension = format_from_extension(urllib.parse.urlsplit(response.url).path)
+        if by_extension in ("json", "jsonl", "csv", "tsv"):
+            return by_extension
+        head = response.body.lstrip()[:1]
+        if head in (b"{", b"["):
+            lines = [line for line in response.body.splitlines() if line.strip()]
+            return "jsonl" if len(lines) > 1 and all(line.lstrip().startswith(b"{") for line in lines[:5]) else "json"
+        return "csv"
+
+    def _text(self, response: HttpResponse) -> str:
+        encoding = self.encoding or response.charset or "utf-8"
+        # utf-8-sig also strips a byte-order mark some servers prepend.
+        codec = "utf-8-sig" if encoding.lower().replace("_", "-") in ("utf-8", "utf8") else encoding
+        try:
+            return response.body.decode(codec)
+        except (UnicodeDecodeError, LookupError) as exc:
+            raise ConnectorError(f"cannot decode response from {response.url} as {encoding}: {exc}") from exc
