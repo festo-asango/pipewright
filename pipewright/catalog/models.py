@@ -277,3 +277,17 @@ class StepRunRecord:
             rows_out=row["rows_out"],
             attempts=row["attempts"] or 1,
         )
+
+
+@dataclasses.dataclass(frozen=True)
+class LineageEdge:
+    """``source`` dataset was read by ``step`` which wrote ``target``."""
+
+    source: str
+    step: str
+    target: str
+    pipeline: str = ""
+    run_id: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
