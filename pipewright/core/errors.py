@@ -231,3 +231,68 @@ class PluginError(PipewrightError):
     """A plugin could not be discovered or loaded."""
 
     code = "plugin_error"
+
+
+def suggest(name: str, candidates: Iterable[str], cutoff: float = 0.6) -> str | None:
+    """Return the closest candidate to ``name`` or ``None``.
+
+    Uses a normalised Levenshtein similarity so that error messages can offer
+    "did you mean" hints without pulling in ``difflib`` heuristics that favour
+    long common substrings.
+    """
+    best: str | None = None
+    best_score = cutoff
+    lowered = name.lower()
+    for candidate in candidates:
+        if candidate.lower() == lowered:
+            return candidate
+        score = similarity(lowered, candidate.lower())
+        if score > best_score:
+            best, best_score = candidate, score
+    return best
+
+
+def similarity(a: str, b: str) -> float:
+    """Similarity in ``[0, 1]`` derived from the Levenshtein distance."""
+    if not a and not b:
+        return 1.0
+    distance = osa_distance(a, b)
+    return 1.0 - distance / max(len(a), len(b))
+
+
+def levenshtein(a: str, b: str) -> int:
+    """Classic dynamic-programming edit distance using two rows."""
+    if len(a) < len(b):
+        a, b = b, a
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, start=1):
+        current = [i]
+        for j, cb in enumerate(b, start=1):
+            insert = current[j - 1] + 1
+            delete = previous[j] + 1
+            replace = previous[j - 1] + (ca != cb)
+            current.append(min(insert, delete, replace))
+        previous = current
+    return previous[-1]
+
+
+def osa_distance(a: str, b: str) -> int:
+    """Optimal string alignment distance: Levenshtein plus adjacent swaps.
+
+    Counting a transposition as a single edit makes typos such as
+    ``nmae`` -> ``name`` score as close matches.
+    """
+    rows = len(a) + 1
+    cols = len(b) + 1
+    table = [[0] * cols for _ in range(rows)]
+    for i in range(rows):
+        table[i][0] = i
+    for j in range(cols):
+        table[0][j] = j
+    for i in range(1, rows):
+        for j in range(1, cols):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            table[i][j] = min(table[i - 1][j] + 1, table[i][j - 1] + 1, table[i - 1][j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                table[i][j] = min(table[i][j], table[i - 2][j - 2] + 1)
+    return table[-1][-1]
