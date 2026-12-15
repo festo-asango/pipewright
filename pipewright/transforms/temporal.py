@@ -1,0 +1,97 @@
+"""Date and time transforms: parts, truncation, shifting, parsing and differences."""
+
+from __future__ import annotations
+
+import calendar
+import datetime as _dt
+import re
+from typing import Any, Callable, Mapping, Sequence
+
+from ..core.errors import TransformError, TypeCoercionError
+from ..core.registry import TRANSFORMS
+from ..core.schema import Field, Schema
+from ..core.table import Row, Table, hashable
+from ..core.types import DataType, coerce, is_null, parse_duration
+from .base import TableTransform, as_list, check_choice, incr_metric, make_table
+from .columns import SelectorSpec, require_dtype, select_columns
+
+_DATE_TYPES = (DataType.DATE, DataType.DATETIME)
+_EPOCH = _dt.datetime(1970, 1, 1, tzinfo=_dt.timezone.utc)
+
+
+def _as_datetime(value: _dt.date) -> _dt.datetime:
+    return value if isinstance(value, _dt.datetime) else _dt.datetime(value.year, value.month, value.day)
+
+
+def _epoch(value: _dt.date) -> float:
+    moment = _as_datetime(value)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=_dt.timezone.utc)
+    return (moment - _EPOCH).total_seconds()
+
+
+#: Extractable parts: name -> (function, result type, needs a time component).
+DATE_PARTS: dict[str, tuple[Callable[[Any], Any], DataType, bool]] = {
+    "year": (lambda d: d.year, DataType.INT, False),
+    "quarter": (lambda d: (d.month - 1) // 3 + 1, DataType.INT, False),
+    "month": (lambda d: d.month, DataType.INT, False),
+    "month_name": (lambda d: calendar.month_name[d.month], DataType.STRING, False),
+    "day": (lambda d: d.day, DataType.INT, False),
+    "week": (lambda d: d.isocalendar()[1], DataType.INT, False),
+    "iso_year": (lambda d: d.isocalendar()[0], DataType.INT, False),
+    "weekday": (lambda d: d.weekday(), DataType.INT, False),
+    "weekday_name": (lambda d: calendar.day_name[d.weekday()], DataType.STRING, False),
+    "day_of_year": (lambda d: d.timetuple().tm_yday, DataType.INT, False),
+    "is_weekend": (lambda d: d.weekday() >= 5, DataType.BOOL, False),
+    "hour": (lambda d: d.hour, DataType.INT, True),
+    "minute": (lambda d: d.minute, DataType.INT, True),
+    "second": (lambda d: d.second, DataType.INT, True),
+    "microsecond": (lambda d: d.microsecond, DataType.INT, True),
+    "date": (lambda d: d.date() if isinstance(d, _dt.datetime) else d, DataType.DATE, False),
+    "epoch": (_epoch, DataType.FLOAT, False),
+}
+
+
+@TRANSFORMS.register("date_parts", aliases=("extract_date_parts",))
+class DateParts(TableTransform):
+    """Extract calendar parts of a date/datetime column into new columns.
+
+    Output columns are named ``<prefix><part>``; ``prefix`` defaults to
+    ``"<column>_"``.  Time parts of plain dates are null.
+
+    Options:
+        column: the date or datetime column.
+        parts: list of :data:`DATE_PARTS` names (``year``, ``quarter``,
+            ``month``, ``week``, ``weekday``, ``hour``...).
+        prefix: output name prefix.
+    """
+
+    name = "date_parts"
+
+    def __init__(self, column: str, parts: str | Sequence[str] = ("year", "month", "day"), prefix: str | None = None) -> None:
+        self.column = column
+        self.parts = [check_choice(p, DATE_PARTS, "parts") for p in as_list(parts, "parts", allow_empty=False)]
+        self.prefix = f"{column}_" if prefix is None else prefix
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        require_dtype(input_schema, self.column, _DATE_TYPES, "date_parts")
+        schema = input_schema
+        for part in self.parts:
+            schema = schema.replace(Field(f"{self.prefix}{part}", DATE_PARTS[part][1]))
+        return schema
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = self.output_schema(table.schema)
+        extractors = [(f"{self.prefix}{p}", *DATE_PARTS[p]) for p in self.parts]
+        names = schema.names
+        rows: list[Row] = []
+        for index, row in enumerate(table.rows):
+            value = _temporal(row[self.column], self.column, index)
+            out = dict(row)
+            for name, extract, _, needs_time in extractors:
+                if value is None or (needs_time and not isinstance(value, _dt.datetime)):
+                    out[name] = None
+                else:
+                    out[name] = extract(value)
+            rows.append({n: out[n] for n in names})
+        return Table(schema, rows, validate=False)
