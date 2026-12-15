@@ -73,3 +73,80 @@ class Node:
         from .printer import to_source
 
         return to_source(self)
+
+
+@dataclasses.dataclass(frozen=True)
+class Literal(Node):
+    """A constant: number, string, boolean, null, temporal value or list."""
+
+    value: Any
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Literal):
+            return NotImplemented
+        return type(self.value) is type(other.value) and self.value == other.value
+
+    def __hash__(self) -> int:
+        try:
+            return hash((type(self.value), self.value))
+        except TypeError:
+            return hash((type(self.value), repr(self.value)))
+
+    @property
+    def dtype(self) -> DataType:
+        return type_of(self.value)
+
+    @property
+    def is_null(self) -> bool:
+        return self.value is None
+
+
+@dataclasses.dataclass(frozen=True)
+class Column(Node):
+    """Reference to a column of the current row."""
+
+    name: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Parameter(Node):
+    """Named placeholder ``$name`` replaced by a value before evaluation."""
+
+    name: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Unary(Node):
+    """Arithmetic sign: ``-x`` or ``+x``."""
+
+    op: str
+    operand: Node
+    _children: ClassVar[tuple[str, ...]] = ("operand",)
+
+
+@dataclasses.dataclass(frozen=True)
+class Not(Node):
+    """Logical negation under three-valued logic."""
+
+    operand: Node
+    _children: ClassVar[tuple[str, ...]] = ("operand",)
+
+
+@dataclasses.dataclass(frozen=True)
+class BinaryOp(Node):
+    """Arithmetic (``+ - * / %``) or string concatenation (``||``)."""
+
+    op: str
+    left: Node
+    right: Node
+    _children: ClassVar[tuple[str, ...]] = ("left", "right")
+
+
+@dataclasses.dataclass(frozen=True)
+class Comparison(Node):
+    """``= != < <= > >=``; ``==`` and ``<>`` are normalised by the parser."""
+
+    op: str
+    left: Node
+    right: Node
+    _children: ClassVar[tuple[str, ...]] = ("left", "right")
