@@ -102,3 +102,100 @@ class Explode(TableTransform):
                 field = field.with_type(infer_dtype(r[field.name] for r in rows))
             fields.append(field)
         return Table(Schema(fields), rows, validate=False)
+
+
+@TRANSFORMS.register("split")
+class Split(TableTransform):
+    """Split a string column by a separator into a list or several columns.
+
+    Options:
+        column: the string column.
+        separator: literal separator (default ``","``); ``regex`` treats it
+            as a regular expression.
+        into: output column names; when given, parts go into these columns
+            (missing parts become null, extra parts are joined into the last
+            column if ``merge_rest`` is true, otherwise dropped).  Without
+            ``into`` a list column named ``output`` is produced.
+        output: name of the list column (default: replace ``column``).
+        max_splits: maximum number of splits.
+        strip: strip whitespace around parts.
+        drop_empty: drop empty parts (list output only).
+        drop_original: remove ``column`` when splitting into columns.
+    """
+
+    name = "split"
+
+    def __init__(
+        self,
+        column: str,
+        separator: str = ",",
+        regex: bool = False,
+        into: Sequence[str] | None = None,
+        output: str | None = None,
+        max_splits: int | None = None,
+        strip: bool = True,
+        drop_empty: bool = False,
+        merge_rest: bool = False,
+        drop_original: bool = False,
+    ) -> None:
+        if not separator:
+            raise TransformError("split 'separator' must not be empty")
+        self.column = column
+        self.separator = separator
+        self.regex = bool(regex)
+        try:
+            self._pattern = re.compile(separator if regex else re.escape(separator))
+        except re.error as exc:
+            raise TransformError(f"invalid split regex {separator!r}: {exc}") from None
+        self.into = as_list(into, "into") if into is not None else None
+        if self.into is not None and output is not None:
+            raise TransformError("split takes 'into' or 'output', not both")
+        self.output = output
+        self.max_splits = check_int(max_splits, "max_splits", minimum=1, allow_none=True)
+        self.strip = bool(strip)
+        self.drop_empty = bool(drop_empty)
+        self.merge_rest = bool(merge_rest)
+        self.drop_original = bool(drop_original)
+
+    def _parts(self, value: Any) -> list[str] | None:
+        if is_null(value):
+            return None
+        text = value if isinstance(value, str) else str(value)
+        limit = self.max_splits or 0
+        if self.into is not None and self.merge_rest and not limit:
+            limit = len(self.into) - 1
+        parts = self._pattern.split(text, maxsplit=limit) if limit else self._pattern.split(text)
+        if self.strip:
+            parts = [p.strip() for p in parts]
+        return parts
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        input_schema.field(self.column)
+        if self.into is None:
+            target = self.output or self.column
+            existing = input_schema.get(target)
+            field = existing.with_type(DataType.LIST) if existing else Field(target, DataType.LIST)
+            return input_schema.replace(field)
+        base = [f for f in input_schema if not (self.drop_original and f.name == self.column)]
+        clash = [n for n in self.into if n in {f.name for f in base}]
+        if clash:
+            raise TransformError(f"split 'into' columns already exist: {clash}")
+        return Schema([*base, *(Field(n, DataType.STRING) for n in self.into)])
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = self.output_schema(table.schema)
+        names = schema.names
+        rows: list[Row] = []
+        for row in table.rows:
+            parts = self._parts(row[self.column])
+            out = dict(row)
+            if self.into is None:
+                if parts is not None and self.drop_empty:
+                    parts = [p for p in parts if p]
+                out[self.output or self.column] = parts
+            else:
+                parts = parts or []
+                for i, name in enumerate(self.into):
+                    out[name] = parts[i] if i < len(parts) else None
+            rows.append({n: out[n] for n in names})
+        return Table(schema, rows, validate=False)
