@@ -159,3 +159,59 @@ class Parser:
                 hint = "operands must be joined by an operator; did you forget a comma or 'and'?"
             raise self.error(f"unexpected {token.describe()}", token, hint=hint)
         return node
+
+    def expression(self, rbp: int = 0) -> Node:
+        """Parse an expression whose operators all bind tighter than ``rbp``."""
+        self.depth += 1
+        if self.depth > MAX_DEPTH:
+            raise self.error(f"expression is nested too deeply (more than {MAX_DEPTH} levels)")
+        try:
+            token = self.advance()
+            left = self.prefix(token)
+            while rbp < self.left_binding_power(self.current):
+                left = self.infix(self.advance(), left)
+            return left
+        finally:
+            self.depth -= 1
+
+    def left_binding_power(self, token: Token) -> int:
+        if token.kind is TokenKind.OPERATOR:
+            return _OPERATOR_BP.get(token.value, 0)
+        if token.kind is TokenKind.KEYWORD:
+            if token.value == "not":
+                nxt = self.peek()
+                return BP_PREDICATE if nxt.is_keyword("in", "between", "like", "ilike") else 0
+            return _KEYWORD_BP.get(token.value, 0)
+        return 0
+
+    # -- prefix positions ----------------------------------------------------------
+
+    def prefix(self, token: Token) -> Node:
+        kind = token.kind
+        if kind in (TokenKind.INTEGER, TokenKind.FLOAT, TokenKind.STRING):
+            return Literal(token.value, pos=token.start, end=token.end)
+        if kind is TokenKind.QUOTED_IDENTIFIER:
+            return self._column(token.value, token)
+        if kind is TokenKind.PARAMETER:
+            return Parameter(token.value, pos=token.start, end=token.end)
+        if kind is TokenKind.IDENTIFIER:
+            return self._identifier(token)
+        if kind is TokenKind.KEYWORD:
+            return self._keyword_prefix(token)
+        if kind is TokenKind.OPERATOR:
+            return self._operator_prefix(token)
+        raise self.error("unexpected end of expression", token, hint="an operand is missing")
+
+    def _keyword_prefix(self, token: Token) -> Node:
+        word = token.value
+        if word not in PREFIX_KEYWORDS:
+            # Soft keywords (end, from, in, ...) are valid column names.
+            return self._column(token.text, token)
+        if word == "null":
+            return Literal(None, pos=token.start, end=token.end)
+        if word in ("true", "false"):
+            return Literal(word == "true", pos=token.start, end=token.end)
+        if word == "not":
+            operand = self.expression(BP_NOT)
+            return Not(operand, pos=token.start, end=operand.end)
+        return self._case(token)
