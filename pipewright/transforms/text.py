@@ -127,3 +127,85 @@ class TextCase(TextTransform):
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SPACES_RE = re.compile(r"[^\S\n]+")
 _ALL_WS_RE = re.compile(r"\s+")
+
+
+@TRANSFORMS.register("normalize_whitespace", aliases=("squish",))
+class NormalizeWhitespace(TextTransform):
+    """Collapse runs of whitespace into single spaces and trim the ends.
+
+    Options:
+        keep_newlines: collapse spaces and tabs but keep line breaks.
+        remove_control: delete control characters (except tab and newline).
+        empty_as_null: turn strings that end up empty into null.
+    """
+
+    name = "normalize_whitespace"
+
+    def __init__(
+        self,
+        columns: SelectorSpec = None,
+        keep_newlines: bool = False,
+        remove_control: bool = True,
+        empty_as_null: bool = False,
+        suffix: str | None = None,
+    ) -> None:
+        super().__init__(columns, suffix)
+        self.keep_newlines = bool(keep_newlines)
+        self.remove_control = bool(remove_control)
+        self.empty_as_null = bool(empty_as_null)
+
+    def convert(self, text: str) -> str | None:
+        if self.remove_control:
+            text = _CONTROL_RE.sub("", text)
+        text = text.replace(" ", " ")
+        if self.keep_newlines:
+            lines = [_SPACES_RE.sub(" ", line).strip() for line in text.replace("\r\n", "\n").split("\n")]
+            text = "\n".join(lines).strip("\n")
+        else:
+            text = _ALL_WS_RE.sub(" ", text).strip()
+        return None if self.empty_as_null and not text else text
+
+
+def _compile(pattern: str, ignore_case: bool, option: str) -> re.Pattern[str]:
+    try:
+        return re.compile(pattern, re.IGNORECASE if ignore_case else 0)
+    except re.error as exc:
+        raise TransformError(f"invalid regular expression in {option!r}: {exc}", details={"pattern": pattern}) from None
+
+
+@TRANSFORMS.register("regex_replace", aliases=("replace",))
+class RegexReplace(TextTransform):
+    """Replace regex matches (``\\1`` / ``\\g<name>`` back-references allowed).
+
+    Options: ``pattern``, ``replacement``, ``count`` (0 = all), ``ignore_case``,
+    ``literal`` (treat ``pattern`` as plain text), ``columns``, ``suffix``.
+    """
+
+    name = "regex_replace"
+
+    def __init__(
+        self,
+        pattern: str,
+        replacement: str = "",
+        columns: SelectorSpec = None,
+        count: int = 0,
+        ignore_case: bool = False,
+        literal: bool = False,
+        suffix: str | None = None,
+    ) -> None:
+        super().__init__(columns, suffix)
+        self.pattern = pattern
+        self.replacement = replacement
+        self.count = check_int(count, "count", minimum=0)
+        self.ignore_case = bool(ignore_case)
+        self.literal = bool(literal)
+        self._regex = _compile(re.escape(pattern) if literal else pattern, self.ignore_case, "pattern")
+        if self.literal:
+            self.replacement = replacement.replace("\\", "\\\\")
+        try:
+            self._regex.sub(self.replacement, "")
+        except (re.error, IndexError) as exc:
+            raise TransformError(f"invalid replacement {replacement!r}: {exc}") from None
+
+    def convert(self, text: str) -> str:
+        return self._regex.sub(self.replacement, text, count=self.count or 0)
