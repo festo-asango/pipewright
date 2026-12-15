@@ -32,3 +32,135 @@ class _Cell:
     header: bool
     colspan: int
     rowspan: int
+
+
+@dataclasses.dataclass
+class HtmlTable:
+    """A parsed table: a grid of cell texts plus metadata."""
+
+    rows: list[list[str]]
+    header_rows: int
+    caption: str
+    attrs: dict[str, str]
+    index: int
+
+    def text(self) -> str:
+        """All cell text, for matching tables by content."""
+        return " ".join(cell for row in self.rows for cell in row)
+
+
+@dataclasses.dataclass
+class _Building:
+    index: int
+    attrs: dict[str, str]
+    rows: list[list[_Cell]] = dataclasses.field(default_factory=list)
+    header_flags: list[bool] = dataclasses.field(default_factory=list)
+    caption: list[str] = dataclasses.field(default_factory=list)
+    section: str = "tbody"
+    cell: _Cell | None = None
+    in_caption: bool = False
+
+
+def _span(value: str | None) -> int:
+    try:
+        return max(1, min(int(value or 1), _MAX_SPAN))
+    except ValueError:
+        return 1
+
+
+def _clean(parts: list[str]) -> str:
+    joined = "".join(parts)
+    lines = [_WHITESPACE_RE.sub(" ", line).strip() for line in joined.split("\n")]
+    return "\n".join(line for line in lines if line) if len(lines) > 1 else lines[0]
+
+
+class TableParser(HTMLParser):
+    """Collect every ``<table>`` of a document (nested ones included)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tables: list[HtmlTable] = []
+        self._stack: list[_Building] = []
+        self._count = 0
+
+    # -- helpers ---------------------------------------------------------------
+
+    def _close_cell(self, table: _Building) -> None:
+        if table.cell is not None:
+            if not table.rows:
+                self._new_row(table)
+            table.rows[-1].append(table.cell)
+            table.cell = None
+
+    def _new_row(self, table: _Building) -> None:
+        table.rows.append([])
+        table.header_flags.append(table.section == "thead")
+
+    # -- HTMLParser hooks --------------------------------------------------------
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = {key: value or "" for key, value in attrs}
+        if tag == "table":
+            self._stack.append(_Building(self._count, attributes))
+            self._count += 1
+            return
+        if not self._stack:
+            return
+        table = self._stack[-1]
+        if tag in _SECTION_TAGS:
+            self._close_cell(table)
+            table.section = tag
+        elif tag == "tr":
+            self._close_cell(table)
+            self._new_row(table)
+        elif tag in _CELL_TAGS:
+            self._close_cell(table)
+            table.cell = _Cell([], tag == "th", _span(attributes.get("colspan")), _span(attributes.get("rowspan")))
+        elif tag == "br" and table.cell is not None:
+            table.cell.text.append("\n")
+        elif tag == "caption":
+            table.in_caption = True
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self._stack:
+            return
+        table = self._stack[-1]
+        if tag == "table":
+            self._close_cell(table)
+            self._stack.pop()
+            self.tables.append(_finish(table))
+            # A nested table's text also belongs to the enclosing cell.
+            if self._stack and self._stack[-1].cell is not None:
+                self._stack[-1].cell.text.append(" ")
+        elif tag in _CELL_TAGS:
+            self._close_cell(table)
+        elif tag == "tr":
+            self._close_cell(table)
+        elif tag in _SECTION_TAGS:
+            self._close_cell(table)
+            table.section = "tbody"
+        elif tag == "caption":
+            table.in_caption = False
+
+    def handle_data(self, data: str) -> None:
+        if not self._stack:
+            return
+        table = self._stack[-1]
+        if table.in_caption:
+            table.caption.append(data)
+        elif table.cell is not None:
+            table.cell.text.append(data)
+        for outer in self._stack[:-1]:
+            if outer.cell is not None:
+                outer.cell.text.append(data)
+
+    def close(self) -> None:
+        super().close()
+        while self._stack:
+            table = self._stack.pop()
+            self._close_cell(table)
+            self.tables.append(_finish(table))
+        self.tables.sort(key=lambda t: t.index)
