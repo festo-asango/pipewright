@@ -459,3 +459,9 @@ class JSONPath:
 
     def __repr__(self) -> str:
         return f"JSONPath({self.path!r})"
+
+
+def _parent(data: Any, path: tuple[PathKey, ...]) -> Any:
+    for key in path[:-1]:
+        data = data[key]
+    return data
