@@ -211,3 +211,37 @@ _MODE_ALIASES: dict[str, WriteMode] = {
     "ignore": WriteMode.IGNORE,
     "skip": WriteMode.IGNORE,
 }
+
+
+def prepare_target(path: Path, mode: WriteMode) -> bool:
+    """Check ``path`` against ``mode`` and create missing parent directories.
+
+    Returns ``False`` when the write should be skipped (``ignore`` mode and the
+    target exists).  Raises :class:`ConnectorError` in ``error`` mode when the
+    target exists, or when the target is a directory.
+    """
+    if path.is_dir():
+        raise ConnectorError(f"cannot write to {path}: it is a directory", details={"path": str(path)})
+    if path.exists():
+        if mode is WriteMode.ERROR:
+            raise ConnectorError(f"target already exists: {path}", details={"path": str(path), "mode": mode.value})
+        if mode is WriteMode.IGNORE:
+            return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return True
+
+
+def will_append(path: Path, mode: WriteMode) -> bool:
+    """True when writing in ``mode`` continues an existing, non-empty file."""
+    return mode is WriteMode.APPEND and path.is_file() and path.stat().st_size > 0
+
+
+def common_parent(paths: Iterable[Path]) -> Path | None:
+    """Deepest directory containing every path, or ``None`` for no paths."""
+    items = [p.resolve() for p in paths]
+    if not items:
+        return None
+    try:
+        return Path(os.path.commonpath([str(p.parent) for p in items]))
+    except ValueError:
+        return None
