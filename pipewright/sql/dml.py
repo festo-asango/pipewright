@@ -94,3 +94,48 @@ class _Runner:
                 defaults[column.name] = default
         self.db.store(statement.name, Table(schema, [], validate=False), defaults)
         return 0
+
+    def drop(self, statement: DropTable) -> int:
+        for name in statement.names:
+            if not self.db.has_table(name):
+                if statement.if_exists:
+                    continue
+                raise self.error(f"table {name!r} does not exist", statement)
+            self.db.unregister(name)
+        return 0
+
+    def insert(self, statement: Insert) -> int:
+        name, table = self.db.lookup(statement.table)
+        schema = table.schema
+        columns = list(statement.columns) or schema.names
+        for column in columns:
+            if column not in schema:
+                raise self.error(f"table {name!r} has no column {column!r}", statement)
+        if len(set(columns)) != len(columns):
+            raise self.error("a column is listed more than once in INSERT", statement)
+        plan = self.plan(statement.source)
+        if plan.width != len(columns):
+            raise self.error(
+                f"INSERT into {name!r} has {plan.width} value(s) per row for {len(columns)} column(s)",
+                statement,
+            )
+        ctx = self.context()
+        values = execute_plan(plan, ctx)
+        defaults = {
+            column: compile_expr(expr, ctx) for column, expr in self.db.defaults(name).items() if column not in columns
+        }
+        positions = {column: i for i, column in enumerate(columns)}
+        new_rows = []
+        for row in values:
+            record = {}
+            for field in schema:
+                if field.name in positions:
+                    value = row[positions[field.name]]
+                elif field.name in defaults:
+                    value = defaults[field.name](())
+                else:
+                    value = None
+                record[field.name] = self.coerce(field, value, name)
+            new_rows.append(record)
+        self.db.store(name, Table(schema, [*table.rows, *new_rows], validate=False))
+        return len(new_rows)
