@@ -128,3 +128,65 @@ class _Section:
     expr: _Expr
     inverted: bool
     children: list[Any]
+
+
+@dataclasses.dataclass
+class _Token:
+    kind: str
+    value: str
+    line: int
+    column: int
+
+
+class _Positions:
+    """Maps source offsets to 1-based line and column numbers."""
+
+    def __init__(self, source: str) -> None:
+        self._newlines = [i for i, ch in enumerate(source) if ch == "\n"]
+
+    def at(self, offset: int) -> tuple[int, int]:
+        index = bisect.bisect_left(self._newlines, offset)
+        line_start = self._newlines[index - 1] + 1 if index else 0
+        return index + 1, offset - line_start + 1
+
+
+def _tokenize(source: str, name: str) -> list[_Token]:
+    positions = _Positions(source)
+    tokens: list[_Token] = []
+    pos = text_start = 0
+    while True:
+        start = source.find("{{", pos)
+        if start == -1:
+            break
+        triple = source.startswith("{{{", start)
+        opener, closer = ("{{{", "}}}") if triple else ("{{", "}}")
+        end = source.find(closer, start + len(opener))
+        line, column = positions.at(start)
+        if end == -1:
+            raise TemplateError(f"unclosed tag; expected {closer!r}", name=name, line=line, column=column)
+        inner = source[start + len(opener) : end].strip()
+        tag_end = end + len(closer)
+        if triple:
+            kind, content = "raw", inner
+        elif inner[:1] in _SIGILS:
+            kind, content = _SIGILS[inner[0]], inner[1:].strip()
+        else:
+            kind, content = "var", inner
+        if not content and kind != "comment":
+            raise TemplateError("empty tag", name=name, line=line, column=column)
+        text_end = start
+        if kind in _STANDALONE:
+            line_start = source.rfind("\n", 0, start) + 1
+            line_end = source.find("\n", tag_end)
+            rest = source[tag_end : len(source) if line_end == -1 else line_end]
+            if not source[line_start:start].strip() and not rest.strip():
+                text_end = max(line_start, text_start)
+                tag_end = len(source) if line_end == -1 else line_end + 1
+        if text_end > text_start:
+            tokens.append(_Token("text", source[text_start:text_end], *positions.at(text_start)))
+        if kind != "comment":
+            tokens.append(_Token(kind, content, line, column))
+        pos = text_start = tag_end
+    if text_start < len(source):
+        tokens.append(_Token("text", source[text_start:], *positions.at(text_start)))
+    return tokens
