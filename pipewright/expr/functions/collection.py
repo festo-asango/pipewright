@@ -203,3 +203,70 @@ def array_position(values: Any, item: Any) -> int | None:
         if element is not None and eq(element, item) is True:
             return index
     return None
+
+
+@scalar("array_remove", "values:list", "item:any", returns=_LIST, category="collection")
+def array_remove(values: Any, item: Any) -> list[Any]:
+    """Copy of the list without the elements equal to ``item``."""
+    return [element for element in _as_list(values, "array_remove") if element is None or eq(element, item) is not True]
+
+
+@scalar("array_append", "values:list", "item:any", returns=_LIST, category="collection", propagate_nulls=False)
+def array_append(values: Any, item: Any) -> list[Any] | None:
+    """Copy of the list with ``item`` (which may be null) added at the end."""
+    if values is None:
+        return None
+    return [*_as_list(values, "array_append"), item]
+
+
+@scalar("flatten", "values:list", returns=_LIST, category="collection")
+def flatten(values: Any) -> list[Any]:
+    """Concatenate a list of lists into one list (one level deep)."""
+    result: list[Any] = []
+    for item in _as_list(values, "flatten"):
+        if isinstance(item, (list, tuple)):
+            result.extend(item)
+        elif item is not None:
+            result.append(item)
+    return result
+
+
+@scalar("map_from_entries", "entries:list", returns=DataType.MAP, category="collection")
+def map_from_entries(entries: Any) -> dict[Any, Any]:
+    """Build a map from ``[key, value]`` pairs; later keys win."""
+    result: dict[Any, Any] = {}
+    for entry in _as_list(entries, "map_from_entries"):
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            raise ExpressionError(f"map_from_entries() expects [key, value] pairs, got {entry!r}")
+        try:
+            result[entry[0]] = entry[1]
+        except TypeError:
+            raise ExpressionError(f"map_from_entries() key {entry[0]!r} is not usable as a map key") from None
+    return result
+
+
+@scalar("keys", "mapping:map", returns=_LIST, category="collection", aliases=("map_keys",))
+def keys(mapping: Any) -> list[Any]:
+    """Keys of a map in insertion order."""
+    return list(_as_map(mapping, "keys").keys())
+
+
+@scalar("values", "mapping:map", returns=_LIST, category="collection", aliases=("map_values",))
+def values(mapping: Any) -> list[Any]:
+    """Values of a map in insertion order."""
+    return list(_as_map(mapping, "values").values())
+
+
+@scalar("map_get", "mapping:map", "key:any", "default:any?", returns=DataType.ANY, category="collection", propagate_nulls=False)
+def map_get(mapping: Any, key: Any, default: Any = None) -> Any:
+    """Value stored under ``key``, or ``default`` (null) when missing."""
+    if mapping is None or key is None:
+        return default
+    found = _as_map(mapping, "map_get")
+    try:
+        return found.get(key, default)
+    except TypeError:
+        raise ExpressionError(f"map_get() key {key!r} is not usable as a map key") from None
+
+
+_PATH_TOKEN = re.compile(r"\[(-?\d+)\]|\[(['\"])(.*?)\2\]|([^.\[\]]+)")
