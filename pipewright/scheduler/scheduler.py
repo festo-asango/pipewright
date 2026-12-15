@@ -222,3 +222,72 @@ class Scheduler:
         # After a restart without persisted next fire: resume after the last
         # processed fire time (so the catch-up policy sees the downtime) or now.
         state.next_fire = job.schedule.next_after(state.last_fire or now)
+
+    def _collect_due(self, job: Job, state: JobState, now: _dt.datetime) -> tuple[list[_dt.datetime], bool]:
+        due: list[_dt.datetime] = []
+        fire = state.next_fire
+        truncated = False
+        while fire is not None and self._effective(job, fire) <= now:
+            if len(due) >= self.max_catch_up:
+                truncated = True
+                latest = job.schedule.previous_before(now + _TINY)
+                while latest is not None and self._effective(job, latest) > now:
+                    latest = job.schedule.previous_before(latest)
+                if latest is not None and latest > due[-1]:
+                    due.append(latest)
+                fire = job.schedule.next_after(due[-1])
+                break
+            due.append(fire)
+            fire = job.schedule.next_after(fire)
+        state.next_fire = fire
+        return due, truncated
+
+    def _plan_job(self, job: Job, state: JobState, now: _dt.datetime, plan: _TickPlan) -> None:
+        self._ensure_next(job, state, now)
+        due, truncated = self._collect_due(job, state, now)
+        if not due:
+            return
+        state.last_fire = due[-1]
+        grace = self._grace(job)
+        on_time = [t for t in due if now - self._effective(job, t) <= grace]
+        missed = [t for t in due if now - self._effective(job, t) > grace]
+        if truncated:
+            plan.events.append(
+                ("job.missed", {**self._job_payload(job), "reason": "backlog", "limit": self.max_catch_up})
+            )
+        if job.catch_up is CatchUpPolicy.RUN_ALL:
+            plan.runs.extend(PlannedRun(job, t, "catch_up") for t in missed)
+        elif job.catch_up is CatchUpPolicy.RUN_ONCE and missed and not on_time:
+            plan.runs.append(PlannedRun(job, missed[-1], "catch_up"))
+            plan.missed.extend((job, t, "coalesced") for t in missed[:-1])
+        else:
+            reason = "coalesced" if job.catch_up is CatchUpPolicy.RUN_ONCE else "misfire"
+            plan.missed.extend((job, t, reason) for t in missed)
+        plan.runs.extend(PlannedRun(job, t, "schedule") for t in on_time)
+        plan.events.append(("job.scheduled", {**self._job_payload(job), "next_fire": _iso(state.next_fire)}))
+
+    def tick(self, now: _dt.datetime | None = None) -> list[ExecutionRecord]:
+        """Process everything due at ``now`` (default: the clock's time).
+
+        Returns the execution records created during this tick (started,
+        queued, skipped or missed).
+        """
+        now = now or self.clock.now()
+        plan = _TickPlan()
+        with self._lock:
+            for job in self.store.list(enabled=True):
+                state = self.store.load_state(job.id)
+                if state.paused:
+                    continue
+                try:
+                    self._plan_job(job, state, now, plan)
+                except SchedulerError as exc:
+                    log.error("cannot compute fire times for job %r: %s", job.id, exc)
+                    state.last_error = str(exc)
+                self.store.save_state(job.id, state)
+        records = [self._record_missed(job, fire, reason) for job, fire, reason in plan.missed]
+        for kind, payload in plan.events:
+            self._publish(kind, payload)
+        for planned in plan.runs:
+            records.append(self._dispatch(planned))
+        return records
