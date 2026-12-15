@@ -62,3 +62,27 @@ Each function declares its argument and return types, which the type checker
 uses to report errors such as `abs('x')` or `upper(1, 2, 3)` before any row
 is evaluated, and whether it is deterministic, which the optimiser uses for
 constant folding.
+
+## Errors
+
+Syntax and type errors raise `ExpressionError`, which carries the source
+text, the position of the problem and, where possible, a hint.
+`ExpressionError.pointer()` returns the text with a caret under that position:
+
+```
+>>> try:
+...     compile_expr("amount * * 2")
+... except ExpressionError as e:
+...     print(e)
+...     print(e.pointer())
+unexpected '*' (hint="'*' needs an operand on its left", position=9)
+amount * * 2
+         ^
+```
+
+## Analysis helpers
+
+`pipewright.expr` also exposes `parse` / `to_source` (round-trip between
+text and syntax trees), `referenced_columns`, `type_check`, `validate`,
+`split_conjuncts` and `rename_columns`, which the SQL planner and the
+pipeline validator use.
