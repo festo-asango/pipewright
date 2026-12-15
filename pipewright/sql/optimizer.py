@@ -150,3 +150,40 @@ def fold_expression(expr: Node) -> Node:
         return Literal(value, dtype, pos=node.pos)
 
     return transform(expr, step)
+
+
+def _fold_node(node: PlanNode) -> PlanNode:
+    node = map_expressions(node, fold_expression)
+    if isinstance(node, Filter) and isinstance(node.predicate, Literal):
+        if node.predicate.value is True:
+            return node.input
+        if node.predicate.value is None or node.predicate.value is False:
+            return Values((), node.input.columns)
+    if isinstance(node, Join) and isinstance(node.condition, Literal) and node.condition.value is True:
+        return dataclasses.replace(node, condition=None, kind="cross" if node.kind == "inner" else node.kind)
+    return node
+
+
+def fold_constants(plan: PlanNode) -> PlanNode:
+    """Constant-fold every expression of ``plan``."""
+    return _rewrite(plan, _fold_node)
+
+
+# -- predicate pushdown -------------------------------------------------------------
+
+
+def push_down_predicates(plan: PlanNode) -> PlanNode:
+    """Move filter conjuncts towards the leaves of the plan."""
+    return _push(plan, [])
+
+
+def _wrap(node: PlanNode, predicates: list[Expr]) -> PlanNode:
+    condition = conjunction(predicates)
+    return node if condition is None else Filter(node, condition)
+
+
+def _split_movable(predicates: Iterable[Expr]) -> tuple[list[Expr], list[Expr]]:
+    movable, fixed = [], []
+    for predicate in predicates:
+        (fixed if is_volatile(predicate) else movable).append(predicate)
+    return movable, fixed
