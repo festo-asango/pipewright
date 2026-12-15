@@ -117,3 +117,14 @@ class TableDiff:
         if self.removed:
             report.section("Removed rows").table(self.removed, max_rows=max_rows)
         return report
+
+
+def _equal(a: Any, b: Any, tolerance: float) -> bool:
+    if is_null(a) or is_null(b):
+        return is_null(a) and is_null(b)
+    numeric = all(isinstance(v, (int, float, decimal.Decimal)) and not isinstance(v, bool) for v in (a, b))
+    if numeric and tolerance:
+        return abs(float(a) - float(b)) <= tolerance
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    return bool(a == b)
