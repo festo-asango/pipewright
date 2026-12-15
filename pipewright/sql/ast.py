@@ -342,3 +342,64 @@ class Between(Expr):
     def to_sql(self) -> str:
         keyword = "NOT BETWEEN" if self.negated else "BETWEEN"
         return f"{_wrap(self.operand, 5)} {keyword} {_wrap(self.low, 5)} AND {_wrap(self.high, 5)}"
+
+
+@dataclasses.dataclass(frozen=True)
+class Like(Expr):
+    """``operand [NOT] LIKE|ILIKE pattern [ESCAPE escape]``."""
+
+    operand: Expr
+    pattern: Expr
+    negated: bool = False
+    case_insensitive: bool = False
+    escape: Expr | None = None
+
+    precedence: ClassVar[int] = _PREDICATE_PRECEDENCE
+
+    def to_sql(self) -> str:
+        keyword = "ILIKE" if self.case_insensitive else "LIKE"
+        if self.negated:
+            keyword = "NOT " + keyword
+        text = f"{_wrap(self.operand, 5)} {keyword} {_wrap(self.pattern, 5)}"
+        if self.escape is not None:
+            text += f" ESCAPE {self.escape.to_sql()}"
+        return text
+
+
+@dataclasses.dataclass(frozen=True)
+class IsNull(Expr):
+    """``operand IS [NOT] NULL``."""
+
+    operand: Expr
+    negated: bool = False
+
+    precedence: ClassVar[int] = _PREDICATE_PRECEDENCE
+
+    def to_sql(self) -> str:
+        return f"{_wrap(self.operand, 5)} IS {'NOT ' if self.negated else ''}NULL"
+
+
+@dataclasses.dataclass(frozen=True)
+class Exists(Expr):
+    """``[NOT] EXISTS (query)``; ``query`` is a parsed statement."""
+
+    query: Any
+    negated: bool = False
+
+    def to_sql(self) -> str:
+        return f"{'NOT ' if self.negated else ''}EXISTS ({self.query.to_sql()})"
+
+
+@dataclasses.dataclass(frozen=True)
+class InSubquery(Expr):
+    """``operand [NOT] IN (query)``."""
+
+    operand: Expr
+    query: Any
+    negated: bool = False
+
+    precedence: ClassVar[int] = _PREDICATE_PRECEDENCE
+
+    def to_sql(self) -> str:
+        keyword = "NOT IN" if self.negated else "IN"
+        return f"{_wrap(self.operand, 5)} {keyword} ({self.query.to_sql()})"
