@@ -281,3 +281,42 @@ _DATE_PARTS = {
     "millisecond": lambda d: getattr(d, "microsecond", 0) // 1000,
     "microsecond": lambda d: getattr(d, "microsecond", 0),
 }
+
+
+def _check_part(args: list[Any]) -> str | None:
+    part = constant_string(args, 0)
+    if part is not None and part.strip().lower() not in _DATE_PARTS and part.strip().lower() != "epoch":
+        return f"unknown date part {part!r}; use one of epoch, {', '.join(_DATE_PARTS)}"
+    return None
+
+
+@scalar("date_part", "part:string", "value:datetime", returns=DataType.ANY, category="datetime", validator=_check_part)
+def date_part(part: Any, value: Any) -> Any:
+    """Extract a named field (``year``, ``dow``, ``doy``, ``epoch`` ...) from a date or timestamp."""
+    key = str(part).strip().lower()
+    moment = as_temporal(value, "date_part")
+    if key == "epoch":
+        return epoch(moment)
+    try:
+        return _DATE_PARTS[key](moment)
+    except KeyError:
+        raise ExpressionError(f"unknown date part {part!r}") from None
+
+
+@scalar("months_between", "start:datetime", "end:datetime", returns=DataType.FLOAT, category="datetime")
+def months_between(start: Any, end: Any) -> float:
+    """Fractional number of months from ``start`` to ``end`` (whole months plus remaining days / 31)."""
+    first = as_temporal(start, "months_between")
+    second = as_temporal(end, "months_between")
+    first_day = first.date() if isinstance(first, _dt.datetime) else first
+    second_day = second.date() if isinstance(second, _dt.datetime) else second
+    whole = date_diff(first_day, second_day, "month")
+    remainder = second_day - add_months(first_day, whole)
+    return whole + remainder.days / 31.0
+
+
+def _check_strftime(args: list[Any]) -> str | None:
+    fmt = constant_string(args, 1)
+    if fmt is not None and "%" not in fmt:
+        return f"format {fmt!r} contains no strftime directives such as %Y or %d"
+    return None
