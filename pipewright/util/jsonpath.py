@@ -137,3 +137,110 @@ class _Slice(_Selector):
         if _is_list(value):
             for index in range(len(value))[slice(self.start, self.stop, self.step)]:
                 yield path + (index,), value[index]
+
+
+@dataclasses.dataclass(frozen=True)
+class _Filter(_Selector):
+    predicate: Predicate
+
+    def select(self, value, path, root):
+        for child_path, child in _children(value, path):
+            if _truth(self.predicate(child, root)):
+                yield child_path, child
+
+
+@dataclasses.dataclass(frozen=True)
+class _Recursive(_Selector):
+    inner: _Selector
+
+    def select(self, value, path, root):
+        for node_path, node in _descend(value, path):
+            yield from self.inner.select(node, node_path, root)
+
+
+class _Parser:
+    """Recursive-descent parser; filter expressions compile to closures ``fn(current, root)``."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.pos = 0
+
+    def error(self, message: str, position: int | None = None) -> JSONPathError:
+        return JSONPathError(message, path=self.text, position=self.pos if position is None else position)
+
+    def peek(self, count: int = 1) -> str:
+        return self.text[self.pos : self.pos + count]
+
+    def skip_ws(self) -> None:
+        while self.peek().isspace():
+            self.pos += 1
+
+    def expect(self, token: str) -> None:
+        self.skip_ws()
+        if not self.text.startswith(token, self.pos):
+            raise self.error(f"expected {token!r}, found {self.peek() or 'end of path'!r}")
+        self.pos += len(token)
+
+    def parse_path(self) -> list[_Selector]:
+        self.skip_ws()
+        if self.peek() == "$":
+            self.pos += 1
+        elif self.peek() not in (".", "["):
+            self.text, self.pos = "$." + self.text[self.pos :], 1
+        selectors = self.parse_segments()
+        self.skip_ws()
+        if self.pos < len(self.text):
+            raise self.error(f"unexpected character {self.peek()!r}")
+        return selectors
+
+    def parse_segments(self) -> list[_Selector]:
+        selectors: list[_Selector] = []
+        while True:
+            if self.peek(2) == "..":
+                self.pos += 2
+                selectors.append(_Recursive(self.parse_bracket() if self.peek() == "[" else self.parse_dot_member()))
+            elif self.peek() == ".":
+                self.pos += 1
+                selectors.append(self.parse_dot_member())
+            elif self.peek() == "[":
+                selectors.append(self.parse_bracket())
+            else:
+                return selectors
+
+    def parse_dot_member(self) -> _Selector:
+        if self.peek() == "*":
+            self.pos += 1
+            return _Wildcard()
+        match = _NAME_RE.match(self.text, self.pos)
+        if match is None:
+            raise self.error("expected a member name after '.'")
+        self.pos = match.end()
+        return _Name(match.group(0))
+
+    def parse_bracket(self) -> _Selector:
+        start = self.pos
+        self.expect("[")
+        self.skip_ws()
+        if self.peek() == "*":
+            self.pos += 1
+            self.expect("]")
+            return _Wildcard()
+        if self.peek() == "?":
+            self.pos += 1
+            predicate = self.parse_or()
+            self.expect("]")
+            return _Filter(predicate)
+        members: list[_Selector] = []
+        while True:
+            self.skip_ws()
+            members.append(self.parse_bracket_member())
+            self.skip_ws()
+            if self.peek() == "]":
+                self.pos += 1
+                break
+            if self.peek() != ",":
+                raise self.error("expected ',' or ']' in bracket expression")
+            self.pos += 1
+        if len(members) > 1 and any(isinstance(m, _Slice) for m in members):
+            raise self.error("slices cannot be combined with other members", start)
+        return members[0] if len(members) == 1 else _Union(tuple(members))
