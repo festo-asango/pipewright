@@ -110,3 +110,76 @@ class Execution:
         """Mark the run as timed out and ask the target to stop."""
         self.timed_out = True
         self.ctx.cancel_token.cancel(f"job {self.job.id!r} exceeded its {self.job.timeout:g}s timeout")
+
+
+class Runner(abc.ABC):
+    """Executes :class:`Execution` objects and reports through callbacks."""
+
+    def __init__(self, clock: Clock | None = None) -> None:
+        self.clock = clock or SystemClock()
+        self._active: collections.Counter[str] = collections.Counter()
+        self._lock = threading.Lock()
+
+    @abc.abstractmethod
+    def submit(self, execution: Execution) -> None:
+        """Start (or queue) ``execution``."""
+
+    def shutdown(self, wait: bool = True) -> None:
+        """Release resources; with ``wait`` block until running work ends."""
+
+    def active(self, job_id: str | None = None) -> int:
+        """Number of executions currently running (for one job or all)."""
+        with self._lock:
+            return self._active[job_id] if job_id is not None else sum(self._active.values())
+
+    @staticmethod
+    def _notify(callback: Callable[[Execution], None] | None, execution: Execution) -> None:
+        if callback is None:
+            return
+        try:
+            callback(execution)
+        except Exception:  # noqa: BLE001 - a broken listener must not kill the worker
+            log.exception("scheduler callback failed for job %r", execution.job.id)
+
+    def _run(self, execution: Execution) -> None:
+        job, record = execution.job, execution.record
+        with self._lock:
+            self._active[job.id] += 1
+        record.started_at = self.clock.now()
+        record.status = RunStatus.RUNNING
+        started = self.clock.monotonic()
+        self._notify(execution.on_start, execution)
+        status, error = RunStatus.SUCCESS, None
+        try:
+            execution.ctx.check_cancelled()
+            record.result = call_target(job, execution.ctx)
+        except Cancelled as exc:
+            status = RunStatus.TIMEOUT if execution.timed_out else RunStatus.CANCELLED
+            error = str(exc)
+        except Exception as exc:  # noqa: BLE001 - every target failure becomes a failed run
+            status = RunStatus.TIMEOUT if execution.timed_out else RunStatus.FAILED
+            error = f"{type(exc).__name__}: {exc}"
+            record.details["traceback"] = traceback.format_exc(limit=20)
+        elapsed = self.clock.monotonic() - started
+        if status is RunStatus.SUCCESS and job.timeout is not None and (execution.timed_out or elapsed > job.timeout):
+            status = RunStatus.TIMEOUT
+            error = f"run took {elapsed:.3f}s, exceeding the {job.timeout:g}s timeout"
+        record.finished_at = self.clock.now()
+        record.status = status
+        record.error = error
+        with self._lock:
+            self._active[job.id] -= 1
+            if self._active[job.id] <= 0:
+                del self._active[job.id]
+        self._notify(execution.on_finish, execution)
+
+
+class InlineRunner(Runner):
+    """Runs targets synchronously in the calling thread.
+
+    Deterministic and ideal with a :class:`~pipewright.scheduler.clock.FakeClock`:
+    a timeout is detected (not enforced) by comparing clock readings.
+    """
+
+    def submit(self, execution: Execution) -> None:
+        self._run(execution)
