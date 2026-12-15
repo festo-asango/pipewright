@@ -321,3 +321,64 @@ class SetOperationOp(Operator):
             if found == (op == "intersect"):
                 out.append(row)
         return out
+
+
+def build_operator(plan: PlanNode, ctx: ExecutionContext) -> Operator:
+    """Create the physical operator tree for ``plan``."""
+    factory = _OPERATORS.get(type(plan))
+    if factory is None:
+        raise QueryError(f"no executor for plan node {type(plan).__name__}")
+    return factory(plan, ctx)
+
+
+_OPERATORS: dict[type, Callable[[Any, ExecutionContext], Operator]] = {
+    Scan: ScanOp,
+    Values: ValuesOp,
+    Filter: FilterOp,
+    Project: ProjectOp,
+    Join: JoinOp,
+    Aggregate: AggregateOp,
+    Window: WindowOp,
+    Sort: SortOp,
+    Limit: LimitOp,
+    Distinct: DistinctOp,
+    SetOperation: SetOperationOp,
+}
+
+
+def execute_plan(plan: PlanNode, ctx: ExecutionContext) -> list[Row]:
+    """Run ``plan`` and return its rows."""
+    return build_operator(plan, ctx).rows()
+
+
+def unique_names(names: list[str]) -> list[str]:
+    """Make column names unique by suffixing repeats with ``_2``, ``_3`` ..."""
+    taken: set[str] = set()
+    out = []
+    for name in names:
+        candidate, count = name, 1
+        while candidate in taken:
+            count += 1
+            candidate = f"{name}_{count}"
+        taken.add(candidate)
+        out.append(candidate)
+    return out
+
+
+def rows_to_table(columns: tuple[PlanColumn, ...], rows: list[Row]) -> Table:
+    """Convert result tuples into a :class:`Table` with a usable schema.
+
+    Statically known column types are kept; columns typed ``ANY`` are
+    inferred from their values.
+    """
+    names = unique_names([c.name for c in columns])
+    fields = []
+    for position, (name, column) in enumerate(zip(names, columns)):
+        dtype = column.dtype
+        if dtype in (DataType.ANY, DataType.NULL):
+            dtype = infer_type(row[position] for row in rows)
+            if dtype is DataType.NULL:
+                dtype = DataType.ANY
+        fields.append(Field(name, dtype))
+    data = [dict(zip(names, row)) for row in rows]
+    return Table(Schema(fields), data, validate=False)
