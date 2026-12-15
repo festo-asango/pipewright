@@ -230,3 +230,80 @@ class ExpressionRule(RowRule):
         if self._first_error is not None:
             result.details["first_error"] = self._first_error
         return result
+
+
+@register_rule("custom", aliases=("callable", "python"))
+class CustomRule(Rule):
+    """Delegate the check to a Python callable.
+
+    ``func`` is a callable or a ``"package.module:function"`` path (handy in
+    config files).  With ``level="row"`` it is called with each row and
+    returns a truthy value for valid rows.  With ``level="table"`` it is
+    called with the table and returns either a boolean, a
+    ``(passed, observed)`` tuple, or a ready :class:`CheckResult`.
+    """
+
+    name = "custom"
+
+    def __init__(
+        self,
+        func: Callable[..., Any] | str,
+        *,
+        level: str = "row",
+        column: str | None = None,
+        columns: Sequence[str] | str | None = None,
+        message: str = "",
+        **common: Any,
+    ) -> None:
+        if level not in ("row", "table"):
+            raise ConfigError(f"custom: level must be 'row' or 'table', got {level!r}")
+        self.func = func
+        self._callable = resolve_callable(func)
+        self.level = level
+        self.row_level = level == "row"
+        self._columns = resolve_columns(column, columns, rule=self.name, required=False)
+        self.message = message
+        super().__init__(**common)
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        return self._columns
+
+    @property
+    def rule_id(self) -> str:
+        if self.id:
+            return self.id
+        label = getattr(self._callable, "__name__", "callable")
+        return f"{self.name}:{label}"
+
+    def evaluate(self, table: Table, indices: Sequence[int]) -> CheckResult:
+        if self.level == "table":
+            return self._evaluate_table(table, indices)
+        rows = table.rows
+        failing = [i for i in indices if not self._callable(rows[i])]
+        checked = len(indices)
+        if failing:
+            values = [{n: rows[i][n] for n in self._columns} if self._columns else i for i in failing]
+            text = self.message or f"{len(failing)} of {checked} rows rejected by {self.rule_id}"
+            return self.make_result(False, text, failing_indices=failing, failing_values=values,
+                                    observed=len(failing), checked_count=checked)
+        return self.make_result(True, f"all {checked} rows accepted by {self.rule_id}", observed=0, checked_count=checked)
+
+    def _evaluate_table(self, table: Table, indices: Sequence[int]) -> CheckResult:
+        subject = table if len(indices) == table.num_rows else table.take(indices)
+        outcome = self._callable(subject)
+        if isinstance(outcome, CheckResult):
+            outcome.rule_id = self.rule_id
+            outcome.rule_type = self.type_name
+            outcome.severity = self.severity
+            outcome.columns = self._columns
+            return outcome
+        observed: Any = None
+        if isinstance(outcome, tuple) and len(outcome) == 2:
+            outcome, observed = outcome
+        passed = bool(outcome)
+        default = "custom check passed" if passed else "custom check failed"
+        text = default if passed or not self.message else self.message
+        if observed is not None:
+            text += f" (observed {format_value(observed)})"
+        return self.make_result(passed, text, observed=observed, checked_count=len(indices))
