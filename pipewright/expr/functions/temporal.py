@@ -200,3 +200,84 @@ def date_add(value: Any, amount: Any, unit: Any = "day") -> _dt.date:
         return moment + _FIXED_UNITS[canonical] * amount
     except OverflowError:
         raise ExpressionError(f"date_add() result is out of range for {value!r} + {amount} {canonical}") from None
+
+
+@scalar(
+    "date_diff",
+    "start:datetime",
+    "end:datetime",
+    "unit:string?",
+    returns=DataType.INT,
+    category="datetime",
+    aliases=("datediff",),
+    validator=_unit_validator(2),
+)
+def date_diff(start: Any, end: Any, unit: Any = "day") -> int:
+    """Whole units elapsed from ``start`` to ``end`` (negative if ``end`` is earlier)."""
+    canonical = normalize_unit(unit)
+    first = as_temporal(start, "date_diff")
+    second = as_temporal(end, "date_diff")
+    if isinstance(first, _dt.datetime) or isinstance(second, _dt.datetime):
+        first, second = _as_datetime(first), _as_datetime(second)
+        if (first.tzinfo is None) != (second.tzinfo is None):
+            first = first if first.tzinfo else first.replace(tzinfo=_UTC)
+            second = second if second.tzinfo else second.replace(tzinfo=_UTC)
+    if canonical in _MONTHS_PER_UNIT:
+        months = (second.year - first.year) * 12 + (second.month - first.month)
+        # Do not count a month that has not fully elapsed.
+        if months > 0 and add_months(first, months) > second:
+            months -= 1
+        elif months < 0 and add_months(first, months) < second:
+            months += 1
+        return int(months / _MONTHS_PER_UNIT[canonical])
+    delta = second - first
+    step = _FIXED_UNITS[canonical]
+    micros = (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+    step_micros = (step.days * 86_400 + step.seconds) * 1_000_000 + step.microseconds
+    whole = abs(micros) // step_micros
+    return whole if micros >= 0 else -whole
+
+
+def _component(name: str, getter: Any, allow_time: bool = False) -> None:
+    """Register a function extracting one integer component of a temporal value."""
+
+    def extract(value: Any) -> int:
+        if allow_time and isinstance(value, _dt.time):
+            return getter(value)
+        moment = as_temporal(value, name)
+        return getter(moment)
+
+    extract.__name__ = name
+    extract.__doc__ = f"The {name.replace('_', ' ')} of a date or timestamp."
+    group = "any" if allow_time else "datetime"
+    scalar(name, f"value:{group}", returns=DataType.INT, category="datetime")(extract)
+
+
+_component("year", lambda d: d.year)
+_component("month", lambda d: d.month)
+_component("day", lambda d: d.day)
+_component("hour", lambda d: getattr(d, "hour", 0), allow_time=True)
+_component("minute", lambda d: getattr(d, "minute", 0), allow_time=True)
+_component("second", lambda d: getattr(d, "second", 0), allow_time=True)
+_component("weekday", lambda d: d.weekday())
+_component("day_of_year", lambda d: d.timetuple().tm_yday)
+_component("week", lambda d: d.isocalendar()[1])
+_component("quarter", lambda d: (d.month - 1) // 3 + 1)
+
+
+_DATE_PARTS = {
+    "year": lambda d: d.year,
+    "isoyear": lambda d: d.isocalendar()[0],
+    "quarter": lambda d: (d.month - 1) // 3 + 1,
+    "month": lambda d: d.month,
+    "week": lambda d: d.isocalendar()[1],
+    "day": lambda d: d.day,
+    "dow": lambda d: d.weekday(),
+    "isodow": lambda d: d.isoweekday(),
+    "doy": lambda d: d.timetuple().tm_yday,
+    "hour": lambda d: getattr(d, "hour", 0),
+    "minute": lambda d: getattr(d, "minute", 0),
+    "second": lambda d: getattr(d, "second", 0),
+    "millisecond": lambda d: getattr(d, "microsecond", 0) // 1000,
+    "microsecond": lambda d: getattr(d, "microsecond", 0),
+}
