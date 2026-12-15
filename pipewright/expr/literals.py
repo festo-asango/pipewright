@@ -93,3 +93,48 @@ def _unit_parts(text: str) -> _dt.timedelta | None:
     if not matched:
         return None
     return _dt.timedelta(microseconds=round(total))
+
+
+def format_interval(delta: _dt.timedelta) -> str:
+    """Render ``delta`` in the unit-list form accepted by :func:`parse_interval`.
+
+    Negative intervals put the sign on every component (``'-1 days -2 hours'``)
+    so the text parses back to the same value.
+    """
+    micros = (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+    if micros == 0:
+        return "0 seconds"
+    sign = "-" if micros < 0 else ""
+    micros = abs(micros)
+    days, micros = divmod(micros, 86_400_000_000)
+    hours, micros = divmod(micros, 3_600_000_000)
+    minutes, micros = divmod(micros, 60_000_000)
+    seconds, micros = divmod(micros, 1_000_000)
+    parts: list[str] = []
+    for amount, unit in ((days, "day"), (hours, "hour"), (minutes, "minute")):
+        if amount:
+            parts.append(f"{sign}{amount} {unit}{'' if amount == 1 else 's'}")
+    if seconds or micros:
+        if micros:
+            text = f"{seconds}.{micros:06d}".rstrip("0")
+            parts.append(f"{sign}{text} seconds")
+        else:
+            parts.append(f"{sign}{seconds} second{'' if seconds == 1 else 's'}")
+    return " ".join(parts)
+
+
+def parse_typed_literal(kind: str, text: str) -> Any:
+    """Convert the string of a typed literal (``date``, ``timestamp``, ``time``, ``interval``)."""
+    kind = kind.lower()
+    if kind == "date":
+        try:
+            return _dt.date.fromisoformat(text.strip())
+        except ValueError:
+            return parse_date(text)
+    if kind == "timestamp":
+        return parse_datetime(text)
+    if kind == "time":
+        return parse_time(text)
+    if kind == "interval":
+        return parse_interval(text)
+    raise ExpressionError(f"unknown literal type {kind!r}")
