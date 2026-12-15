@@ -225,3 +225,26 @@ def _column_suggestions(column: ColumnProfile, opts: SuggestOptions) -> list[Sug
     if column.is_text and categorical is None:
         out.extend(_text_suggestions(column, opts, evidence))
     return out
+
+
+def _key_like(column: ColumnProfile, opts: SuggestOptions) -> bool:
+    if not column.is_unique or column.non_null < 2:
+        return False
+    if column.dtype in ("float", "bool") or column.dtype in _TEMPORAL_TYPES:
+        return False
+    if _KEY_NAME.search(column.name):
+        return True
+    return column.nulls == 0 and column.non_null >= opts.min_rows and column.dtype in ("int", "string")
+
+
+def _categorical(column: ColumnProfile, opts: SuggestOptions) -> list[Any] | None:
+    if column.dtype not in ("string", "bool", "int") or column.non_null < opts.min_rows:
+        return None
+    if column.distinct > opts.max_allowed_values or column.distinct_ratio > opts.max_category_ratio:
+        return None
+    covered = sum(count for _, count in column.top_values)
+    if len(column.top_values) < column.distinct or covered < column.non_null:
+        return None  # the profile does not list every value
+    if column.dtype == "int" and column.distinct > 5:
+        return None  # small integer ranges are better served by a range rule
+    return sorted((value for value, _ in column.top_values), key=lambda v: (str(type(v)), v))
