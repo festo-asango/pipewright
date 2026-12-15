@@ -532,3 +532,26 @@ ScheduleFactory = Callable[[Mapping[str, Any]], Schedule]
 _SCHEDULE_FACTORIES: dict[str, ScheduleFactory] = {}
 #: Schedule types shipped in sibling modules that register themselves on import.
 _BUNDLED_TYPES: dict[str, str] = {"calendar": ".calendars"}
+
+
+def register_schedule_type(kind: str, factory: ScheduleFactory) -> None:
+    """Teach :func:`schedule_from_dict` to rebuild an additional schedule type."""
+    if kind in ("cron", "interval", "once", "text"):
+        raise SchedulerError(f"schedule type {kind!r} is built in and cannot be replaced")
+    _SCHEDULE_FACTORIES[kind] = factory
+
+
+def coerce_schedule(value: Any, *, timezone: str | _dt.tzinfo | None = None) -> Schedule:
+    """Accept a :class:`Schedule`, cron expression, text or dict."""
+    if isinstance(value, Schedule):
+        return value
+    if isinstance(value, CronExpression):
+        return CronSchedule(value)
+    if isinstance(value, str):
+        return parse_schedule(value, timezone=timezone)
+    if isinstance(value, Mapping):
+        data = dict(value)
+        if timezone is not None:
+            data.setdefault("timezone", zone_name(get_timezone(timezone)))
+        return schedule_from_dict(data)
+    raise SchedulerError(f"cannot build a schedule from {type(value).__name__}", details={"value": repr(value)})
