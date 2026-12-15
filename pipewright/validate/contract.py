@@ -122,3 +122,29 @@ class ServiceLevel:
             rules.append(build_rule({"type": "row_count", "min": self.min_rows, "max": self.max_rows,
                                      "id": "sla:row_count", **common}))
         return rules
+
+
+@dataclasses.dataclass
+class Contract:
+    """A dataset contract; see the module documentation for the file format."""
+
+    dataset: str
+    schema: Schema
+    version: str = "1.0.0"
+    owner: str | None = None
+    description: str = ""
+    strict_schema: bool = False
+    constraints: dict[str, dict[str, Any]] = dataclasses.field(default_factory=dict)
+    rules: list[Rule] = dataclasses.field(default_factory=list)
+    sla: ServiceLevel = dataclasses.field(default_factory=ServiceLevel)
+    tags: list[str] = dataclasses.field(default_factory=list)
+    metadata: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.dataset, str) or not self.dataset.strip():
+            raise ConfigError("contract requires a non-empty 'dataset' name")
+        for column in self.constraints:
+            if column not in self.schema:
+                raise ConfigError(f"contract {self.dataset!r} constrains unknown column {column!r}")
+
+    # -- loading ----------------------------------------------------------
