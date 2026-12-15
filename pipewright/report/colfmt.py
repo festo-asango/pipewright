@@ -33,3 +33,63 @@ from .textutil import Alignment, truncate
 Formatter = Callable[[Any], str]
 
 MAX_INFERRED_DECIMALS = 4
+
+
+def format_value(value: Any) -> str:
+    """Generic human-readable rendering of any cell value (nulls become ``""``)."""
+    if is_null(value):
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float, decimal.Decimal)):
+        return numfmt.format_number(value)
+    if isinstance(value, _dt.datetime):
+        return timefmt.format_datetime(value)
+    if isinstance(value, _dt.date):
+        return value.isoformat()
+    if isinstance(value, _dt.time):
+        return value.isoformat(timespec="seconds" if not value.microsecond else "milliseconds")
+    if isinstance(value, _dt.timedelta):
+        return timefmt.format_duration(value)
+    if isinstance(value, bytes):
+        return "0x" + value.hex() if len(value) <= 16 else f"<{numfmt.format_bytes(len(value))}>"
+    if isinstance(value, (list, tuple, dict)):
+        return json.dumps(value, default=str, ensure_ascii=False, separators=(", ", ": "))
+    return str(value)
+
+
+def default_alignment(dtype: DataType) -> Alignment:
+    """Numbers and durations align right, booleans centre, everything else left."""
+    if dtype.is_numeric or dtype is DataType.DURATION:
+        return Alignment.RIGHT
+    if dtype is DataType.BOOL:
+        return Alignment.CENTER
+    return Alignment.LEFT
+
+
+def _bool_formatter(labels: str) -> Formatter:
+    true_text, sep, false_text = labels.partition("/")
+    if not sep:
+        raise ConfigError(f"bool format needs 'true/false' labels, got {labels!r}")
+    return lambda value: true_text if value else false_text
+
+
+def _as_int(arg: str, kind: str) -> int:
+    try:
+        number = int(arg)
+    except ValueError:
+        raise ConfigError(f"{kind} format expects an integer argument, got {arg!r}") from None
+    if number < 0:
+        raise ConfigError(f"{kind} format argument must not be negative, got {number}")
+    return number
+
+
+def _numeric(fn: Callable[[Any], str]) -> Formatter:
+    """Wrap a numeric formatter so that non-numeric values fall back to ``format_value``."""
+
+    def formatter(value: Any) -> str:
+        if isinstance(value, (int, float, decimal.Decimal)) and not isinstance(value, bool):
+            return fn(value)
+        return format_value(value)
+
+    return formatter
