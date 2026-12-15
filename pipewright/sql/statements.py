@@ -228,3 +228,46 @@ class Query(Statement):
 
 
 QueryBody = Union[Select, Values, SetOperation, Query]
+
+
+def _body_sql(body: QueryBody) -> str:
+    text = body.to_sql()
+    return f"({text})" if isinstance(body, Query) else text
+
+
+@dataclasses.dataclass(frozen=True)
+class ColumnDef(Statement):
+    """A column in ``CREATE TABLE`` with its ``NOT NULL`` and ``DEFAULT`` options."""
+
+    name: str
+    dtype: DataType
+    type_name: str = ""
+    not_null: bool = False
+    default: Expr | None = None
+
+    def to_sql(self) -> str:
+        parts = [_name(self.name), self.type_name or self.dtype.value.upper()]
+        if self.not_null:
+            parts.append("NOT NULL")
+        if self.default is not None:
+            parts.append("DEFAULT " + self.default.to_sql())
+        return " ".join(parts)
+
+
+@dataclasses.dataclass(frozen=True)
+class CreateTable(Statement):
+    """``CREATE TABLE [IF NOT EXISTS] name (column, ...)`` or ``... AS query``."""
+
+    name: str
+    columns: tuple[ColumnDef, ...] = ()
+    query: Query | None = None
+    if_not_exists: bool = False
+
+    def to_sql(self) -> str:
+        head = "CREATE TABLE "
+        if self.if_not_exists:
+            head += "IF NOT EXISTS "
+        head += _name(self.name)
+        if self.query is not None:
+            return f"{head} AS {self.query.to_sql()}"
+        return f"{head} ({', '.join(c.to_sql() for c in self.columns)})"
