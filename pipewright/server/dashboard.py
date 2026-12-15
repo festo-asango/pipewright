@@ -170,3 +170,8 @@ Promise.all([loadPipelines(), loadRuns(), loadDatasets()]).catch((err) => logEve
 </body>
 </html>
 """
+
+
+@lru_cache(maxsize=1)
+def _template() -> Template:
+    return Template(PAGE, name="dashboard.html", strict=True)
