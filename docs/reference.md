@@ -250,3 +250,32 @@ Callable from expressions (`upper(name)`) and SQL.
 | `weekday` |  | `weekday(value: datetime) -> int` | The weekday of a date or timestamp. |
 | `width_bucket` |  | `width_bucket(x: number, low: number, high: number, buckets: int) -> int` | Histogram bucket (1..``buckets``) of ``x`` for equal-width buckets over ``[low, high)``. |
 | `year` |  | `year(value: datetime) -> int` | The year of a date or timestamp. |
+
+## Aggregates (22)
+
+Usable in `aggregate` transforms (`sum(amount)`) and SQL `GROUP BY`.
+
+| Name | Aliases | Description |
+|---|---|---|
+| `avg` | `average`, `mean` | Incremental aggregate state. |
+| `bool_and` | `all`, `every` | Incremental aggregate state. |
+| `bool_or` | `any` | Incremental aggregate state. |
+| `count` |  | Number of non-null values. |
+| `count_all` | `count_star` | Number of rows, including nulls. |
+| `count_distinct` | `nunique` | Incremental aggregate state. |
+| `first` |  | Incremental aggregate state. |
+| `last` |  | Incremental aggregate state. |
+| `list` | `array_agg`, `collect` | Incremental aggregate state. |
+| `max` |  | Incremental aggregate state. |
+| `median` |  | Incremental aggregate state. |
+| `min` |  | Incremental aggregate state. |
+| `mode` |  | Most frequent value; ties resolve to the value seen first. |
+| `percentile` | `quantile` | Linear-interpolated percentile; ``q`` is in ``[0, 1]``. |
+| `product` |  | Incremental aggregate state. |
+| `set` | `collect_set` | Incremental aggregate state. |
+| `stddev` | `std`, `stddev_samp` | Sample variance using Welford's online algorithm (mergeable). |
+| `stddev_pop` |  | Sample variance using Welford's online algorithm (mergeable). |
+| `string_agg` | `group_concat`, `join` | Incremental aggregate state. |
+| `sum` |  | Incremental aggregate state. |
+| `var_pop` |  | Sample variance using Welford's online algorithm (mergeable). |
+| `variance` | `var`, `var_samp` | Sample variance using Welford's online algorithm (mergeable). |
