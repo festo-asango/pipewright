@@ -90,3 +90,71 @@ class ColumnNotFoundError(SchemaError):
         super().__init__(message, details={"column": name})
         self.name = name
         self.available = available
+
+
+class NotFoundError(PipewrightError):
+    """A named object (connector, transform, dataset, ...) does not exist."""
+
+    code = "not_found"
+
+    def __init__(self, kind: str, name: str, available: Iterable[str] = ()) -> None:
+        available = sorted(available)
+        hint = suggest(name, available)
+        message = f"no {kind} named {name!r}"
+        if hint:
+            message += f"; did you mean {hint!r}?"
+        super().__init__(message, details={"kind": kind, "name": name})
+        self.kind = kind
+        self.name = name
+        self.available = available
+
+
+class DuplicateError(PipewrightError):
+    """An object with the same name is already registered."""
+
+    code = "duplicate"
+
+
+class ExpressionError(PipewrightError):
+    """Lexing, parsing, type checking or evaluating an expression failed."""
+
+    code = "expression_error"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        source: str | None = None,
+        position: int | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        merged = dict(details or {})
+        if position is not None:
+            merged.setdefault("position", position)
+        super().__init__(message, details=merged)
+        self.source = source
+        self.position = position
+
+    def pointer(self) -> str:
+        """Render the offending source line with a caret under ``position``."""
+        if self.source is None or self.position is None:
+            return ""
+        line_start = self.source.rfind("\n", 0, self.position) + 1
+        line_end = self.source.find("\n", self.position)
+        if line_end == -1:
+            line_end = len(self.source)
+        line = self.source[line_start:line_end]
+        caret = " " * (self.position - line_start) + "^"
+        return f"{line}\n{caret}"
+
+
+class QueryError(ExpressionError):
+    """A SQL query could not be parsed, planned or executed."""
+
+    code = "query_error"
+
+
+class ConnectorError(PipewrightError):
+    """Reading from a source or writing to a sink failed."""
+
+    code = "connector_error"
