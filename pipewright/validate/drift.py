@@ -73,3 +73,90 @@ def categorical_psi(expected: Mapping[Any, float], actual: Mapping[Any, float], 
     e = [expected.get(c, 0) / e_total for c in categories]
     a = [actual.get(c, 0) / a_total for c in categories]
     return psi_from_proportions(e, a, epsilon=epsilon)
+
+
+def psi_level(psi: float) -> str:
+    """``"stable"``, ``"moderate"`` or ``"significant"`` for a PSI value."""
+    if psi < PSI_STABLE:
+        return "stable"
+    return "moderate" if psi < PSI_SIGNIFICANT else "significant"
+
+
+@dataclasses.dataclass(frozen=True)
+class KSResult:
+    """Two-sample Kolmogorov-Smirnov statistic ``D`` with its asymptotic p-value."""
+
+    statistic: float
+    p_value: float
+    n: int
+    m: int
+
+    def significant(self, alpha: float = 0.05) -> bool:
+        return self.p_value < alpha
+
+
+def ks_statistic(a: Sequence[float], b: Sequence[float]) -> float:
+    """Largest distance between the empirical CDFs of ``a`` and ``b``."""
+    if not a or not b:
+        raise ValueError("KS statistic requires two non-empty samples")
+    x, y = sorted(a), sorted(b)
+    n, m = len(x), len(y)
+    i = j = 0
+    distance = 0.0
+    while i < n and j < m:
+        value = min(x[i], y[j])
+        while i < n and x[i] == value:
+            i += 1
+        while j < m and y[j] == value:
+            j += 1
+        distance = max(distance, abs(i / n - j / m))
+    return distance
+
+
+def ks_p_value(statistic: float, n: int, m: int) -> float:
+    """Asymptotic p-value of the two-sample KS statistic (Stephens' small-sample correction)."""
+    if statistic <= 0:
+        return 1.0
+    effective = math.sqrt(n * m / (n + m))
+    lam = (effective + 0.12 + 0.11 / effective) * statistic
+    total = 0.0
+    for j in range(1, 101):
+        term = 2 * (-1) ** (j - 1) * math.exp(-2 * j * j * lam * lam)
+        total += term
+        if abs(term) < 1e-12:
+            break
+    return min(1.0, max(0.0, total))
+
+
+def ks_test(a: Sequence[float], b: Sequence[float]) -> KSResult:
+    statistic = ks_statistic(a, b)
+    return KSResult(statistic, ks_p_value(statistic, len(a), len(b)), len(a), len(b))
+
+
+@dataclasses.dataclass
+class DriftThresholds:
+    """When a column change counts as drift.
+
+    ``null_ratio`` is an absolute change in the null share, ``mean_shift`` a
+    change of the mean in reference standard deviations, ``psi`` a PSI value,
+    ``ks_alpha`` the KS significance level and ``distinct_change`` a relative
+    change of the distinct count.
+    """
+
+    null_ratio: float = 0.05
+    mean_shift: float = 0.5
+    psi: float = 0.2
+    ks_alpha: float = 0.01
+    distinct_change: float = 0.5
+
+    @classmethod
+    def from_mapping(cls, value: "DriftThresholds | Mapping[str, float] | None") -> "DriftThresholds":
+        if value is None:
+            return cls()
+        if isinstance(value, DriftThresholds):
+            return value
+        known = {f.name for f in dataclasses.fields(cls)}
+        unknown = sorted(set(value) - known)
+        if unknown:
+            raise ConfigError(f"unknown drift threshold(s): {', '.join(unknown)}", details={"allowed": sorted(known)})
+        return cls(**{k: float(v) for k, v in value.items()})
