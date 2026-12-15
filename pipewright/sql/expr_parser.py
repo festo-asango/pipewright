@@ -192,3 +192,87 @@ class ExpressionParser(abc.ABC):
                 left = self._parse_postfix_predicate(left, negated=False)
             else:
                 return left
+
+    def _parse_is(self, operand: Expr) -> Expr:
+        start = self.expect_keyword("IS")
+        negated = self.accept_keyword("NOT") is not None
+        self.expect_keyword("NULL")
+        return IsNull(operand, negated, pos=start.pos)
+
+    def _parse_postfix_predicate(self, operand: Expr, negated: bool) -> Expr:
+        token = self.advance()
+        if token.is_keyword("IN"):
+            self.expect_op("(")
+            if self.at_query_start():
+                query = self.parse_query()
+                self.expect_op(")")
+                return InSubquery(operand, query, negated, pos=token.pos)
+            items = self.parse_expr_list()
+            self.expect_op(")")
+            return InList(operand, items, negated, pos=token.pos)
+        if token.is_keyword("BETWEEN"):
+            low = self._parse_concat()
+            self.expect_keyword("AND")
+            high = self._parse_concat()
+            return Between(operand, low, high, negated, pos=token.pos)
+        pattern = self._parse_concat()
+        escape = self._parse_concat() if self.accept_keyword("ESCAPE") else None
+        return Like(operand, pattern, negated, token.is_keyword("ILIKE"), escape, pos=token.pos)
+
+    def _parse_concat(self) -> Expr:
+        left = self._parse_additive()
+        while token := self.accept_op("||"):
+            left = BinaryOp("||", left, self._parse_additive(), pos=token.pos)
+        return left
+
+    def _parse_additive(self) -> Expr:
+        left = self._parse_multiplicative()
+        while token := self.accept_op("+", "-"):
+            left = BinaryOp(token.value, left, self._parse_multiplicative(), pos=token.pos)
+        return left
+
+    def _parse_multiplicative(self) -> Expr:
+        left = self._parse_unary()
+        while token := self.accept_op("*", "/", "%"):
+            left = BinaryOp(token.value, left, self._parse_unary(), pos=token.pos)
+        return left
+
+    def _parse_unary(self) -> Expr:
+        token = self.accept_op("-", "+")
+        if token is None:
+            return self._parse_cast_suffix()
+        operand = self._parse_unary()
+        if token.value == "+":
+            return operand
+        if isinstance(operand, Literal) and isinstance(operand.value, (int, float)) and not isinstance(operand.value, bool):
+            return Literal(-operand.value, operand.dtype, pos=token.pos)
+        return UnaryOp("-", operand, pos=token.pos)
+
+    def _parse_cast_suffix(self) -> Expr:
+        expr = self._parse_primary()
+        while token := self.accept_op("::"):
+            type_name, dtype = self.parse_type_name()
+            expr = Cast(expr, dtype, type_name, pos=token.pos)
+        return expr
+
+    def parse_type_name(self) -> tuple[str, DataType]:
+        """Parse a type such as ``INTEGER``, ``VARCHAR(20)`` or ``DOUBLE PRECISION``."""
+        start = self.current
+        if start.type not in (TokenType.IDENT, TokenType.KEYWORD):
+            self.unexpected("a type name")
+        words = [str(self.advance().value)]
+        upper = words[0].upper()
+        follow = _MULTIWORD_TYPES.get(upper, ())
+        if follow and self.at_word(*follow):
+            words.append(str(self.advance().value))
+        name = " ".join(words)
+        if self.accept_op("("):
+            sizes = [str(self.expect_integer("a type size"))]
+            while self.accept_op(","):
+                sizes.append(str(self.expect_integer("a type size")))
+            self.expect_op(")")
+            name += "(" + ", ".join(sizes) + ")"
+        try:
+            return name.upper(), resolve_type_name(name)
+        except QueryError as exc:
+            raise QueryError(exc.message, source=self.sql, position=start.pos) from None
