@@ -83,3 +83,139 @@ class _Matcher:
         if self.kind == "dtype":
             return field.dtype in self.value
         return bool(self.value(field))
+
+
+def _matcher_from_string(text: str) -> _Matcher:
+    stripped = text.strip()
+    if not stripped:
+        raise TransformError("empty column selector")
+    lowered = stripped.lower()
+    if stripped == "*":
+        return _Matcher("all", None, stripped)
+    for prefix in ("re:", "regex:"):
+        if lowered.startswith(prefix):
+            pattern = stripped[len(prefix):]
+            try:
+                return _Matcher("regex", re.compile(pattern), stripped)
+            except re.error as exc:
+                raise TransformError(f"invalid column regex {pattern!r}: {exc}", details={"selector": text}) from None
+    for prefix in ("type:", "dtype:"):
+        if lowered.startswith(prefix):
+            return _Matcher("dtype", parse_dtypes(stripped[len(prefix):]), stripped)
+    if any(ch in _GLOB_CHARS for ch in stripped):
+        return _Matcher("glob", stripped, stripped)
+    # Exact names are not stripped: column names may carry spaces.
+    return _Matcher("name", text, text)
+
+
+SelectorSpec = Union[str, Sequence[Any], Mapping[str, Any], Callable[[Field], bool], "ColumnSelector", None]
+
+
+class ColumnSelector:
+    """A parsed selection spec that resolves to column names for a schema."""
+
+    def __init__(self, include: Sequence[_Matcher] = (), exclude: Sequence[_Matcher] = ()) -> None:
+        self.include = tuple(include)
+        self.exclude = tuple(exclude)
+
+    @classmethod
+    def all(cls) -> "ColumnSelector":
+        return cls([_Matcher("all", None, "*")])
+
+    @classmethod
+    def parse(cls, spec: SelectorSpec) -> "ColumnSelector":
+        """Parse any supported spec form (see module docstring)."""
+        if isinstance(spec, ColumnSelector):
+            return spec
+        if spec is None:
+            return cls()
+        include: list[_Matcher] = []
+        exclude: list[_Matcher] = []
+        cls._collect(spec, include, exclude)
+        return cls(include, exclude)
+
+    @classmethod
+    def _collect(cls, spec: Any, include: list[_Matcher], exclude: list[_Matcher]) -> None:
+        if isinstance(spec, ColumnSelector):
+            include.extend(spec.include)
+            exclude.extend(spec.exclude)
+        elif isinstance(spec, str):
+            if spec.startswith("!") and len(spec) > 1:
+                exclude.append(_matcher_from_string(spec[1:]))
+            else:
+                include.append(_matcher_from_string(spec))
+        elif isinstance(spec, Mapping):
+            cls._collect_mapping(spec, include, exclude)
+        elif callable(spec):
+            include.append(_Matcher("predicate", spec, getattr(spec, "__name__", "<predicate>")))
+        elif isinstance(spec, Iterable):
+            for item in spec:
+                cls._collect(item, include, exclude)
+        else:
+            raise TransformError(f"invalid column selector {spec!r}", details={"selector": repr(spec)})
+
+    @classmethod
+    def _collect_mapping(cls, spec: Mapping[str, Any], include: list[_Matcher], exclude: list[_Matcher]) -> None:
+        known = {"names", "columns", "pattern", "patterns", "glob", "regex", "dtype", "dtypes", "type", "exclude"}
+        unknown = sorted(set(spec) - known)
+        if unknown:
+            raise TransformError(
+                f"unknown column selector key(s): {', '.join(unknown)}", details={"allowed": sorted(known)}
+            )
+        for key in ("names", "columns"):
+            for name in _strings(spec.get(key)):
+                include.append(_Matcher("name", name, name))
+        for key in ("pattern", "patterns", "glob"):
+            for pattern in _strings(spec.get(key)):
+                include.append(_Matcher("glob", pattern, pattern))
+        for pattern in _strings(spec.get("regex")):
+            include.append(_matcher_from_string("re:" + pattern))
+        for key in ("dtype", "dtypes", "type"):
+            if spec.get(key) is not None:
+                include.append(_Matcher("dtype", parse_dtypes(spec[key]), f"type:{spec[key]}"))
+        if spec.get("exclude") is not None:
+            excluded = cls.parse(spec["exclude"])
+            exclude.extend(excluded.include)
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.include and not self.exclude
+
+    def resolve(self, schema: Schema, *, ignore_missing: bool = False, allow_empty: bool = True) -> list[str]:
+        """Return the selected column names.
+
+        Exact names missing from ``schema`` raise :class:`ColumnNotFoundError`
+        unless ``ignore_missing``; an empty result raises
+        :class:`TransformError` unless ``allow_empty``.
+        """
+        include = self.include or ((_Matcher("all", None, "*"),) if self.exclude else ())
+        selected: list[str] = []
+        seen: set[str] = set()
+        for matcher in include:
+            if matcher.kind == "name":
+                if matcher.value not in schema:
+                    if ignore_missing:
+                        continue
+                    raise ColumnNotFoundError(matcher.value, schema.names)
+                candidates: Iterable[str] = (matcher.value,)
+            else:
+                candidates = (f.name for f in schema if matcher.matches(f))
+            for name in candidates:
+                if name not in seen:
+                    seen.add(name)
+                    selected.append(name)
+        if self.exclude:
+            selected = [n for n in selected if not any(m.matches(schema.field(n)) for m in self.exclude)]
+        if not selected and not allow_empty:
+            raise TransformError(
+                f"column selector {self.describe()!r} matched no columns",
+                details={"selector": self.describe(), "available": schema.names},
+            )
+        return selected
+
+    def describe(self) -> str:
+        parts = [m.text for m in self.include] + [f"!{m.text}" for m in self.exclude]
+        return ", ".join(parts) if parts else "<none>"
+
+    def __repr__(self) -> str:
+        return f"ColumnSelector({self.describe()})"
