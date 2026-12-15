@@ -397,3 +397,47 @@ def calendar_from_dict(data: Mapping[str, Any]) -> Calendar:
             name=name or "business days",
         )
     raise SchedulerError(f"unknown calendar type {kind!r}")
+
+
+class CalendarSchedule(Schedule):
+    """Wraps a schedule and drops fire times on excluded local dates."""
+
+    kind = "calendar"
+
+    def __init__(self, schedule: Schedule, calendar: Calendar, *, max_skips: int = 10_000) -> None:
+        self.schedule = schedule
+        self.calendar = calendar
+        self.timezone = schedule.timezone
+        self.max_skips = max_skips
+
+    def _allowed(self, moment: _dt.datetime) -> bool:
+        return self.calendar.is_included(moment.astimezone(self.timezone).date())
+
+    def next_after(self, after: _dt.datetime) -> _dt.datetime | None:
+        current: _dt.datetime | None = after
+        for _ in range(self.max_skips):
+            current = self.schedule.next_after(current)  # type: ignore[arg-type]
+            if current is None or self._allowed(current):
+                return current
+        return None
+
+    def previous_before(self, before: _dt.datetime) -> _dt.datetime | None:
+        current: _dt.datetime | None = before
+        for _ in range(self.max_skips):
+            current = self.schedule.previous_before(current)  # type: ignore[arg-type]
+            if current is None or self._allowed(current):
+                return current
+        return None
+
+    def describe(self) -> str:
+        return f"{self.schedule.describe()}, except dates excluded by {self.calendar.name}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"type": self.kind, "schedule": self.schedule.to_dict(), "calendar": self.calendar.to_dict()}
+
+
+def _calendar_schedule_from_dict(data: Mapping[str, Any]) -> Schedule:
+    return CalendarSchedule(schedule_from_dict(data["schedule"]), calendar_from_dict(data["calendar"]))
+
+
+register_schedule_type(CalendarSchedule.kind, _calendar_schedule_from_dict)
