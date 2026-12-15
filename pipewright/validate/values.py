@@ -134,3 +134,43 @@ def resolve_columns(column: str | None, columns: str | Sequence[str] | None, *, 
     if required and not unique:
         raise ConfigError(f"{rule} requires 'column' or 'columns'", details={"rule": rule})
     return unique
+
+
+def row_key(row: Mapping[str, Any], columns: Sequence[str], *, fold_case: bool = False) -> tuple[Any, ...]:
+    """Hashable tuple of ``row``'s values for ``columns``."""
+    values = []
+    for name in columns:
+        value = row[name]
+        if fold_case and isinstance(value, str):
+            value = value.casefold()
+        values.append(hashable(value))
+    return tuple(values)
+
+
+def key_has_null(key: tuple[Any, ...]) -> bool:
+    return any(is_null(part) for part in key)
+
+
+def display_key(row: Mapping[str, Any], columns: Sequence[str]) -> Any:
+    """Single value for one column, a tuple of values for several."""
+    if len(columns) == 1:
+        return row[columns[0]]
+    return tuple(row[name] for name in columns)
+
+
+def ratio(part: float, whole: float) -> float:
+    """``part / whole``, defined as ``1.0`` when ``whole`` is zero."""
+    return part / whole if whole else 1.0
+
+
+def check_ratio_option(value: Any, option: str, rule: str) -> float | None:
+    """Validate an optional ratio option lies in ``[0, 1]``."""
+    if value is None:
+        return None
+    number = as_float(value)
+    if number is None or not 0.0 <= number <= 1.0:
+        raise ConfigError(
+            f"{rule}: option {option!r} must be a number between 0 and 1, got {value!r}",
+            details={"rule": rule, "option": option},
+        )
+    return number
