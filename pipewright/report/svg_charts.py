@@ -201,3 +201,72 @@ def _horizontal_bars(chart: _Chart, ticks: Ticks, labels: list[str]) -> Element:
     svg.add(axis_line(frame, x(0.0), vertical=True))
     svg.extend(axis_titles(frame, spec.x_label, spec.y_label, height=chart.height))
     return svg
+
+
+def _line_path(points: list[tuple[float, float] | None]) -> str:
+    """Path data with a new sub-path after every gap."""
+    commands = []
+    pen_down = False
+    for point in points:
+        if point is None:
+            pen_down = False
+            continue
+        commands.append(f"{'L' if pen_down else 'M'}{fmt(point[0])},{fmt(point[1])}")
+        pen_down = True
+    return "".join(commands)
+
+
+def _x_scale(chart: _Chart, frame_left: float, frame_right: float) -> tuple[LinearScale, Ticks | None, list[str]]:
+    spec = chart.spec
+    if spec.series[0].xs is not None:
+        xs = [x for s in spec.series for x in (s.xs or [])]
+        scale, ticks = LinearScale.nice(xs, (frame_left, frame_right), max_ticks=7)
+        return scale, ticks, ticks.labels(compact=True)
+    count = max(len(s.values) for s in spec.series)
+    inset = min(12.0, (frame_right - frame_left) / 10)
+    scale = LinearScale((0, max(count - 1, 1)), (frame_left + inset, frame_right - inset))
+    return scale, None, list(spec.categories) or [str(i + 1) for i in range(count)]
+
+
+def _line(spec: ChartSpec, width: int, height: int, prefix: str) -> Element:
+    chart = _Chart(spec, width, height, prefix)
+    names = [s.name for s in spec.series]
+    chart.add_legend(names, _colours(spec.series))
+    values = spec.all_values or [0.0]
+    ticks = nice_ticks(min(values), max(values), 6)
+    labels = chart.tick_labels(ticks)
+    left = max(estimate_width(t) for t in labels) + 14 + (20 if spec.y_label else 0)
+    direct = 2 <= len(names) <= 4
+    right = 16 + (max(estimate_width(n) for n in names) + 10 if direct else 0)
+    frame = chart.frame(left, 30.0 + (20 if spec.x_label else 0), right=right)
+    y = LinearScale((ticks.start, ticks.stop), (frame.bottom, frame.top))
+    x, x_ticks, x_labels = _x_scale(chart, frame.left, frame.right)
+    svg = chart.svg
+    svg.add(value_axis(y, ticks, frame, labels=labels))
+    if x_ticks is not None:
+        svg.add(value_axis(x, x_ticks, frame, orient="bottom", grid=False, labels=x_labels))
+    else:
+        axis = Element("g", class_="pw-category-axis")
+        step = max(1, math.ceil(len(x_labels) * max(estimate_width(t) + 8 for t in x_labels) / frame.width))
+        for index, label in enumerate(x_labels):
+            if index % step == 0:
+                axis.add(Element("text", label, x=x(index), y=frame.bottom + 16, text_anchor="middle"))
+        svg.add(axis)
+    svg.add(axis_line(frame, frame.bottom))
+    for j, series in enumerate(spec.series):
+        xs = series.xs if series.xs is not None else [float(i) for i in range(len(series.values))]
+        points = [(x(px), y(py)) if py is not None else None for px, py in zip(xs, series.values)]
+        group = Element("g", class_="pw-series")
+        group.add(Element("path", d=_line_path(points), **mark("line", j, series.color)))
+        if len(points) <= 60:
+            for (px, py), point in zip(zip(xs, series.values), points):
+                if point is None:
+                    continue
+                where = x_labels[int(px)] if x_ticks is None and int(px) < len(x_labels) else format_number(px)
+                group.add(Element("circle", cx=point[0], cy=point[1], r=4, **mark("dot", j, series.color)).add(tooltip(f"{series.name} · {where}: {chart.show(py)}")))
+        last = next((p for p in reversed(points) if p is not None), None)
+        if direct and last is not None:
+            group.add(Element("text", series.name, x=last[0] + 8, y=last[1], dominant_baseline="middle"))
+        svg.add(group)
+    svg.extend(axis_titles(frame, spec.x_label, spec.y_label, height=height))
+    return svg
