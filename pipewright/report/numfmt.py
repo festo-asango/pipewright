@@ -308,3 +308,51 @@ def format_currency(
     if rounded < 0:
         return f"({amount})" if negative == "parens" else resolved.minus + amount
     return amount
+
+
+def format_bytes(value: Number, decimals: int = 1, *, binary: bool = True, style: NumberStyle | str | None = None) -> str:
+    """Human readable size: ``1536 -> "1.5 KiB"`` (or ``"1.5 kB"`` with ``binary=False``)."""
+    units = ("B", "KiB", "MiB", "GiB", "TiB", "PiB") if binary else ("B", "kB", "MB", "GB", "TB", "PB")
+    base = 1024 if binary else 1000
+    exact = to_decimal(value)
+    index = 0
+    magnitude = abs(exact)
+    while index < len(units) - 1 and magnitude >= base ** (index + 1):
+        index += 1
+    if index == 0:
+        return f"{format_number(exact, 0, style=style)} B"
+    scaled = round_decimal(exact / (decimal.Decimal(base) ** index), decimals)
+    if abs(scaled) >= base and index < len(units) - 1:
+        index += 1
+        scaled = round_decimal(exact / (decimal.Decimal(base) ** index), decimals)
+    return f"{_assemble(scaled, decimals, get_style(style), grouping=True, sign=False, trim=True, min_decimals=0)} {units[index]}"
+
+
+def format_delta(
+    value: Number,
+    decimals: int | None = None,
+    *,
+    percent: bool = False,
+    style: NumberStyle | str | None = None,
+) -> str:
+    """Signed change, e.g. ``+12``, ``-3.5`` or ``+4.2%`` (``percent=True`` scales fractions)."""
+    if percent:
+        return format_percent(value, 1 if decimals is None else decimals, sign=True, style=style, floor_small=False)
+    return format_number(value, decimals, sign=True, style=style)
+
+
+def format_significant(value: Number, digits: int = 3, *, style: NumberStyle | str | None = None) -> str:
+    """Round to ``digits`` significant figures, e.g. ``0.0012345 -> "0.00123"``."""
+    if digits < 1:
+        raise ConfigError("significant digits must be at least 1", details={"digits": digits})
+    resolved = get_style(style)
+    special = _special(value, resolved)
+    if special is not None:
+        return special
+    exact = to_decimal(value)
+    if exact == 0:
+        return "0"
+    exponent = exact.adjusted()
+    places = max(0, digits - 1 - exponent)
+    rounded = round_decimal(exact, digits - 1 - exponent)
+    return _assemble(rounded, places, resolved, grouping=True, sign=False, trim=True, min_decimals=0)
