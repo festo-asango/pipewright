@@ -1,0 +1,149 @@
+"""Numeric transforms: scaling, rounding, clipping, one-hot encoding and percentile ranks."""
+
+from __future__ import annotations
+
+import decimal
+import functools
+import math
+from typing import Any, Callable, Sequence
+
+from ..core.aggregates import make_accumulator, percentile
+from ..core.errors import TransformError
+from ..core.registry import TRANSFORMS
+from ..core.schema import Field, Schema
+from ..core.table import Row, Table, hashable
+from ..core.types import NUMERIC_TYPES, DataType, SortKey, compare_values, is_null
+from .base import TableTransform, as_list, check_choice, check_fraction, check_int
+from .columns import SelectorSpec, require_dtype, select_columns
+from .naming import check_unique, sanitize
+
+
+class _NumericColumns(TableTransform):
+    """Shared selection and in-place/suffixed output of numeric columns."""
+
+    columns: SelectorSpec
+    suffix: str | None
+
+    def targets(self, schema: Schema) -> list[str]:
+        if self.columns is None:
+            names = [f.name for f in schema if f.dtype in NUMERIC_TYPES]
+        else:
+            names = select_columns(schema, self.columns, allow_empty=False)
+        for name in names:
+            require_dtype(schema, name, NUMERIC_TYPES, self.label)
+        return names
+
+    def result_type(self, input_type: DataType) -> DataType:
+        return DataType.FLOAT
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        schema = input_schema
+        for name in self.targets(input_schema):
+            field = input_schema.field(name)
+            dtype = self.result_type(field.dtype)
+            target = f"{name}{self.suffix}" if self.suffix else name
+            schema = schema.replace(field.with_name(target).with_type(dtype))
+        return schema
+
+    def _map(self, table: Table, functions: dict[str, Callable[[Any], Any]]) -> Table:
+        schema = self.output_schema(table.schema)
+        names = schema.names
+        rows: list[Row] = []
+        for row in table.rows:
+            out = dict(row)
+            for name, fn in functions.items():
+                value = row[name]
+                out[f"{name}{self.suffix}" if self.suffix else name] = None if is_null(value) else fn(value)
+            rows.append({n: out[n] for n in names})
+        return Table(schema, rows, validate=False)
+
+
+@TRANSFORMS.register("scale", aliases=("standardize",))
+class Scale(_NumericColumns):
+    """Rescale numeric columns.
+
+    Methods:
+
+    * ``zscore``: ``(x - mean) / stddev`` (sample standard deviation);
+    * ``minmax``: linear map of ``[min, max]`` onto ``feature_range``;
+    * ``robust``: ``(x - median) / IQR``;
+    * ``maxabs``: ``x / max(|x|)``.
+
+    Constant columns scale to 0 (or the lower end of ``feature_range``).
+    Statistics are computed per ``partition_by`` group when given.
+    """
+
+    name = "scale"
+
+    def __init__(
+        self,
+        columns: SelectorSpec = None,
+        method: str = "zscore",
+        feature_range: Sequence[float] = (0.0, 1.0),
+        partition_by: str | Sequence[str] | None = None,
+        suffix: str | None = None,
+    ) -> None:
+        self.columns = columns
+        self.method = check_choice(method, ("zscore", "minmax", "robust", "maxabs"), "method")
+        if len(feature_range) != 2 or feature_range[0] >= feature_range[1]:
+            raise TransformError("scale 'feature_range' must be an increasing pair", details={"range": list(feature_range)})
+        self.feature_range = (float(feature_range[0]), float(feature_range[1]))
+        self.partition_by = as_list(partition_by, "partition_by")
+        self.suffix = suffix
+
+    def _scaler(self, values: list[float]) -> Callable[[Any], float]:
+        if not values:
+            return float
+        if self.method == "zscore":
+            mean = math.fsum(values) / len(values)
+            std = make_accumulator("stddev").add_many(values).result() or 0.0
+            return lambda x: (float(x) - mean) / std if std else 0.0
+        if self.method == "minmax":
+            low, high = min(values), max(values)
+            a, b = self.feature_range
+            return lambda x: a + (float(x) - low) * (b - a) / (high - low) if high > low else a
+        if self.method == "robust":
+            median = percentile(values, 0.5) or 0.0
+            iqr = (percentile(values, 0.75) or 0.0) - (percentile(values, 0.25) or 0.0)
+            return lambda x: (float(x) - median) / iqr if iqr else 0.0
+        peak = max(abs(v) for v in values)
+        return lambda x: float(x) / peak if peak else 0.0
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        targets = self.targets(table.schema)
+        table.schema.require(self.partition_by)
+        if not self.partition_by:
+            functions = {
+                name: self._scaler([float(r[name]) for r in table.rows if not is_null(r[name])]) for name in targets
+            }
+            return self._map(table, functions)
+        groups: dict[tuple, list[int]] = {}
+        for index, row in enumerate(table.rows):
+            groups.setdefault(tuple(hashable(row[c]) for c in self.partition_by), []).append(index)
+        scaled: dict[str, list[Any]] = {name: [None] * table.num_rows for name in targets}
+        for indices in groups.values():
+            for name in targets:
+                values = [table.rows[i][name] for i in indices]
+                scaler = self._scaler([float(v) for v in values if not is_null(v)])
+                for i, value in zip(indices, values):
+                    scaled[name][i] = None if is_null(value) else scaler(value)
+        schema = self.output_schema(table.schema)
+        names = schema.names
+        rows = []
+        for index, row in enumerate(table.rows):
+            out = dict(row)
+            for name, values in scaled.items():
+                out[f"{name}{self.suffix}" if self.suffix else name] = values[index]
+            rows.append({n: out[n] for n in names})
+        return Table(schema, rows, validate=False)
+
+
+_ROUNDING = {
+    "half_even": decimal.ROUND_HALF_EVEN,
+    "half_up": decimal.ROUND_HALF_UP,
+    "half_down": decimal.ROUND_HALF_DOWN,
+    "floor": decimal.ROUND_FLOOR,
+    "ceil": decimal.ROUND_CEILING,
+    "down": decimal.ROUND_DOWN,
+    "up": decimal.ROUND_UP,
+}
