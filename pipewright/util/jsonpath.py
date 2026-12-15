@@ -244,3 +244,31 @@ class _Parser:
         if len(members) > 1 and any(isinstance(m, _Slice) for m in members):
             raise self.error("slices cannot be combined with other members", start)
         return members[0] if len(members) == 1 else _Union(tuple(members))
+
+    def parse_bracket_member(self) -> _Selector:
+        if self.peek() in ("'", '"'):
+            return _Name(self.parse_string())
+        start = self.pos
+        bounds: list[int | None] = []
+        current: int | None = None
+        while True:
+            self.skip_ws()
+            match = _INT_RE.match(self.text, self.pos)
+            if match is not None:
+                current, self.pos = int(match.group(0)), match.end()
+                self.skip_ws()
+            if self.peek() != ":":
+                break
+            bounds.append(current)
+            current = None
+            self.pos += 1
+        if not bounds:
+            if current is None:
+                raise self.error("expected an index, a quoted name, '*', a slice or a filter", start)
+            return _Index(current)
+        bounds += [current] + [None] * (2 - len(bounds))
+        if len(bounds) > 3:
+            raise self.error("a slice has at most three parts", start)
+        if bounds[2] == 0:
+            raise self.error("slice step cannot be zero", start)
+        return _Slice(*bounds)
