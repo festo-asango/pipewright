@@ -141,3 +141,24 @@ class CsvSink(FileSink):
             f"cannot append to {target}: its columns {existing} differ from {table.columns}",
             details={"path": str(target), "file_columns": existing, "table_columns": table.columns},
         )
+
+    def describe(self) -> dict[str, Any]:
+        info = super().describe()
+        info["delimiter"] = self.dialect.delimiter
+        return info
+
+
+@SINKS.register(aliases=("tab",))
+class TsvSink(CsvSink):
+    """Tab-separated values."""
+
+    name = "tsv"
+    default_delimiter = "\t"
+
+
+@SINKS.register(aliases=("pipe",))
+class PsvSink(CsvSink):
+    """Pipe-separated values."""
+
+    name = "psv"
+    default_delimiter = "|"
