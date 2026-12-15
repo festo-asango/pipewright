@@ -128,3 +128,26 @@ class Union(MultiTableTransform):
                     unique.append(row)
             rows = unique
         return Table(schema, rows, validate=False)
+
+    def _converters(
+        self, targets: Sequence[Field], source_schema: Schema, pairs: Sequence[tuple[str, str | None]]
+    ) -> list[Callable[[Any], Any] | None]:
+        """Per-column coercion functions, or ``None`` where the type already matches."""
+        result: list[Callable[[Any], Any] | None] = []
+        for field, (_, source) in zip(targets, pairs):
+            if not self.coerce or source is None or field.dtype is DataType.ANY:
+                result.append(None)
+                continue
+            source_type = source_schema.field(source).dtype
+            if source_type is field.dtype:
+                result.append(None)
+            else:
+                result.append(functools.partial(coerce, dtype=field.dtype))
+        return result
+
+
+def union_tables(*tables: Table, ctx: Any = None, **options: Any) -> Table:
+    """Concatenate positional tables (inputs are named ``t0``, ``t1``...)."""
+    transform = Union.from_options(options)
+    assert isinstance(transform, Union)
+    return transform.apply_many({f"t{i}": table for i, table in enumerate(tables)}, ctx)
