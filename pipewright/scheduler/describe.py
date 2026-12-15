@@ -210,3 +210,11 @@ def _describe_months(field: cf.CronField) -> str:
     if all(item.kind == "any" for item in field.items):
         return join_words(phrases)
     return "only in " + join_words(phrases)
+
+
+def _ordinal_step(step: int) -> str:
+    if step == 2:
+        return "other"
+    suffix = "th" if 10 <= step % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(step % 10, "th")
+    return f"{step}{suffix}"
+
