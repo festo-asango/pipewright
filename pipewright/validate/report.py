@@ -80,3 +80,65 @@ class ValidationReport:
     def errored(self) -> list[CheckResult]:
         """Results of rules that could not be evaluated."""
         return [r for r in self.results if r.errored]
+
+    def result(self, rule_id: str) -> CheckResult:
+        for result in self.results:
+            if result.rule_id == rule_id:
+                return result
+        raise KeyError(rule_id)
+
+    def __iter__(self) -> Iterator[CheckResult]:
+        return iter(self.results)
+
+    def __len__(self) -> int:
+        return len(self.results)
+
+    # -- row level view -----------------------------------------------------
+
+    def failing_rows(self, min_severity: Severity | str = Severity.ERROR) -> dict[int, list[str]]:
+        """Map row index to the ids of row-level rules it failed (at or above ``min_severity``)."""
+        rows: dict[int, list[str]] = {}
+        for result in self.failures(min_severity):
+            if not result.row_level:
+                continue
+            for index in result.failing_indices:
+                rows.setdefault(index, []).append(result.rule_id)
+        return dict(sorted(rows.items()))
+
+    def invalid_row_count(self, min_severity: Severity | str = Severity.ERROR) -> int:
+        return len(self.failing_rows(min_severity))
+
+    # -- summaries ----------------------------------------------------------
+
+    def summary(self) -> dict[str, Any]:
+        """Counts of rules overall and per severity."""
+        by_severity: dict[str, dict[str, int]] = {
+            s.value: {"total": 0, "passed": 0, "failed": 0} for s in (Severity.ERROR, Severity.WARNING, Severity.INFO)
+        }
+        for result in self.results:
+            bucket = by_severity[result.severity.value]
+            bucket["total"] += 1
+            bucket["passed" if result.passed else "failed"] += 1
+        failed = sum(1 for r in self.results if r.failed)
+        return {
+            "rules": len(self.results),
+            "passed": len(self.results) - failed,
+            "failed": failed,
+            "errored": len(self.errored),
+            "by_severity": by_severity,
+            "invalid_rows": self.invalid_row_count(Severity.INFO),
+            "row_count": self.row_count,
+        }
+
+    def merge(self, other: "ValidationReport", *, suite_name: str | None = None) -> "ValidationReport":
+        """Combine two reports on the same table (e.g. a contract and an ad-hoc suite)."""
+        return ValidationReport(
+            suite_name=suite_name or f"{self.suite_name}+{other.suite_name}",
+            results=[*self.results, *other.results],
+            row_count=max(self.row_count, other.row_count),
+            dataset=self.dataset or other.dataset,
+            started_at=min(self.started_at, other.started_at),
+            duration=self.duration + other.duration,
+            stopped_early=self.stopped_early or other.stopped_early,
+            metadata={**other.metadata, **self.metadata},
+        )
