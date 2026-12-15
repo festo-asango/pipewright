@@ -175,3 +175,8 @@ Promise.all([loadPipelines(), loadRuns(), loadDatasets()]).catch((err) => logEve
 @lru_cache(maxsize=1)
 def _template() -> Template:
     return Template(PAGE, name="dashboard.html", strict=True)
+
+
+def render_dashboard(*, title: str = "pipewright", version: str = "") -> str:
+    """The dashboard HTML for a server called ``title``."""
+    return _template().render({"title": title, "version": version})
