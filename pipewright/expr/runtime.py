@@ -246,3 +246,59 @@ def _ordering(op: Callable[[Any, Any], bool], symbol: str) -> Callable[[Any, Any
 
     compare.__name__ = f"compare_{op.__name__}"
     return compare
+
+
+def eq(a: Any, b: Any) -> Any:
+    if a is None or b is None:
+        return None
+    if type(a) is not type(b):
+        a, b = align(a, b)
+    return a == b
+
+
+def ne(a: Any, b: Any) -> Any:
+    result = eq(a, b)
+    return None if result is None else not result
+
+
+lt = _ordering(operator.lt, "<")
+le = _ordering(operator.le, "<=")
+gt = _ordering(operator.gt, ">")
+ge = _ordering(operator.ge, ">=")
+
+COMPARISON: dict[str, Callable[[Any, Any], Any]] = {"=": eq, "!=": ne, "<": lt, "<=": le, ">": gt, ">=": ge}
+
+
+def is_distinct(a: Any, b: Any, negated: bool = False) -> bool:
+    """Null-safe inequality: two nulls are not distinct, null and a value are."""
+    if a is None or b is None:
+        distinct = (a is None) != (b is None)
+    else:
+        distinct = not eq(a, b)
+    return not distinct if negated else distinct
+
+
+def in_list(value: Any, items: Iterable[Any], negated: bool = False) -> bool | None:
+    """SQL ``IN``: true on a match, null if no match but a null item, else false."""
+    if value is None:
+        return None
+    saw_null = False
+    for item in items:
+        if item is None:
+            saw_null = True
+        elif eq(value, item):
+            return not negated
+    if saw_null:
+        return None
+    return negated
+
+
+def between(value: Any, low: Any, high: Any, negated: bool = False) -> bool | None:
+    """Inclusive range test with three-valued logic."""
+    result = and3((ge(value, low), le(value, high)))
+    if result is None:
+        return None
+    return not result if negated else result
+
+
+# -- pattern matching ---------------------------------------------------------------
