@@ -188,3 +188,75 @@ class JsonLinesSource(FileSource):
                     yield Table(schema, [schema.coerce_row(row) for row in chunk], validate=False)
         if not emitted:
             yield Table.empty(schema)
+
+
+def _limited_lines(stream: TextIO, limit: int) -> Iterator[str]:
+    """Yield lines until ``limit`` non-blank lines were produced.
+
+    Bad lines count towards the limit, so a lenient read may return fewer
+    rows; the caller trims to the exact limit afterwards.
+    """
+    produced = 0
+    for line in stream:
+        if produced >= limit:
+            return
+        if line.strip():
+            produced += 1
+        yield line
+
+
+@SINKS.register(aliases=("ndjson", "jsonlines", "json_lines", "ldjson"))
+class JsonLinesSink(FileSink):
+    """Write one compact JSON object per line.
+
+    ``drop_nulls`` omits null members, ``unflatten`` nests dotted columns,
+    ``sort_keys`` orders members, and ``decimal_as`` chooses how decimals are
+    written.  Appending simply adds lines.
+    """
+
+    name = "jsonl"
+    newline = None
+
+    def __init__(
+        self,
+        path: Any,
+        *,
+        sort_keys: bool = False,
+        ensure_ascii: bool = False,
+        drop_nulls: bool = False,
+        unflatten: bool = False,
+        sep: str = ".",
+        decimal_as: str = "number",
+        **options: Any,
+    ) -> None:
+        super().__init__(path, **options)
+        self.sort_keys = bool(sort_keys)
+        self.ensure_ascii = bool(ensure_ascii)
+        self.drop_nulls = bool(drop_nulls)
+        self.unflatten = bool(unflatten)
+        self.sep = sep
+        self.decimal_as = check_decimal_as(decimal_as)
+
+    def encode_row(self, row: dict[str, Any]) -> str:
+        """Serialise one row as a JSON line (without the newline)."""
+        payload = to_json_row(row, decimal_as=self.decimal_as, drop_nulls=self.drop_nulls)
+        if self.unflatten:
+            payload = unflatten_record(payload, sep=self.sep)
+        return json.dumps(payload, ensure_ascii=self.ensure_ascii, sort_keys=self.sort_keys, separators=(",", ":"))
+
+    def check_append(self, target: Path, table: Table) -> Table:
+        """Remember whether the file lacks a final newline (uncompressed files only)."""
+        self._leading_newline = False
+        if resolve_compression(target, self.compression) == NONE:
+            with open(target, "rb") as handle:
+                handle.seek(-1, 2)
+                self._leading_newline = handle.read(1) not in (b"\n", b"\r")
+        return table
+
+    def write_stream(self, stream: TextIO, table: Table, *, appending: bool) -> None:
+        if appending and getattr(self, "_leading_newline", False):
+            stream.write("\n")
+        encode = self.encode_row
+        for row in table.rows:
+            stream.write(encode(row))
+            stream.write("\n")
