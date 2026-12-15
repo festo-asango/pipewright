@@ -164,3 +164,61 @@ class Scheduler:
 
     def jobs(self, *, enabled: bool | None = None) -> list[Job]:
         return self.store.list(enabled=enabled)
+
+    def state(self, job_id: str) -> JobState:
+        self.store.get(job_id)
+        return self.store.load_state(job_id)
+
+    def pause(self, job_id: str) -> None:
+        """Stop firing ``job_id``; fire times while paused are not caught up."""
+        with self._lock:
+            job = self.store.get(job_id)
+            state = self.store.load_state(job_id)
+            state.paused = True
+            self.store.save_state(job_id, state)
+        self._publish("job.paused", self._job_payload(job))
+
+    def resume(self, job_id: str) -> None:
+        """Resume a paused job from its next fire time after now."""
+        with self._lock:
+            job = self.store.get(job_id)
+            state = self.store.load_state(job_id)
+            state.paused = False
+            state.next_fire = job.schedule.next_after(self.clock.now())
+            self.store.save_state(job_id, state)
+        self._publish("job.resumed", self._job_payload(job))
+        self._publish("job.scheduled", {**self._job_payload(job), "next_fire": _iso(state.next_fire)})
+
+    def next_fire_time(self, job_id: str) -> _dt.datetime | None:
+        return self.state(job_id).next_fire
+
+    def running(self, job_id: str | None = None) -> int:
+        with self._lock:
+            return self._running[job_id] if job_id is not None else sum(self._running.values())
+
+    def upcoming(self, limit: int = 10, *, after: _dt.datetime | None = None) -> list[tuple[_dt.datetime, Job]]:
+        """The next ``limit`` fire times across all active jobs, in order."""
+        start = after or self.clock.now()
+        merged: list[tuple[_dt.datetime, Job]] = []
+        for job in self.store.list(enabled=True):
+            if self.store.load_state(job.id).paused:
+                continue
+            merged.extend((moment, job) for moment in job.schedule.iter_after(start, limit=limit))
+        merged.sort(key=lambda pair: (pair[0], pair[1].id))
+        return merged[:limit]
+
+    # -- ticking ------------------------------------------------------------------------
+
+    def _effective(self, job: Job, fire: _dt.datetime) -> _dt.datetime:
+        return fire + job.jitter_for(fire)
+
+    def _grace(self, job: Job) -> _dt.timedelta:
+        seconds = job.misfire_grace if job.misfire_grace is not None else self.misfire_grace
+        return _dt.timedelta(seconds=seconds)
+
+    def _ensure_next(self, job: Job, state: JobState, now: _dt.datetime) -> None:
+        if state.next_fire is not None:
+            return
+        # After a restart without persisted next fire: resume after the last
+        # processed fire time (so the catch-up policy sees the downtime) or now.
+        state.next_fire = job.schedule.next_after(state.last_fire or now)
