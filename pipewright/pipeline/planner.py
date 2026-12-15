@@ -227,3 +227,41 @@ def plan_pipeline(
     level_of = {sid: number for number, level in enumerate(levels) for sid in level}
     planned = {sid: _planned(pipeline, steps[sid], actions[sid], level_of.get(sid)) for sid in order}
     return ExecutionPlan(pipeline, values, order, levels, planned, selection, dag)
+
+
+def _upstream_action(
+    step: Step,
+    actions: dict[str, tuple[str, str | None]],
+    done: set[str],
+    missing: dict[str, list[str]],
+) -> tuple[str, str | None]:
+    for upstream in step.input_ids:
+        action, reason = actions[upstream]
+        if action != SKIP:
+            continue
+        if reason == NOT_SELECTED:
+            if upstream in done:
+                actions[upstream] = (REUSE, FROM_CHECKPOINT)
+                continue
+            missing.setdefault(step.id, []).append(upstream)
+            continue
+        return SKIP, f"upstream step {upstream!r} is skipped"
+    return RUN, None
+
+
+def _planned(pipeline: Pipeline, step: Step, decision: tuple[str, str | None], level: int | None) -> PlannedStep:
+    action, reason = decision
+    return PlannedStep(
+        id=step.id,
+        kind=step.kind.value,
+        component=step.component,
+        action=action,
+        reason=reason,
+        level=level,
+        upstream=tuple(step.input_ids),
+        cache=pipeline.cache_enabled(step),
+        retry=pipeline.effective_retry(step),
+        timeout=pipeline.effective_timeout(step),
+        condition=step.condition,
+        tags=step.tags,
+    )
