@@ -274,3 +274,126 @@ def add_months(value: _dt.date, months: int) -> _dt.date:
     year, month = divmod(total, 12)
     day = min(value.day, calendar.monthrange(year, month + 1)[1])
     return value.replace(year=year, month=month + 1, day=day)
+
+
+@TRANSFORMS.register("date_shift", aliases=("shift_time",))
+class DateShift(_TemporalColumns):
+    """Move dates/datetimes by a calendar-aware amount (see :func:`parse_shift`).
+
+    Shifting a plain date by a sub-day amount keeps it a date (whole days only).
+    """
+
+    name = "date_shift"
+
+    def __init__(self, by: Any, columns: SelectorSpec = None, suffix: str | None = None) -> None:
+        self.by = by
+        self.months, self.delta = parse_shift(by)
+        self.columns = columns
+        self.suffix = suffix
+
+    def _shift(self, value: _dt.date) -> _dt.date:
+        shifted = add_months(value, self.months)
+        if isinstance(shifted, _dt.datetime):
+            return shifted + self.delta
+        return shifted + _dt.timedelta(days=self.delta.days)
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        return self._rewrite(table, self._shift)
+
+
+@TRANSFORMS.register("parse_dates", aliases=("to_datetime",))
+class ParseDates(TableTransform):
+    """Parse string columns into dates, datetimes or times.
+
+    Options:
+        columns: selection spec of string columns.
+        formats: ``strptime`` formats tried in order before the built-in
+            parsers (ISO 8601 and common layouts).
+        kind: ``date``, ``datetime`` (default) or ``time``.
+        on_error: ``raise`` (default), ``null`` or ``keep`` (keeps the text
+            and types the column ``any``).
+        formats_only: do not fall back to the built-in parsers.
+        assume_utc: attach UTC to naive datetimes.
+    """
+
+    name = "parse_dates"
+
+    def __init__(
+        self,
+        columns: SelectorSpec,
+        formats: str | Sequence[str] | None = None,
+        kind: str = "datetime",
+        on_error: str = "raise",
+        formats_only: bool = False,
+        assume_utc: bool = False,
+    ) -> None:
+        self.columns = columns
+        self.formats = as_list(formats, "formats")
+        self.kind = check_choice(kind, ("date", "datetime", "time"), "kind")
+        self.on_error = check_choice(on_error, ("raise", "null", "keep"), "on_error")
+        self.formats_only = bool(formats_only)
+        if self.formats_only and not self.formats:
+            raise TransformError("parse_dates formats_only needs at least one format")
+        self.assume_utc = bool(assume_utc)
+        self._dtype = DataType.parse(self.kind)
+
+    def parse(self, value: Any) -> Any:
+        if is_null(value):
+            return None
+        if isinstance(value, (_dt.date, _dt.time)):
+            return coerce(value, self._dtype)
+        text = str(value).strip()
+        result: Any = None
+        for fmt in self.formats:
+            try:
+                result = _dt.datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+        if result is None:
+            if self.formats_only:
+                raise TypeCoercionError(value, self.kind, f"matches none of {self.formats}")
+            result = coerce(text, DataType.TIME if self.kind == "time" else DataType.DATETIME)
+        if self.kind == "date":
+            return result.date() if isinstance(result, _dt.datetime) else result
+        if self.kind == "time":
+            return result.time() if isinstance(result, _dt.datetime) else result
+        if self.assume_utc and result.tzinfo is None:
+            result = result.replace(tzinfo=_dt.timezone.utc)
+        return result
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        targets = select_columns(table.schema, self.columns, allow_empty=False)
+        rows: list[Row] = []
+        failed: set[str] = set()
+        failures = 0
+        for index, row in enumerate(table.rows):
+            out = dict(row)
+            for name in targets:
+                try:
+                    out[name] = self.parse(row[name])
+                except TypeCoercionError as exc:
+                    if self.on_error == "raise":
+                        raise TransformError(
+                            f"parse_dates: column {name!r} row {index}: {exc.message}",
+                            details={"column": name, "row": index, "value": row[name]},
+                        ) from exc
+                    failures += 1
+                    failed.add(name)
+                    out[name] = None if self.on_error == "null" else row[name]
+            rows.append(out)
+        incr_metric(ctx, f"transform.{self.label}.failures", failures)
+        schema = Schema(
+            f.with_type(DataType.ANY if f.name in failed and self.on_error == "keep" else self._dtype)
+            if f.name in targets
+            else f
+            for f in table.schema
+        )
+        return Table(schema, rows, validate=False)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        targets = select_columns(input_schema, self.columns, allow_empty=False)
+        return Schema(f.with_type(self._dtype) if f.name in targets else f for f in input_schema)
+
+
+DIFF_UNITS = ("days", "weeks", "hours", "minutes", "seconds", "months", "years")
