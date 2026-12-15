@@ -218,3 +218,60 @@ class Registry(Generic[T]):
         """Capture state so tests can restore it after registering fixtures."""
         with self._lock:
             return RegistrySnapshot(self, dict(self._entries), dict(self._aliases))
+
+
+class RegistrySnapshot(Generic[T]):
+    def __init__(self, registry: Registry[T], entries: dict[str, T], aliases: dict[str, str]) -> None:
+        self._registry = registry
+        self._entries = entries
+        self._aliases = aliases
+
+    def restore(self) -> None:
+        with self._registry._lock:
+            current = self._registry._entries
+            entries = dict(self._entries)
+            # Keep lazy entries that were loaded meanwhile: their modules are
+            # imported now and would not register them a second time.
+            for key, value in entries.items():
+                if isinstance(value, LazyEntry) and key in current and not isinstance(current[key], LazyEntry):
+                    entries[key] = current[key]
+            self._registry._entries = entries
+            self._registry._aliases = dict(self._aliases)
+
+    def __enter__(self) -> "RegistrySnapshot[T]":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.restore()
+
+
+def _default_name(obj: Any) -> str:
+    name = getattr(obj, "name", None)
+    if isinstance(name, str) and name:
+        return name
+    return getattr(obj, "__name__", type(obj).__name__)
+
+
+#: Source and sink classes, keyed by format name (``csv``, ``jsonl``...).
+SOURCES: Registry[Any] = Registry("source")
+SINKS: Registry[Any] = Registry("sink")
+#: Transform classes keyed by operation name (``filter``, ``join``...).
+TRANSFORMS: Registry[Any] = Registry("transform")
+#: Scalar functions callable from expressions and SQL.
+FUNCTIONS: Registry[Any] = Registry("function")
+#: Aggregate function factories (``sum``, ``avg``...).
+AGGREGATES: Registry[Any] = Registry("aggregate")
+#: Validation rule classes (``not_null``, ``unique``...).
+RULES: Registry[Any] = Registry("rule")
+#: Report renderers keyed by output format (``text``, ``markdown``, ``html``).
+RENDERERS: Registry[Any] = Registry("renderer")
+
+ALL_REGISTRIES: dict[str, Registry[Any]] = {
+    "source": SOURCES,
+    "sink": SINKS,
+    "transform": TRANSFORMS,
+    "function": FUNCTIONS,
+    "aggregate": AGGREGATES,
+    "rule": RULES,
+    "renderer": RENDERERS,
+}
