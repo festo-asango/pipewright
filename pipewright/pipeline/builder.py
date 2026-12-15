@@ -1,0 +1,79 @@
+"""Fluent pipeline authoring: step handles and Python function steps.
+
+:class:`StepHandle` is what the builder methods of
+:class:`~pipewright.pipeline.model.Pipeline` return.  It configures the step
+it refers to in place and can chain further steps that consume it::
+
+    p = Pipeline("orders")
+    (p.source("raw", "csv", path="orders.csv")
+      .transform("paid", "filter", where="status == 'paid'")
+      .retry(3, delay=0.5)
+      .sink("out", "jsonl", path="out.jsonl"))
+
+The :func:`step` decorator turns a plain function into a
+:class:`StepFunction` that can be added to pipelines as a ``custom`` step.
+Function parameters are bound by name: ``ctx`` receives the run context,
+parameters named after an input (or upstream step) receive that table,
+``tables`` receives all inputs, other names are filled from step options, and
+any remaining inputs are passed positionally.
+"""
+
+from __future__ import annotations
+
+import functools
+import importlib
+import inspect
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+from ..core.errors import ConfigError, NotFoundError, PipelineError, suggest
+from ..core.interfaces import WriteResult
+from ..core.registry import Registry
+from ..core.table import Table
+from .retry import RetryPolicy
+from .step import Step, StepKind
+
+#: Named Python functions usable as ``custom`` steps from config files.
+STEP_FUNCTIONS: Registry[Any] = Registry("step function")
+
+_CONTEXT_PARAMS = ("ctx", "context")
+_ALL_TABLES_PARAMS = ("tables", "inputs")
+
+
+class StepFunction:
+    """A Python callable packaged with the step settings it should run with.
+
+    Calling the object calls the wrapped function unchanged, so decorated
+    functions stay directly testable.
+    """
+
+    def __init__(
+        self,
+        fn: Callable[..., Any],
+        *,
+        id: str | None = None,
+        inputs: Any = None,
+        options: Mapping[str, Any] | None = None,
+        retry: Any = None,
+        timeout: Any = None,
+        cache: bool | None = None,
+        condition: str | None = None,
+        tags: Iterable[str] | str = (),
+        description: str | None = None,
+        name: str | None = None,
+    ) -> None:
+        if not callable(fn):
+            raise ConfigError(f"step function must be callable, got {fn!r}")
+        functools.update_wrapper(self, fn)
+        self.fn = fn
+        self.id = id or getattr(fn, "__name__", "function")
+        self.inputs = inputs
+        self.options = dict(options or {})
+        self.retry = retry
+        self.timeout = timeout
+        self.cache = cache
+        self.condition = condition
+        self.tags = tags
+        doc = inspect.getdoc(fn) or ""
+        self.description = description if description is not None else (doc.splitlines()[0] if doc else "")
+        self.registered_name = name
+        self.signature = inspect.signature(fn)
