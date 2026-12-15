@@ -213,3 +213,20 @@ def compile_expr(
         optimized=optimize,
         rules=rules,
     )
+
+
+def evaluate(source: str | Node, row: Row | None = None, *, params: Mapping[str, Any] | None = None) -> Any:
+    """Compile ``source`` and evaluate it once against ``row``."""
+    return compile_expr(source, params=params).evaluate(row if row is not None else {})
+
+
+def type_check(source: str | Node, schema: Schema | None = None) -> TypeReport:
+    """Type check without raising; inspect ``errors``, ``warnings`` and ``output_type``."""
+    tree, text = _tree_and_text(source)
+    return check(tree, schema, source=text)
+
+
+def referenced_columns(source: str | Node) -> frozenset[str]:
+    """Columns read by an expression, without type checking or compiling it."""
+    tree = source if isinstance(source, Node) else parse(source)
+    return _tree_columns(tree)
