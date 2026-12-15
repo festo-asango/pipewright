@@ -236,3 +236,22 @@ class MarkdownRenderer(Renderer):
         headers = [spec.x_label or "category"] + [s.name for s in spec.series]
         rows = [[category] + [format_value(s.values[i]) for s in spec.series] for i, category in enumerate(spec.categories)]
         return markdown_table(headers, rows, [Alignment.LEFT] + [Alignment.RIGHT] * len(spec.series))
+
+    def render_code(self, block: CodeBlock, depth: int) -> str:
+        fence = code_fence(block.code, block.language)
+        return f"**{inline_to_markdown(block.title)}**\n\n{fence}" if block.title else fence
+
+    def render_callout(self, block: Callout, depth: int) -> str:
+        body = inline_to_markdown(block.text).split("\n")
+        if self.github_alerts:
+            lines = [f"> [!{_GITHUB_ALERTS[block.level]}]"]
+            if block.title:
+                lines.append(f"> **{inline_to_markdown(block.title)}**")
+                lines.append(">")
+        else:
+            lines = [f"> **{inline_to_markdown(block.label)}**", ">"]
+        lines.extend(f"> {line}".rstrip() for line in body)
+        return "\n".join(lines)
+
+    def render_divider(self, block: Divider, depth: int) -> str:
+        return "---"
