@@ -69,3 +69,84 @@ from .sqltypes import infer_type
 __all__ = ["fold_constants", "optimize", "prune_columns", "push_down_predicates"]
 
 _FOLDABLE = (UnaryOp, BinaryOp, FunctionCall, Case, Cast, InList, Between, Like, IsNull)
+
+
+def optimize(plan: PlanNode) -> PlanNode:
+    """Run every optimization pass over ``plan`` and its subqueries."""
+    plan = _rewrite(plan, lambda node: map_expressions(node, _optimize_subqueries))
+    plan = fold_constants(plan)
+    plan = push_down_predicates(plan)
+    return prune_columns(plan)
+
+
+def _rewrite(plan: PlanNode, fn: Callable[[PlanNode], PlanNode]) -> PlanNode:
+    """Apply ``fn`` bottom-up to every operator."""
+    inputs = plan.inputs()
+    if inputs:
+        rebuilt = tuple(_rewrite(child, fn) for child in inputs)
+        if any(a is not b for a, b in zip(rebuilt, inputs)):
+            plan = plan.with_inputs(*rebuilt)
+    return fn(plan)
+
+
+def _optimize_subqueries(expr: Node) -> Node:
+    def step(node: Node) -> Node:
+        if isinstance(node, SubqueryExpr):
+            return dataclasses.replace(node, plan=optimize(node.plan))
+        return node
+
+    return transform(expr, step)
+
+
+# -- constant folding ---------------------------------------------------------
+
+
+def _is_bool(expr: Expr) -> bool:
+    return infer_type(expr) is DataType.BOOL
+
+
+def _simplify_logic(node: BinaryOp) -> Node:
+    left, right = node.left, node.right
+    for constant, other in ((left, right), (right, left)):
+        if not isinstance(constant, Literal) or not isinstance(constant.value, bool):
+            continue
+        if node.op == "AND":
+            if constant.value is False:
+                return Literal(False, DataType.BOOL, pos=node.pos)
+            if _is_bool(other):
+                return other
+        else:
+            if constant.value is True:
+                return Literal(True, DataType.BOOL, pos=node.pos)
+            if _is_bool(other):
+                return other
+    return node
+
+
+def fold_expression(expr: Node) -> Node:
+    """Fold the constant parts of one expression."""
+
+    def step(node: Node) -> Node:
+        if isinstance(node, BinaryOp) and node.op in ("AND", "OR"):
+            simplified = _simplify_logic(node)
+            if simplified is not node:
+                return simplified
+        if not isinstance(node, _FOLDABLE):
+            return node
+        if not all(isinstance(child, (Literal, WhenClause)) for child in node.walk() if child is not node):
+            return node
+        if is_volatile(node):
+            return node
+        try:
+            value = evaluate_constant(node, ExecutionContext())
+        except QueryError:
+            # Leave the error to run time: the expression may never be evaluated.
+            return node
+        dtype = infer_type(node)
+        if value is None:
+            dtype = DataType.NULL
+        elif dtype is DataType.ANY:
+            dtype = type_of(value)
+        return Literal(value, dtype, pos=node.pos)
+
+    return transform(expr, step)
