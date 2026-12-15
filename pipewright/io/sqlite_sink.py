@@ -253,3 +253,6 @@ class SqliteSink(InheritedOptions, Sink):
             None,
             {"table": self.table, "mode": self.mode, "changes": changes},
         )
+
+    def describe(self) -> dict[str, Any]:
+        return {"type": self.name, "path": str(self.path), "table": self.table, "mode": self.mode}
