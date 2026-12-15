@@ -227,3 +227,53 @@ class RunRecord:
             started_at=from_timestamp(row["started_at"]),
             finished_at=from_timestamp(row["finished_at"]),
         )
+
+
+@dataclasses.dataclass
+class StepRunRecord:
+    """One step inside a pipeline run."""
+
+    run_id: str
+    step: str
+    status: RunStatus = RunStatus.RUNNING
+    started_at: _dt.datetime | None = None
+    finished_at: _dt.datetime | None = None
+    error: str | None = None
+    metrics: dict[str, Any] = dataclasses.field(default_factory=dict)
+    rows_in: int | None = None
+    rows_out: int | None = None
+    attempts: int = 1
+
+    @property
+    def duration(self) -> float | None:
+        return _duration(self.started_at, self.finished_at)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "step": self.step,
+            "status": self.status.value,
+            "started_at": _iso(self.started_at),
+            "finished_at": _iso(self.finished_at),
+            "error": self.error,
+            "metrics": dict(self.metrics),
+            "rows_in": self.rows_in,
+            "rows_out": self.rows_out,
+            "attempts": self.attempts,
+            "duration": self.duration,
+        }
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "StepRunRecord":
+        return cls(
+            run_id=row["run_id"],
+            step=row["step"],
+            status=RunStatus.parse(row["status"]),
+            started_at=from_timestamp(row["started_at"]),
+            finished_at=from_timestamp(row["finished_at"]),
+            error=row["error"],
+            metrics=loads(row["metrics_json"], {}),
+            rows_in=row["rows_in"],
+            rows_out=row["rows_out"],
+            attempts=row["attempts"] or 1,
+        )
