@@ -214,3 +214,101 @@ class MarkdownSource(FileSource):
 def escape_cell(text: str) -> str:
     """Escape pipes and turn line breaks into ``<br>`` so a value fits one cell."""
     return text.replace("|", "\\|").replace("\r\n", "<br>").replace("\n", "<br>")
+
+
+def render_table(
+    table: Table,
+    *,
+    text_format: TextFormat | None = None,
+    align: str | Mapping[str, str] = "auto",
+    pretty: bool = True,
+    include_header: bool = True,
+) -> list[str]:
+    """Lines of a Markdown table for ``table``."""
+    fmt = text_format or TextFormat()
+    names = table.columns
+    header = [escape_cell(name) for name in names]
+    body = [[escape_cell(fmt.format(row[name])) for name in names] for row in table.rows]
+    alignments: list[str | None] = []
+    for name in names:
+        dtype = table.schema.field(name).dtype
+        choice = align.get(name, "auto") if isinstance(align, Mapping) else align
+        if choice == "auto":
+            choice = "right" if dtype.is_numeric else None
+        if choice not in _ALIGNMENTS:
+            raise ConfigError(f"invalid alignment {choice!r} for column {name!r}")
+        alignments.append(choice)
+    widths = [3 + (a in ("left", "center")) + (a in ("right", "center")) for a in alignments]
+    if pretty:
+        for line in [header, *body]:
+            widths = [max(w, len(cell)) for w, cell in zip(widths, line)]
+
+    def render(cells: list[str]) -> str:
+        if not pretty:
+            return "| " + " | ".join(cells) + " |"
+        padded = [
+            cell.rjust(width) if alignment == "right" else cell.center(width) if alignment == "center" else cell.ljust(width)
+            for cell, width, alignment in zip(cells, widths, alignments)
+        ]
+        return "| " + " | ".join(padded) + " |"
+
+    separator = []
+    for width, alignment in zip(widths, alignments):
+        left = ":" if alignment in ("left", "center") else ""
+        right = ":" if alignment in ("right", "center") else ""
+        separator.append(left + "-" * max(width - len(left) - len(right), 3) + right)
+    lines = []
+    if include_header:
+        lines.append(render(header))
+        lines.append("| " + " | ".join(separator) + " |")
+    lines.extend(render(row) for row in body)
+    return lines
+
+
+@SINKS.register(aliases=("md",))
+class MarkdownSink(FileSink):
+    """Write a table as a Markdown pipe table.
+
+    ``title`` adds a heading (``heading_level`` sets its depth) above the
+    table.  ``align`` is ``auto`` (numbers right), a single alignment or a
+    mapping per column; ``pretty`` pads cells into straight columns.
+    Appending adds rows below the existing table without a new header.
+    """
+
+    name = "markdown"
+    newline = None
+
+    def __init__(
+        self,
+        path: Any,
+        *,
+        title: str | None = None,
+        heading_level: int = 2,
+        align: str | Mapping[str, str] = "auto",
+        pretty: bool = True,
+        null: str = "",
+        float_format: str | None = None,
+        date_format: str | None = None,
+        datetime_format: str | None = None,
+        **options: Any,
+    ) -> None:
+        super().__init__(path, **options)
+        if not 1 <= int(heading_level) <= 6:
+            raise ConfigError("heading_level must be between 1 and 6")
+        self.title = title
+        self.heading_level = int(heading_level)
+        self.align = align
+        self.pretty = bool(pretty)
+        self.text_format = TextFormat(null=null, float_format=float_format, date_format=date_format, datetime_format=datetime_format)
+
+    def write_stream(self, stream: TextIO, table: Table, *, appending: bool) -> None:
+        if self.title and not appending:
+            stream.write(f"{'#' * self.heading_level} {self.title}\n\n")
+        lines = render_table(
+            table,
+            text_format=self.text_format,
+            align=self.align,
+            pretty=self.pretty,
+            include_header=not appending,
+        )
+        stream.write("\n".join(lines) + "\n")
