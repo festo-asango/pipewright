@@ -360,3 +360,95 @@ _UNIT_WORDS = {
 }
 _PERIOD_WORDS_RE = re.compile(r"^(?:(?P<count>\d+(?:\.\d+)?)\s*)?(?P<unit>[a-z]+)$")
 _CLAUSE_WORDS = {"starting", "from", "at", "between", "until", "to"}
+
+
+def _coerce_period(value: _dt.timedelta | str | float) -> _dt.timedelta:
+    if isinstance(value, _dt.timedelta):
+        period = value
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        period = _dt.timedelta(seconds=value)
+    elif isinstance(value, str):
+        period = parse_period(value)
+    else:
+        raise SchedulerError(f"invalid interval {value!r}; expected a duration such as '15m'")
+    if period <= _dt.timedelta(0):
+        raise SchedulerError(f"interval must be positive, got {format_duration(period)}")
+    if period.microseconds:
+        raise SchedulerError(f"interval must be a whole number of seconds, got {period.total_seconds()}s")
+    return period
+
+
+def parse_period(text: str) -> _dt.timedelta:
+    """Parse ``15m``, ``1h30m``, ``PT2H``, ``2 hours``, ``hour`` or ``day``."""
+    cleaned = text.strip().lower()
+    words = _PERIOD_WORDS_RE.match(cleaned.replace(" ", ""))
+    if words and words.group("unit") in _UNIT_WORDS:
+        count = float(words.group("count") or 1)
+        return _dt.timedelta(**{_UNIT_WORDS[words.group("unit")]: count})
+    try:
+        return parse_duration(cleaned)
+    except TypeCoercionError:
+        raise SchedulerError(
+            f"invalid interval {text!r}; expected forms like '15m', '2 hours' or '1h30m'",
+            details={"value": text},
+        ) from None
+
+
+def _split_clauses(words: list[str]) -> tuple[list[str], dict[str, str]]:
+    head: list[str] = []
+    clauses: dict[str, str] = {}
+    current: str | None = None
+    buffer: list[str] = []
+    for word in words:
+        lowered = word.lower()
+        if lowered in _CLAUSE_WORDS or (lowered == "and" and current == "between"):
+            if current is not None:
+                if current in clauses:
+                    raise SchedulerError(f"repeated '{current}' clause in schedule")
+                clauses[current] = " ".join(buffer)
+            current, buffer = ("between_end" if lowered == "and" else lowered), []
+            continue
+        (buffer if current is not None else head).append(word)
+    if current is not None:
+        clauses[current] = " ".join(buffer)
+    for key, value in clauses.items():
+        if not value:
+            raise SchedulerError(f"'{key.replace('_end', '')}' clause in schedule is missing a value")
+    return head, clauses
+
+
+def _time_or_moment(text: str, tz: _dt.tzinfo) -> _dt.time | _dt.datetime:
+    try:
+        return parse_time_of_day(text)
+    except SchedulerError:
+        return parse_moment(text, tz)
+
+
+def parse_interval(text: str, *, timezone: str | _dt.tzinfo | None = None) -> IntervalSchedule:
+    """Parse ``every <period> [starting|at|from X] [between A and B | until B]``."""
+    tz = get_timezone(timezone)
+    words = text.split()
+    if not words or words[0].lower() not in ("every", "@every"):
+        raise SchedulerError(f"interval schedule must start with 'every': {text!r}")
+    head, clauses = _split_clauses(words[1:])
+    if not head:
+        raise SchedulerError(f"interval schedule {text!r} is missing a period, e.g. 'every 15m'")
+    options: dict[str, Any] = {"timezone": tz}
+    start_words = [clauses.get(key) for key in ("starting", "from", "at") if clauses.get(key)]
+    if len(start_words) > 1:
+        raise SchedulerError(f"use only one of 'starting', 'from' or 'at' in {text!r}")
+    if start_words:
+        value = _time_or_moment(start_words[0], tz)
+        options["start_time" if isinstance(value, _dt.time) else "start"] = value
+    if "between" in clauses:
+        if "between_end" not in clauses:
+            raise SchedulerError(f"'between' needs 'and' in {text!r}, e.g. 'between 09:00 and 17:00'")
+        if start_words:
+            raise SchedulerError(f"'between' cannot be combined with a start clause in {text!r}")
+        options["start_time"] = parse_time_of_day(clauses["between"])
+        options["end_time"] = parse_time_of_day(clauses["between_end"])
+    for key in ("until", "to"):
+        if key in clauses:
+            value = _time_or_moment(clauses[key], tz)
+            options["end_time" if isinstance(value, _dt.time) else "end"] = value
+    return IntervalSchedule(" ".join(head), **options)
