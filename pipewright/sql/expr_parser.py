@@ -134,3 +134,61 @@ class ExpressionParser(abc.ABC):
             self.advance()
             return token.value
         self.unexpected(what)
+
+    def at_query_start(self, offset: int = 0) -> bool:
+        token = self.peek(offset) if offset else self.current
+        return token.is_keyword("SELECT", "WITH", "VALUES")
+
+    @abc.abstractmethod
+    def parse_query(self) -> Any:
+        """Parse a full query; provided by the statement parser."""
+
+    # -- expressions --------------------------------------------------------
+
+    def parse_expr(self) -> Expr:
+        """Parse one expression at the loosest precedence level."""
+        return self._parse_or()
+
+    def parse_expr_list(self) -> tuple[Expr, ...]:
+        items = [self.parse_expr()]
+        while self.accept_op(","):
+            items.append(self.parse_expr())
+        return tuple(items)
+
+    def _parse_or(self) -> Expr:
+        left = self._parse_and()
+        while token := self.accept_keyword("OR"):
+            left = BinaryOp("OR", left, self._parse_and(), pos=token.pos)
+        return left
+
+    def _parse_and(self) -> Expr:
+        left = self._parse_not()
+        while token := self.accept_keyword("AND"):
+            left = BinaryOp("AND", left, self._parse_not(), pos=token.pos)
+        return left
+
+    def _parse_not(self) -> Expr:
+        token = self.accept_keyword("NOT")
+        if token is None:
+            return self._parse_predicate()
+        operand = self._parse_not()
+        if isinstance(operand, Exists) and not operand.negated:
+            return Exists(operand.query, negated=True, pos=token.pos)
+        return UnaryOp("NOT", operand, pos=token.pos)
+
+    def _parse_predicate(self) -> Expr:
+        left = self._parse_concat()
+        while True:
+            token = self.current
+            if token.type is TokenType.OP and token.value in _COMPARISON:
+                self.advance()
+                left = BinaryOp(_COMPARISON[token.value], left, self._parse_concat(), pos=token.pos)
+            elif token.is_keyword("IS"):
+                left = self._parse_is(left)
+            elif token.is_keyword("NOT") and self.peek().is_keyword("IN", "BETWEEN", "LIKE", "ILIKE"):
+                self.advance()
+                left = self._parse_postfix_predicate(left, negated=True)
+            elif token.is_keyword("IN", "BETWEEN", "LIKE", "ILIKE"):
+                left = self._parse_postfix_predicate(left, negated=False)
+            else:
+                return left
