@@ -282,3 +282,63 @@ class Template:
             if match.group("sep") == "" and pos < len(text):
                 raise self._error(f"expected ',' between filter arguments in {text!r}", token.line, token.column)
         return tuple(args)
+
+    def render(self, context: Mapping[str, Any] | Any = None, /, **values: Any) -> str:
+        """Render with ``context`` (a mapping or object) plus keyword ``values`` (which take precedence)."""
+        stack: list[Any] = []
+        if context is not None:
+            stack.append(context)
+        if values:
+            stack.append(values)
+        out: list[str] = []
+        self._render(self._nodes, stack, [], out)
+        return "".join(out)
+
+    __call__ = render
+
+    def _render(self, nodes: list[Any], stack: list[Any], loops: list[dict[str, Any]], out: list[str]) -> None:
+        for node in nodes:
+            if isinstance(node, str):
+                out.append(node)
+            elif isinstance(node, _Var):
+                value = self._evaluate(node.expr, stack, loops)
+                if value is None:
+                    continue
+                text = _to_text(value)
+                out.append(html.escape(text, quote=True) if node.escape else text)
+            else:
+                self._render_section(node, stack, loops, out)
+
+    def _render_section(self, node: _Section, stack: list[Any], loops: list[dict[str, Any]], out: list[str]) -> None:
+        value = self._evaluate(node.expr, stack, loops, allow_missing=True)
+        items = _as_items(value)
+        if node.inverted:
+            if not items:
+                self._render(node.children, stack, loops, out)
+            return
+        if not items:
+            return
+        if value is True or not isinstance(value, (list, tuple)) and not _is_iterable(value):
+            pushed = [] if value is True else [value]
+            self._render(node.children, stack + pushed, loops, out)
+            return
+        count = len(items)
+        for index, item in enumerate(items):
+            meta = {"@index": index, "@number": index + 1, "@first": index == 0, "@last": index == count - 1}
+            self._render(node.children, stack + [item], loops + [meta], out)
+
+    def _lookup(self, path: str, stack: list[Any], loops: list[dict[str, Any]]) -> Any:
+        if path == ".":
+            return stack[-1] if stack else _MISSING
+        if path.startswith("@"):
+            return loops[-1].get(path, _MISSING) if loops else _MISSING
+        head, *rest = path.split(".")
+        for frame in reversed(stack):
+            value = _get(frame, head)
+            if value is not _MISSING:
+                for segment in rest:
+                    value = _get(value, segment)
+                    if value is _MISSING:
+                        return _MISSING
+                return value
+        return _MISSING
