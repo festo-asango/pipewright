@@ -131,3 +131,78 @@ def to_sqlite(value: Any, dtype: DataType) -> Any:
     if dtype in (DataType.LIST, DataType.MAP):
         return json.dumps(value, default=str)
     return storable(value)
+
+
+def storable(value: Any) -> Any:
+    """Make an arbitrary value storable when the column type is unknown."""
+    if value is None or isinstance(value, (int, float, str, bytes)):
+        return value
+    if isinstance(value, decimal.Decimal):
+        return str(value)
+    if isinstance(value, (_dt.date, _dt.time)):
+        return value.isoformat()
+    if isinstance(value, _dt.timedelta):
+        return value.total_seconds()
+    if isinstance(value, (list, tuple, dict)):
+        return json.dumps(value, default=str)
+    if isinstance(value, bytearray):
+        return bytes(value)
+    return str(value)
+
+
+def from_sqlite(value: Any, dtype: DataType) -> Any:
+    """Convert a stored value back to the logical type ``dtype``."""
+    if value is None or dtype is DataType.ANY:
+        return value
+    if dtype in (DataType.LIST, DataType.MAP) and isinstance(value, str):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return coerce(value, dtype)
+    return coerce(value, dtype)
+
+
+def infer_column_type(values: list[Any]) -> DataType:
+    """Logical type for values returned by SQLite when no declaration exists."""
+    result = DataType.NULL
+    for value in values:
+        current = type_of(value)
+        if result is DataType.NULL:
+            result = current
+        elif current is not DataType.NULL and current is not result:
+            if {result, current} <= {DataType.INT, DataType.FLOAT}:
+                result = DataType.FLOAT
+            else:
+                return DataType.ANY
+    return DataType.ANY if result is DataType.NULL else result
+
+
+def database_path(path: Any, ctx: Any = None) -> str:
+    """Resolve a database location; ``:memory:`` and ``file:`` URIs pass through."""
+    raw = str(path)
+    if raw == ":memory:" or raw.startswith("file:"):
+        return raw
+    return str(resolve_path(raw, ctx))
+
+
+@contextlib.contextmanager
+def connect(path: Any, ctx: Any = None, *, timeout: float = 30.0, must_exist: bool = False) -> Iterator[sqlite3.Connection]:
+    """Open a connection in autocommit mode (transactions are explicit).
+
+    ``must_exist`` refuses to create a new empty database file, which would
+    otherwise silently happen for a mistyped source path.
+    """
+    location = database_path(path, ctx)
+    is_uri = location.startswith("file:")
+    if must_exist and not is_uri and location != ":memory:" and not Path(location).is_file():
+        raise ConnectorError(f"database not found: {location}", details={"path": location})
+    if not is_uri and location != ":memory:":
+        Path(location).parent.mkdir(parents=True, exist_ok=True)
+    try:
+        connection = sqlite3.connect(location, timeout=timeout, uri=is_uri, isolation_level=None)
+    except sqlite3.Error as exc:
+        raise ConnectorError(f"cannot open database {location}: {exc}", details={"path": location}) from exc
+    try:
+        yield connection
+    finally:
+        connection.close()
