@@ -222,3 +222,71 @@ class TypeChecker(NodeVisitor[DataType]):
                 self.errors.append(error)
             return _ANY
         return field.dtype
+
+    def visit_Parameter(self, node: Parameter) -> DataType:
+        self.error(node, f"parameter ${node.name} has no value", hint="pass params={...} when compiling")
+        return _ANY
+
+    # -- operators ----------------------------------------------------------------------
+
+    def visit_Unary(self, node: Unary) -> DataType:
+        operand = self.infer(node.operand)
+        if operand in (_ANY, _NULL, DataType.INT, DataType.FLOAT, DataType.DECIMAL, DataType.DURATION):
+            return operand
+        if operand is _BOOL and node.op == "-":
+            return DataType.INT
+        self.error(node, f"unary {node.op!r} cannot be applied to {operand.value}")
+        return _ANY
+
+    def visit_Not(self, node: Not) -> DataType:
+        operand = self.infer(node.operand)
+        return _NULL if operand is _NULL else _BOOL
+
+    def visit_BoolOp(self, node: BoolOp) -> DataType:
+        for operand in node.operands:
+            self.infer(operand)
+        return _BOOL
+
+    def visit_BinaryOp(self, node: BinaryOp) -> DataType:
+        left = self.infer(node.left)
+        right = self.infer(node.right)
+        result = arithmetic_result(node.op, left, right)
+        if result is None:
+            self.error(
+                node,
+                f"operator {node.op!r} cannot be applied to {left.value} and {right.value}",
+                hint="use cast(x as type) or '||' to concatenate text" if DataType.STRING in (left, right) else None,
+            )
+            return _ANY
+        return result
+
+    def visit_Comparison(self, node: Comparison) -> DataType:
+        left = self.infer(node.left)
+        right = self.infer(node.right)
+        if not comparable(node.op, left, right):
+            self.error(node, f"cannot compare {left.value} with {right.value} using {node.op!r}")
+        elif node.op in ("=", "!=") and _equality_suspicious(left, right):
+            outcome = "false" if node.op == "=" else "true"
+            self.warn(node, f"comparing {left.value} with {right.value} is always {outcome}")
+        return _BOOL
+
+    def visit_IsNull(self, node: IsNull) -> DataType:
+        self.infer(node.operand)
+        return _BOOL
+
+    def visit_IsBool(self, node: IsBool) -> DataType:
+        self.infer(node.operand)
+        return _BOOL
+
+    def visit_IsDistinct(self, node: IsDistinct) -> DataType:
+        self.infer(node.left)
+        self.infer(node.right)
+        return _BOOL
+
+    def visit_InList(self, node: InList) -> DataType:
+        operand = self.infer(node.operand)
+        for item in node.items:
+            item_type = self.infer(item)
+            if _equality_suspicious(operand, item_type):
+                self.warn(item, f"{item_type.value} value can never equal a {operand.value} operand")
+        return _BOOL
