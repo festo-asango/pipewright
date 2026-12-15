@@ -236,3 +236,60 @@ def _ranking(kind: str, keys: Sequence[tuple], buckets: int) -> list[Any]:
             else:  # cume_dist
                 result[i] = end / n
     return result
+
+
+def _offset(fn: WindowFunction, values: list[Any]) -> list[Any]:
+    n = len(values)
+    out: list[Any] = []
+    for i, value in enumerate(values):
+        j = i + fn.offset if fn.kind == "lead" else i - fn.offset
+        other = values[j] if 0 <= j < n else None
+        if fn.kind in ("lag", "lead"):
+            out.append(other if 0 <= j < n else fn.default)
+        elif is_null(value) or is_null(other):
+            out.append(None)
+        elif fn.kind == "diff":
+            out.append(_safe(lambda: value - other, fn, i))
+        else:
+            out.append(None if other == 0 else _safe(lambda: (value - other) / other, fn, i))
+    return out
+
+
+def _safe(compute: Callable[[], Any], fn: WindowFunction, index: int) -> Any:
+    try:
+        return compute()
+    except TypeError as exc:
+        raise TransformError(f"window function {fn.output!r} failed at partition row {index}: {exc}") from exc
+
+
+def _evaluate(fn: WindowFunction, rows: Sequence[Row], keys: Sequence[tuple]) -> list[Any]:
+    if fn.kind in _RANKING:
+        return _ranking(fn.kind, keys, fn.size)
+    values = fn.values(rows)
+    if fn.kind in _OFFSET:
+        return _offset(fn, values)
+    n = len(values)
+    if fn.kind == "first_value":
+        return [values[0]] * n if n else []
+    if fn.kind == "last_value":
+        return [values[-1]] * n if n else []
+    if fn.kind == "nth_value":
+        return [values[fn.offset - 1] if fn.offset <= n else None] * n
+    if fn.kind == "cumulative":
+        accumulator = fn.new_accumulator()
+        out = []
+        for value in values:
+            accumulator.add(value)
+            out.append(accumulator.result())
+        return out
+    if fn.kind == "rolling":
+        out = []
+        for i in range(n):
+            window = values[max(0, i - fn.size + 1) : i + 1]
+            if sum(not is_null(v) for v in window) < fn.min_periods:
+                out.append(None)
+                continue
+            out.append(fn.new_accumulator().add_many(window).result())
+        return out
+    total = fn.new_accumulator().add_many(values).result()
+    return [total] * n
