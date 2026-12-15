@@ -139,3 +139,71 @@ def camel_case(text: str) -> str:
     """``"hello world"`` -> ``"helloWorld"``."""
     pascal = pascal_case(text)
     return pascal[:1].lower() + pascal[1:]
+
+
+def title_case(text: str, *, small_words: Iterable[str] | None = None) -> str:
+    """Title-case prose, keeping short function words (``of``, ``the``...) lower case.
+
+    The first and last words are always capitalised, all-caps words
+    (acronyms) are kept, and separators and punctuation are preserved.
+    """
+    small = _SMALL_WORDS if small_words is None else frozenset(w.lower() for w in small_words)
+    words = text.split()
+    out = []
+    for i, word in enumerate(words):
+        core = word.strip("\"'([{.,;:!?")
+        if len(core) > 1 and core.isupper():
+            out.append(word)
+        elif 0 < i < len(words) - 1 and core.lower() in small:
+            out.append(word.lower())
+        else:
+            out.append("-".join(re.sub(r"[^\W\d_]", lambda m: m.group(0).upper(), part.lower(), count=1) for part in word.split("-")))
+    return " ".join(out)
+
+
+CASE_STYLES: dict[str, Callable[[str], str]] = {
+    "snake": snake_case, "camel": camel_case, "pascal": pascal_case, "kebab": kebab_case, "title": title_case,
+    "constant": constant_case,
+}
+
+
+def convert_case(text: str, style: str) -> str:
+    """Convert ``text`` to the named case style (see :data:`CASE_STYLES`)."""
+    try:
+        converter = CASE_STYLES[style.lower()]
+    except KeyError:
+        raise ConfigError(f"unknown case style {style!r}; expected one of {', '.join(sorted(CASE_STYLES))}", details={"style": style}) from None
+    return converter(text)
+
+
+def slugify(text: str, *, separator: str = "-", max_length: int | None = None, lowercase: bool = True, allow_unicode: bool = False,
+            stopwords: Iterable[str] = ()) -> str:
+    """Build a URL- and filename-safe slug.
+
+    Accents are stripped (unless ``allow_unicode``), every run of characters
+    that are not letters or digits becomes ``separator`` and the result is
+    trimmed.  ``max_length`` cuts at a word boundary where possible so slugs
+    never end in a partial word or a dangling separator.
+
+    >>> slugify("Hello, Wörld! 2024 edition", max_length=16)
+    'hello-world-2024'
+    """
+    text = normalize_unicode(text, "NFKC") if allow_unicode else to_ascii(text)
+    if lowercase:
+        text = text.lower()
+    text = re.sub(r"(?<=\w)['’](?=\w)", "", text)
+    words = [w for w in re.split(r"[^\w]+|_+", text) if w]
+    if stopwords:
+        stop = {s.lower() for s in stopwords}
+        kept = [w for w in words if w.lower() not in stop]
+        words = kept or words
+    slug = separator.join(words)
+    if max_length is not None and len(slug) > max_length:
+        if max_length <= 0:
+            return ""
+        cut = slug[: max_length + len(separator)]
+        boundary = cut.rfind(separator) if separator else -1
+        slug = cut[:boundary] if boundary > 0 else slug[:max_length]
+        if separator:
+            slug = slug.rstrip(separator)
+    return slug
