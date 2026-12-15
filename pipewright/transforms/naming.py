@@ -131,3 +131,18 @@ def sanitize(name: str, *, replacement: str = "_") -> str:
     if text[0].isdigit():
         text = f"{replacement or '_'}{text}"
     return text
+
+
+def check_unique(names: Iterable[str], context: str) -> None:
+    """Raise :class:`TransformError` if ``names`` contains duplicates."""
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for name in names:
+        if name in seen and name not in duplicates:
+            duplicates.append(name)
+        seen.add(name)
+    if duplicates:
+        raise TransformError(
+            f"{context} would produce duplicate column name(s): {', '.join(map(repr, duplicates))}",
+            details={"duplicates": duplicates},
+        )
