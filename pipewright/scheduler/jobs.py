@@ -40,3 +40,34 @@ class CatchUpPolicy(str, enum.Enum):
         raise SchedulerError(
             f"unknown catch-up policy {value!r}; expected skip, run_once or run_all", details={"value": value}
         )
+
+
+class RunStatus(str, enum.Enum):
+    """Outcome of one job execution."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    SUCCESS = "success"
+    FAILED = "failed"
+    TIMEOUT = "timeout"
+    CANCELLED = "cancelled"
+    SKIPPED = "skipped"
+    MISSED = "missed"
+
+    @property
+    def is_failure(self) -> bool:
+        return self in (RunStatus.FAILED, RunStatus.TIMEOUT)
+
+
+def _optional_seconds(value: Any, field: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, _dt.timedelta):
+        value = value.total_seconds()
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        raise SchedulerError(f"job {field} must be a number of seconds, got {value!r}") from None
+    if seconds < 0:
+        raise SchedulerError(f"job {field} must not be negative, got {seconds}")
+    return seconds
