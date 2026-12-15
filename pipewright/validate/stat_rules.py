@@ -159,3 +159,58 @@ class StatisticRule(Rule):
         message = f"{label} is {observed:.6g} (expected {expected})"
         return self.make_result(passed, message, observed=observed, expected=expected,
                                 checked_count=len(indices), failing_count=0 if passed else 1, details=details)
+
+
+@register_rule("mean", aliases=("mean_between", "avg"))
+class MeanRule(StatisticRule):
+    """The mean of a column lies within bounds."""
+
+    name = "mean"
+    fixed_stat = "avg"
+
+
+@register_rule("sum", aliases=("sum_between", "total"))
+class SumRule(StatisticRule):
+    """The sum of a column lies within bounds."""
+
+    name = "sum"
+    fixed_stat = "sum"
+
+
+@register_rule("stddev", aliases=("stddev_between", "std"))
+class StdDevRule(StatisticRule):
+    """The sample standard deviation of a column lies within bounds."""
+
+    name = "stddev"
+    fixed_stat = "stddev"
+
+
+@register_rule("null_ratio", aliases=("max_null_ratio", "null_rate"))
+class NullRatioRule(RatioRule):
+    """The share of null values in a column stays below ``max_ratio`` (and above ``min_ratio``)."""
+
+    name = "null_ratio"
+    metric = "null ratio"
+
+    def __init__(
+        self,
+        column: str,
+        *,
+        max_ratio: float | None = None,
+        min_ratio: float | None = None,
+        **common: Any,
+    ) -> None:
+        self._columns = resolve_columns(column, None, rule=self.name)
+        super().__init__(min_ratio=min_ratio, max_ratio=max_ratio, **common)
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        return self._columns
+
+    def evaluate(self, table: Table, indices: Sequence[int]) -> CheckResult:
+        name = self._columns[0]
+        rows = table.rows
+        nulls = sum(1 for i in indices if is_null(rows[i][name]))
+        checked = len(indices)
+        observed = nulls / checked if checked else 0.0
+        return self.verdict(observed, checked, failing_count=nulls, details={"nulls": nulls})
