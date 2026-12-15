@@ -27,3 +27,60 @@ _SIMPLE_TAG_RE = re.compile(r"^[A-Za-z_][\w.\-]*$")
 _INVALID_TAG_CHARS = re.compile(r"[^\w.\-]")
 _XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
 _XSI_NIL = f"{{{_XSI_NS}}}nil"
+
+
+def local_name(tag: str) -> str:
+    """Tag without its ``{namespace}`` prefix."""
+    return tag.rsplit("}", 1)[-1] if tag.startswith("{") else tag
+
+
+def element_to_record(
+    element: ET.Element,
+    *,
+    attributes: bool = True,
+    attribute_prefix: str = "",
+    text_key: str = "value",
+    strip_namespaces: bool = True,
+) -> dict[str, Any]:
+    """Convert an element to a nested dictionary.
+
+    Attributes become keys (with ``attribute_prefix``), child elements become
+    keys holding their text (or a nested dictionary when they have children
+    or attributes of their own), repeated children become lists, and text
+    mixed with children is stored under ``text_key``.
+    """
+
+    def name_of(tag: str) -> str:
+        return local_name(tag) if strip_namespaces else tag
+
+    def convert(node: ET.Element) -> Any:
+        if node.get(_XSI_NIL, "").strip().lower() in ("true", "1"):
+            return None
+        result: dict[str, Any] = {}
+        if attributes:
+            for key, value in node.attrib.items():
+                result[attribute_prefix + name_of(key)] = value
+        for child in node:
+            if not isinstance(child.tag, str):
+                continue  # comments and processing instructions
+            key = name_of(child.tag)
+            value = convert(child)
+            if key in result:
+                existing = result[key]
+                if isinstance(existing, list):
+                    existing.append(value)
+                else:
+                    result[key] = [existing, value]
+            else:
+                result[key] = value
+        text = (node.text or "").strip()
+        if not result:
+            return text if text else None
+        if text:
+            result[text_key] = text
+        return result
+
+    converted = convert(element)
+    if isinstance(converted, dict):
+        return converted
+    return {text_key: converted}
