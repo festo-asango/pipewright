@@ -398,3 +398,53 @@ def _pie(spec: ChartSpec, width: int, height: int, prefix: str) -> Element:
         key.add(Element("text", entry, x=lx + 18, y=ly + index * 20 - 3, dominant_baseline="middle"))
     svg.add(key)
     return svg
+
+
+def _sparkline(spec: ChartSpec, width: int, height: int, prefix: str) -> Element:
+    series = spec.series[0]
+    svg = root(width, height, spec.title or "Sparkline", describe(spec), prefix)
+    present = series.finite
+    if not present:
+        return svg
+    low, high = min(present), max(present)
+    x = LinearScale((0, max(len(series.values) - 1, 1)), (3, width - 3))
+    y = LinearScale((low, high) if high > low else (low - 1, high + 1), (height - 3, 3))
+    points = [(x(i), y(v)) if v is not None else None for i, v in enumerate(series.values)]
+    attrs = mark("line", 0, series.color)
+    attrs["style"] = ";".join(filter(None, [attrs.get("style"), "stroke-width:1.5px"]))
+    svg.add(Element("path", d=_line_path(points), **attrs))
+    last_index = max(i for i, v in enumerate(series.values) if v is not None)
+    last = points[last_index]
+    assert last is not None
+    show = _formatter(spec)
+    svg.add(Element("circle", cx=last[0], cy=last[1], r=2.5, **mark("swatch", 0, series.color)).add(tooltip(f"last: {show(present[-1])}")))
+    return svg
+
+
+_BUILDERS = {
+    "bar": _bar,
+    "line": _line,
+    "scatter": _scatter,
+    "histogram": _histogram,
+    "pie": _pie,
+    "sparkline": _sparkline,
+}
+
+
+def chart_size(spec: ChartSpec, width: int | None = None, height: int | None = None) -> tuple[int, int]:
+    """Pixel size: explicit arguments, then the spec, then per-kind defaults."""
+    default = SPARKLINE_SIZE if spec.kind == "sparkline" else PIE_SIZE if spec.kind == "pie" else DEFAULT_SIZE
+    return (width or spec.width or default[0], height or spec.height or default[1])
+
+
+def render_svg(spec: ChartSpec, *, width: int | None = None, height: int | None = None, id_prefix: str | None = None) -> str:
+    """Draw ``spec`` and return the SVG markup.
+
+    ``id_prefix`` keeps element ids unique when several charts share an
+    HTML page; by default it is derived from the spec's content.
+    """
+    if not isinstance(spec, ChartSpec):
+        raise ConfigError(f"render_svg expects a ChartSpec, got {type(spec).__name__}")
+    w, h = chart_size(spec, width, height)
+    prefix = id_prefix or "pw-" + stable_hash(spec.to_dict(), 10)
+    return _BUILDERS[spec.kind](spec, w, h, prefix).render()
