@@ -88,3 +88,74 @@ EXIT_CODES: dict[type[BaseException], ExitCode] = {
 #: Detail keys that are already part of the message and not worth repeating.
 _REDUNDANT_DETAILS = frozenset({"position", "hint", "line", "column", "kind", "name"})
 _MAX_LISTED = 12
+
+
+def exit_code_for(exc: BaseException) -> ExitCode:
+    """Exit status for ``exc``, chosen by the most specific known base class."""
+    for klass in type(exc).__mro__:
+        code = EXIT_CODES.get(klass)
+        if code is not None:
+            return code
+    return ExitCode.INTERNAL
+
+
+def caret_pointer(exc: ExpressionError) -> str:
+    """The source line of an expression error with a caret (or ``^~~``) under the problem.
+
+    Returns an empty string when the error carries no source or position.
+    """
+    pointer = exc.pointer()
+    if not pointer:
+        return ""
+    line, caret = pointer.split("\n", 1)
+    end = getattr(exc, "end", None)
+    if isinstance(end, int) and exc.position is not None and end - exc.position > 1:
+        room = len(line) - (len(caret) - 1)
+        caret += "~" * (max(1, min(end - exc.position, room)) - 1)
+    return f"{line}\n{caret}"
+
+
+def _describe_detail(value: Any) -> str:
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = [str(v) for v in value]
+        shown = ", ".join(items[:_MAX_LISTED])
+        return shown + (f", ... ({len(items) - _MAX_LISTED} more)" if len(items) > _MAX_LISTED else "")
+    if isinstance(value, Mapping):
+        return ", ".join(f"{k}={v!r}" for k, v in value.items())
+    return repr(value) if isinstance(value, str) else str(value)
+
+
+def format_error(exc: BaseException, *, color: bool = False, verbose: bool = False) -> str:
+    """Render ``exc`` for a terminal.
+
+    The first line is ``error: <message>``.  Expression and SQL errors add
+    the source line with a caret, errors with a ``hint`` detail add a
+    ``hint:`` line and, with ``verbose``, every other detail is listed.
+    Unexpected exceptions are labelled ``internal error`` with their type.
+    """
+    if isinstance(exc, PipewrightError):
+        label, message = "error", exc.message
+    elif isinstance(exc, KeyboardInterrupt):
+        label, message = "interrupted", "stopped by the user"
+    elif isinstance(exc, OSError) and exc.filename is not None:
+        label, message = "error", f"{exc.strerror or exc}: {exc.filename}"
+    else:
+        label, message = "internal error", f"{type(exc).__name__}: {exc}"
+    lines = [f"{style(label + ':', 'red', bold=True, enabled=color)} {message}"]
+    if isinstance(exc, ExpressionError):
+        pointer = caret_pointer(exc)
+        if pointer:
+            source_line, caret = pointer.split("\n", 1)
+            lines.append("  " + source_line)
+            lines.append("  " + style(caret, "red", enabled=color))
+    if isinstance(exc, PipewrightError):
+        hint = exc.details.get("hint")
+        if hint:
+            lines.append(f"{style('hint:', 'cyan', enabled=color)} {hint}")
+        if verbose:
+            for key, value in sorted(exc.details.items()):
+                if key not in _REDUNDANT_DETAILS:
+                    lines.append(f"  {key}: {_describe_detail(value)}")
+            if isinstance(exc, NotFoundError) and exc.available:
+                lines.append(f"  available: {_describe_detail(exc.available)}")
+    return "\n".join(lines)
