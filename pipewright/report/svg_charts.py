@@ -164,3 +164,40 @@ def _bar(spec: ChartSpec, width: int, height: int, prefix: str) -> Element:
     svg.add(axis_line(frame, y(0.0)))
     svg.extend(axis_titles(frame, spec.x_label, spec.y_label, height=height))
     return svg
+
+
+def _horizontal_bars(chart: _Chart, ticks: Ticks, labels: list[str]) -> Element:
+    spec = chart.spec
+    category_room = min(max(estimate_width(c[:24]) for c in spec.categories) + 14, chart.width * 0.4)
+    value_room = max(estimate_width(chart.show(v)) for v in spec.all_values or [0]) + 10
+    frame = chart.frame(category_room, 30.0 + (20 if spec.x_label else 0), right=16 + value_room)
+    band = BandScale(spec.categories, (frame.top, frame.bottom), padding=0.25)
+    x = LinearScale((ticks.start, ticks.stop), (frame.left, frame.right))
+    svg = chart.svg
+    svg.add(value_axis(x, ticks, frame, orient="bottom", labels=labels))
+    svg.add(category_axis(band, frame, orient="left")[0])
+    bars = Element("g", class_="pw-bars")
+    count = len(spec.series)
+    inner = band.bandwidth if spec.stacked else band.bandwidth / count
+    for i, category in enumerate(spec.categories):
+        base = 0.0
+        for j, series in enumerate(spec.series):
+            value = series.values[i]
+            if value is None:
+                continue
+            top = band(category) + (0 if spec.stacked else j * inner)
+            start, end = (base, base + value) if spec.stacked else (0.0, value)
+            x0, x1 = x(start), x(end)
+            path = rounded_bar(min(x0, x1), top + 1, abs(x1 - x0), max(inner - 2, 1.0), end="right" if value >= 0 else "left")
+            bars.add(Element("path", d=path, **mark("bar", j, series.color)).add(tooltip(f"{category} · {series.name}: {chart.show(value)}")))
+            if spec.stacked:
+                base += value
+            elif count == 1:
+                anchor = x1 + 6 if value >= 0 else x1 - 6
+                bars.add(Element("text", chart.show(value), class_="pw-value", x=anchor, y=top + inner / 2, dominant_baseline="middle", text_anchor="start" if value >= 0 else "end"))
+        if spec.stacked:
+            bars.add(Element("text", chart.show(base), class_="pw-value", x=x(base) + 6, y=band.center(category), dominant_baseline="middle"))
+    svg.add(bars)
+    svg.add(axis_line(frame, x(0.0), vertical=True))
+    svg.extend(axis_titles(frame, spec.x_label, spec.y_label, height=chart.height))
+    return svg
