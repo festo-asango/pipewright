@@ -1,0 +1,125 @@
+"""Hash joins between two tables.
+
+Supported join types: ``inner``, ``left``, ``right``, ``full`` (outer),
+``semi`` (left rows with a match), ``anti`` (left rows without a match) and
+``cross`` (Cartesian product).  Keys are compared with SQL semantics: a null
+key never matches anything unless ``null_equal`` is set.
+
+Key columns given with ``on`` appear once in the output (for right and full
+joins their value comes from whichever side is present).  Other columns that
+exist on both sides are disambiguated with ``suffixes``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import itertools
+from typing import Any, Iterable, Mapping, Sequence
+
+from ..core.errors import TransformError
+from ..core.registry import TRANSFORMS
+from ..core.schema import Field, Schema
+from ..core.table import Row, Table, hashable
+from ..core.types import DataType, common_supertype, is_null
+from .base import MultiTableTransform, as_list, check_choice
+from .columns import SelectorSpec, select_columns
+from .naming import check_unique
+
+JOIN_TYPES = ("inner", "left", "right", "full", "semi", "anti", "cross")
+_HOW_ALIASES = {
+    "outer": "full",
+    "full_outer": "full",
+    "left_outer": "left",
+    "right_outer": "right",
+    "left_semi": "semi",
+    "left_anti": "anti",
+}
+CARDINALITIES = ("one_to_one", "one_to_many", "many_to_one", "many_to_many")
+_CARDINALITY_ALIASES = {"1:1": "one_to_one", "1:m": "one_to_many", "m:1": "many_to_one", "m:m": "many_to_many"}
+
+
+@dataclasses.dataclass(frozen=True)
+class _OutputColumn:
+    name: str
+    side: str  # "left" | "right"
+    source: str
+    #: For coalesced key columns: the right-side column used when no left row exists.
+    fallback: str | None = None
+
+
+@dataclasses.dataclass
+class JoinPlan:
+    """Resolved key pairs and output column layout for two schemas."""
+
+    left_keys: list[str]
+    right_keys: list[str]
+    columns: list[_OutputColumn]
+    schema: Schema
+
+
+@TRANSFORMS.register("join", aliases=("merge",))
+class Join(MultiTableTransform):
+    """Join the ``left`` and ``right`` inputs on one or more key columns.
+
+    Options:
+        on: key column(s) present on both sides.
+        how: ``inner`` (default), ``left``, ``right``, ``full``/``outer``,
+            ``semi``, ``anti`` or ``cross``.
+        left_on / right_on: key columns when names differ between sides.
+        suffixes: pair appended to clashing non-key column names, default
+            ``("", "_right")``.
+        validate: expected key cardinality: ``one_to_one``, ``one_to_many``,
+            ``many_to_one`` or ``many_to_many`` (also ``1:1``, ``1:m``, ``m:1``).
+        null_equal: let null keys match each other.
+        right_columns: selection spec limiting which right columns are added.
+        indicator: name of an extra column set to ``both``, ``left_only`` or
+            ``right_only``.
+    """
+
+    name = "join"
+    inputs = ("left", "right")
+
+    def __init__(
+        self,
+        on: str | Sequence[str] | None = None,
+        how: str = "inner",
+        left_on: str | Sequence[str] | None = None,
+        right_on: str | Sequence[str] | None = None,
+        suffixes: Sequence[str] = ("", "_right"),
+        validate: str | None = None,
+        null_equal: bool = False,
+        right_columns: SelectorSpec = None,
+        indicator: str | None = None,
+    ) -> None:
+        how_key = str(how).strip().lower()
+        self.how = check_choice(_HOW_ALIASES.get(how_key, how_key), JOIN_TYPES, "how")
+        self.on = as_list(on, "on")
+        self.left_on = as_list(left_on, "left_on")
+        self.right_on = as_list(right_on, "right_on")
+        if self.on and (self.left_on or self.right_on):
+            raise TransformError("join takes either 'on' or 'left_on'/'right_on', not both")
+        if self.how == "cross":
+            if self.on or self.left_on or self.right_on:
+                raise TransformError("a cross join takes no key columns")
+        elif self.on:
+            self.left_on = self.right_on = list(self.on)
+        elif not self.left_on or len(self.left_on) != len(self.right_on):
+            raise TransformError(
+                "join needs 'on', or 'left_on' and 'right_on' with the same number of columns",
+                details={"left_on": self.left_on, "right_on": self.right_on},
+            )
+        if isinstance(suffixes, str) or len(suffixes) != 2:
+            raise TransformError("join 'suffixes' must be a pair of strings", details={"suffixes": suffixes})
+        self.suffixes = (str(suffixes[0]), str(suffixes[1]))
+        if self.suffixes[0] == self.suffixes[1]:
+            raise TransformError("join 'suffixes' must differ so clashing columns stay distinct")
+        if validate is not None:
+            key = str(validate).strip().lower()
+            self.validate: str | None = check_choice(_CARDINALITY_ALIASES.get(key, key), CARDINALITIES, "validate")
+        else:
+            self.validate = None
+        self.null_equal = bool(null_equal)
+        self.right_columns = right_columns
+        self.indicator = indicator
+
+    # -- planning ---------------------------------------------------------
