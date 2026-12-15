@@ -453,3 +453,26 @@ class Report(BlockContainer):
             [block_from_dict(b) for b in data.get("blocks", [])],
             str(data.get("subtitle", "")),
         )
+
+
+def block_from_dict(data: Mapping[str, Any]) -> Block:
+    """Inverse of :meth:`Block.to_dict`."""
+    options = dict(data)
+    kind = options.pop("type", None)
+    cls = BLOCK_TYPES.get(str(kind))
+    if cls is None:
+        raise ConfigError(f"unknown block type {kind!r}", details={"available": sorted(BLOCK_TYPES)})
+    if cls is TableBlock:
+        schema = Schema.from_dict(options.pop("schema", {"fields": []}))
+        rows = options.pop("rows", [])
+        for derived in ("row_count", "display"):  # added by the JSON renderer
+            options.pop(derived, None)
+        options["table"] = Table.from_rows(rows, schema, coerce=True)
+    elif cls is Section:
+        options["blocks"] = [block_from_dict(b) for b in options.get("blocks", [])]
+    elif cls is KeyValue:
+        options["items"] = [tuple(pair) for pair in options.get("items", [])]
+    try:
+        return cls(**options)
+    except TypeError as exc:
+        raise ConfigError(f"invalid {kind} block: {exc}") from exc
