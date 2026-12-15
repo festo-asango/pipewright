@@ -209,3 +209,8 @@ class MarkdownSource(FileSource):
         with self.open_text(path, newline=None) as stream:
             text = stream.read()
         return self.read_text(text, str(path), ctx, path)
+
+
+def escape_cell(text: str) -> str:
+    """Escape pipes and turn line breaks into ``<br>`` so a value fits one cell."""
+    return text.replace("|", "\\|").replace("\r\n", "<br>").replace("\n", "<br>")
