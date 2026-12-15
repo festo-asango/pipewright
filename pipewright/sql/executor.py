@@ -232,3 +232,92 @@ class AggregateOp(Operator):
         for values, accumulators, _ in groups.values():
             out.append(values + tuple(acc.result() for acc in accumulators))
         return out
+
+
+class WindowOp(Operator):
+    def __init__(self, plan: Window, ctx: ExecutionContext) -> None:
+        super().__init__(plan, ctx)
+        self.child = build_operator(plan.input, ctx)
+        self.evaluators = [WindowEvaluator(call, ctx) for call in plan.functions]
+
+    def rows(self) -> list[Row]:
+        source = self.child.rows()
+        if not self.evaluators:
+            return source
+        columns = [evaluator.evaluate(source) for evaluator in self.evaluators]
+        return [row + tuple(column[i] for column in columns) for i, row in enumerate(source)]
+
+
+class SortOp(Operator):
+    def __init__(self, plan: Sort, ctx: ExecutionContext) -> None:
+        super().__init__(plan, ctx)
+        self.child = build_operator(plan.input, ctx)
+        self.keys = [self.compile(item.expr) for item in plan.keys]
+        self.directions = [(item.descending, item.effective_nulls_first) for item in plan.keys]
+
+    def rows(self) -> list[Row]:
+        return sort_rows(self.child.rows(), self.keys, self.directions)
+
+
+class LimitOp(Operator):
+    def __init__(self, plan: Limit, ctx: ExecutionContext) -> None:
+        super().__init__(plan, ctx)
+        self.child = build_operator(plan.input, ctx)
+
+    def rows(self) -> list[Row]:
+        assert isinstance(self.plan, Limit)
+        start = self.plan.offset
+        stop = None if self.plan.limit is None else start + self.plan.limit
+        return self.child.rows()[start:stop]
+
+
+def _row_key(row: Row) -> tuple[Any, ...]:
+    return tuple(hashable(v) for v in row)
+
+
+def _distinct(rows: list[Row]) -> list[Row]:
+    seen: set[tuple[Any, ...]] = set()
+    out = []
+    for row in rows:
+        key = _row_key(row)
+        if key not in seen:
+            seen.add(key)
+            out.append(row)
+    return out
+
+
+class DistinctOp(Operator):
+    def __init__(self, plan: Distinct, ctx: ExecutionContext) -> None:
+        super().__init__(plan, ctx)
+        self.child = build_operator(plan.input, ctx)
+
+    def rows(self) -> list[Row]:
+        return _distinct(self.child.rows())
+
+
+class SetOperationOp(Operator):
+    def __init__(self, plan: SetOperation, ctx: ExecutionContext) -> None:
+        super().__init__(plan, ctx)
+        self.left = build_operator(plan.left, ctx)
+        self.right = build_operator(plan.right, ctx)
+
+    def rows(self) -> list[Row]:
+        assert isinstance(self.plan, SetOperation)
+        op, keep_all = self.plan.op, self.plan.all
+        left = self.left.rows()
+        right = self.right.rows()
+        if op == "union":
+            combined = left + right
+            return combined if keep_all else _distinct(combined)
+        # INTERSECT keeps left rows found on the right, EXCEPT the others; with
+        # ALL every right row cancels at most one left row.
+        right_counts = Counter(_row_key(row) for row in right)
+        out = []
+        for row in left if keep_all else _distinct(left):
+            key = _row_key(row)
+            found = right_counts[key] > 0
+            if found and keep_all:
+                right_counts[key] -= 1
+            if found == (op == "intersect"):
+                out.append(row)
+        return out
