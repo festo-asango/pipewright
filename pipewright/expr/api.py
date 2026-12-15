@@ -158,3 +158,7 @@ class CompiledExpr:
 
     def __repr__(self) -> str:
         return f"CompiledExpr({self.source!r})"
+
+
+def _rebuild(source: str, schema: Schema | None, params: dict[str, Any], optimized: bool, mode: str) -> CompiledExpr:
+    return compile_expr(source, schema, params=params, optimize=optimized, mode=mode)
