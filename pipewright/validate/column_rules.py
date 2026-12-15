@@ -141,3 +141,86 @@ class UniqueRule(Rule):
                 "max_occurrences": len(worst),
             },
         )
+
+
+@register_rule("range", aliases=("between", "value_range"))
+class RangeRule(RowRule):
+    """Values lie between ``min`` and ``max``.
+
+    ``inclusive`` is ``True`` (both bounds included, the default), ``False``,
+    or one of ``"both"``, ``"neither"``, ``"min"`` and ``"max"`` naming the
+    included bound.  Bounds given as strings are converted to the column's
+    type, so ``{"min": "2024-01-01"}`` works for a date column.  Nulls pass;
+    combine with ``not_null`` to forbid them.
+    """
+
+    name = "range"
+
+    def __init__(
+        self,
+        column: str,
+        *,
+        min: Any = None,
+        max: Any = None,
+        inclusive: bool | str = True,
+        **common: Any,
+    ) -> None:
+        if min is None and max is None:
+            raise ConfigError("range requires 'min', 'max' or both", details={"column": column})
+        if inclusive not in _INCLUSIVE:
+            raise ConfigError(
+                f"range: inclusive must be a boolean or one of both/neither/min/max, got {inclusive!r}",
+                details={"inclusive": inclusive},
+            )
+        if min is not None and max is not None and compare_values(min, max) > 0:
+            raise ConfigError(f"range: min {min!r} is greater than max {max!r}", details={"column": column})
+        self._columns = resolve_columns(column, None, rule=self.name)
+        self.min = min
+        self.max = max
+        self.inclusive = inclusive
+        self._low_inclusive, self._high_inclusive = _INCLUSIVE[inclusive]
+        self._low = min
+        self._high = max
+        super().__init__(**common)
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        return self._columns
+
+    def prepare(self, table: Table) -> None:
+        dtype = table.schema.dtype_of(self._columns[0])
+        self._low = _bound_for(self.min, dtype, "min")
+        self._high = _bound_for(self.max, dtype, "max")
+
+    def row_passes(self, row: Row) -> bool:
+        value = row[self._columns[0]]
+        if is_null(value):
+            return True
+        try:
+            if self._low is not None:
+                if value < self._low or (not self._low_inclusive and value == self._low):
+                    return False
+            if self._high is not None:
+                if value > self._high or (not self._high_inclusive and value == self._high):
+                    return False
+        except TypeError:
+            return False
+        return True
+
+    def expected_text(self) -> str:
+        low = "-inf" if self.min is None else format_value(self.min)
+        high = "+inf" if self.max is None else format_value(self.max)
+        left = "[" if self._low_inclusive and self.min is not None else "("
+        right = "]" if self._high_inclusive and self.max is not None else ")"
+        return f"{left}{low}, {high}{right}"
+
+    def describe_failure(self, failing: int, checked: int) -> str:
+        return f"{failing} of {checked} values of {self._columns[0]} fall outside {self.expected_text()}"
+
+    def describe_success(self, checked: int) -> str:
+        return f"all values of {self._columns[0]} within {self.expected_text()}"
+
+    def evaluate(self, table: Table, indices: Sequence[int]) -> CheckResult:
+        result = super().evaluate(table, indices)
+        result.expected = self.expected_text()
+        return result
