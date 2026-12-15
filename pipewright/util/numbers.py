@@ -229,3 +229,28 @@ def ordinal_suffix(n: int) -> str:
     if 11 <= n % 100 <= 13:
         return "th"
     return {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+
+
+def ordinal(n: int) -> str:
+    """``ordinal(21)`` -> ``"21st"``."""
+    return f"{n}{ordinal_suffix(n)}"
+
+
+def format_duration(seconds: float | None, *, always_hours: bool = False) -> str:
+    """Clock-style duration: ``75`` -> ``"01:15"``, ``3725`` -> ``"1:02:05"``, ``None`` -> ``"--:--"``.
+
+    Durations of a day or more are prefixed with the number of days
+    (``"2d 03:00:00"``).
+    """
+    if seconds is None or not math.isfinite(seconds):
+        return "--:--"
+    sign = "-" if seconds < 0 else ""
+    total = int(round(abs(seconds)))
+    days, rest = divmod(total, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, secs = divmod(rest, 60)
+    if days:
+        return f"{sign}{days}d {hours:02d}:{minutes:02d}:{secs:02d}"
+    if hours or always_hours:
+        return f"{sign}{hours}:{minutes:02d}:{secs:02d}"
+    return f"{sign}{minutes:02d}:{secs:02d}"
