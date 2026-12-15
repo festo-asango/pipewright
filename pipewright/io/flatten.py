@@ -70,3 +70,66 @@ def _is_index(part: str, length: int) -> bool:
     except ValueError:
         return False
     return -length <= index < length
+
+
+def flatten_record(
+    record: Mapping[str, Any],
+    *,
+    sep: str = ".",
+    max_depth: int | None = None,
+    lists: str = "keep",
+) -> dict[str, Any]:
+    """Flatten nested mappings into ``parent.child`` keys.
+
+    ``max_depth`` limits how many levels are expanded (deeper mappings stay as
+    values).  ``lists`` decides what happens to lists: ``keep`` them as
+    values, serialise them as ``json`` text, or expand them by ``index``
+    (``tags.0``, ``tags.1``).  Empty mappings are kept as values so no key
+    disappears.
+    """
+    if lists not in _LIST_POLICIES:
+        raise ConfigError(f"invalid list policy {lists!r}; expected one of {', '.join(_LIST_POLICIES)}")
+    if max_depth is not None and max_depth < 0:
+        raise ConfigError("max_depth must not be negative")
+    result: dict[str, Any] = {}
+
+    def visit(value: Any, prefix: str, depth: int) -> None:
+        can_descend = max_depth is None or depth < max_depth
+        if isinstance(value, Mapping) and value and can_descend and prefix:
+            for key, child in value.items():
+                visit(child, f"{prefix}{sep}{key}", depth + 1)
+        elif isinstance(value, list) and lists == "index" and value and can_descend:
+            for index, child in enumerate(value):
+                visit(child, f"{prefix}{sep}{index}", depth + 1)
+        elif isinstance(value, list) and lists == "json":
+            result[prefix] = json.dumps(value, default=str)
+        else:
+            if prefix in result:
+                raise ConnectorError(f"flattening produced the key {prefix!r} twice", details={"key": prefix})
+            result[prefix] = value
+
+    for key, value in record.items():
+        visit(value, str(key), 0)
+    return result
+
+
+def unflatten_record(row: Mapping[str, Any], *, sep: str = ".") -> dict[str, Any]:
+    """Rebuild nested mappings from ``parent.child`` keys.
+
+    Raises :class:`ConnectorError` when a key is both a value and a parent
+    (``a`` and ``a.b``).
+    """
+    result: dict[str, Any] = {}
+    for key, value in row.items():
+        parts = str(key).split(sep)
+        node = result
+        for part in parts[:-1]:
+            child = node.setdefault(part, {})
+            if not isinstance(child, dict):
+                raise ConnectorError(f"cannot nest {key!r}: {part!r} already holds a value", details={"key": key})
+            node = child
+        leaf = parts[-1]
+        if leaf in node and isinstance(node[leaf], dict):
+            raise ConnectorError(f"cannot nest {key!r}: it is also a parent of other columns", details={"key": key})
+        node[leaf] = value
+    return result
