@@ -264,3 +264,111 @@ class Planner:
         columns = tuple(PlanColumn(f.name, f.dtype, qualifier) for f in schema)
         scope = Scope([ScopeColumn(f.name, qualifier, f.dtype) for f in schema], None, source=self.sql)
         return Scan(real_name, columns, ref.alias), scope
+
+    def _using_column(self, scope: Scope, name: str, side: str, node: JoinRef) -> tuple[Expr, int | None]:
+        """The expression for USING column ``name`` and its position if it is a plain column."""
+        for exact in (True, False):
+            merged = [key for key in scope.using if (key == name if exact else key.lower() == name.lower())]
+            if len(merged) == 1:
+                return scope.using[merged[0]], None
+            matches = [
+                i for i, c in enumerate(scope.columns)
+                if not c.hidden and (c.name == name if exact else c.name.lower() == name.lower())
+            ]
+            if len(matches) == 1:
+                return scope.ref(matches[0]), matches[0]
+            if len(matches) > 1:
+                raise self.error(f"column {name!r} in USING clause is ambiguous in the {side} table", node)
+        raise self.error(f"column {name!r} specified in USING clause does not exist in the {side} table", node)
+
+    def _plan_join(self, join: JoinRef, outer: Scope | None) -> tuple[PlanNode, Scope]:
+        left_plan, left_scope = self._plan_from(join.left, outer)
+        right_plan, right_scope = self._plan_from(join.right, outer)
+        width = left_scope.width
+        kind = join.kind
+        if join.using:
+            conditions: list[Expr] = []
+            hidden: list[int] = []
+            merged: dict[str, Expr] = {}
+            for name in join.using:
+                left_ref, li = self._using_column(left_scope, name, "left", join)
+                right_ref, ri = self._using_column(right_scope, name, "right", join)
+                right_ref = shift_inputs(right_ref, width)
+                conditions.append(BinaryOp("=", left_ref, right_ref))
+                if kind == "right":
+                    merged[name] = right_ref
+                elif kind == "full":
+                    merged[name] = FunctionCall("coalesce", (left_ref, right_ref))
+                else:
+                    merged[name] = left_ref
+                hidden.extend(i for i in (li, None if ri is None else width + ri) if i is not None)
+            scope = Scope.merge(left_scope, right_scope, outer, hidden=hidden)
+            for name in merged:
+                scope.using.pop(name, None)
+            # Merged columns come first in "SELECT *", as in standard SQL.
+            scope.using = {**merged, **scope.using}
+            return Join(left_plan, right_plan, kind, conjunction(conditions)), scope
+        scope = Scope.merge(left_scope, right_scope, outer)
+        condition = None
+        if join.condition is not None:
+            condition = self.bind(join.condition, scope, "JOIN conditions")
+        return Join(left_plan, right_plan, kind, condition), scope
+
+    # -- SELECT -------------------------------------------------------------------------------
+
+    def _plan_select(self, select: Select, outer: Scope | None, order_by: Sequence[SortItem]) -> PlanNode:
+        if select.from_ is not None:
+            plan, from_scope = self._plan_from(select.from_, outer)
+            from_scope = from_scope.with_parent(outer)
+        else:
+            plan, from_scope = Values(((),), ()), Scope([], outer, source=self.sql)
+        from_binder = Binder(self, from_scope, clause="WHERE")
+        if select.where is not None:
+            plan = Filter(plan, from_binder.bind(select.where))
+
+        items = self._expand_stars(select, from_scope)
+        grouped = bool(select.group_by) or select.having is not None or any(
+            contains_aggregate(expr) for expr, _ in items
+        ) or any(contains_aggregate(item.expr) for item in order_by)
+
+        base_binder: Binder = Binder(self, from_scope, clause="this clause")
+        grouped_binder: GroupedBinder | None = None
+        having: Expr | None = None
+        if grouped:
+            group_exprs = self._group_exprs(select, items, from_scope)
+            post_scope = self._post_scope(group_exprs, from_scope)
+            grouped_binder = GroupedBinder(self, Binder(self, from_scope, clause="GROUP BY"), group_exprs, post_scope, clause="HAVING")
+            having = grouped_binder.bind(select.having) if select.having is not None else None
+            grouped_binder.collect_aggregates([expr for expr, _ in items] + [item.expr for item in order_by])
+            base_binder = grouped_binder
+        windows = window_calls([expr for expr, _ in items] + [item.expr for item in order_by])
+        window_nodes = []
+        if windows:
+            base_binder.clause = "window function arguments"
+            window_nodes = [base_binder.bind_window_call(call) for call in windows]
+        if grouped_binder is not None:
+            base_width = len(grouped_binder.group_exprs) + len(grouped_binder.aggregates)
+        else:
+            base_width = from_scope.width
+
+        window_map = [(call, base_width + k, infer_type(node)) for k, (call, node) in enumerate(zip(windows, window_nodes))]
+        base_binder.window_map = window_map
+        base_binder.clause = "the select list"
+        bound_items = [(base_binder.bind(expr), name) for expr, name in items]
+        base_binder.clause = "ORDER BY"
+        sort_keys = self._order_keys(order_by, items, bound_items, base_binder, select.distinct)
+
+        if grouped_binder is not None:
+            plan = Aggregate(plan, tuple(grouped_binder.group_exprs), tuple(grouped_binder.aggregates))
+            if having is not None:
+                plan = Filter(plan, having)
+        if window_nodes:
+            plan = Window(plan, tuple(window_nodes))
+        if sort_keys and not select.distinct:
+            plan = Sort(plan, tuple(sort_keys))
+        plan = Project(plan, tuple(expr for expr, _ in bound_items), tuple(name for _, name in bound_items))
+        if select.distinct:
+            plan = Distinct(plan)
+            if sort_keys:
+                plan = Sort(plan, tuple(sort_keys))
+        return plan
