@@ -146,3 +146,62 @@ class Database:
         if not isinstance(statement, Query):
             raise QueryError(f"only queries can be planned, not {type(statement).__name__.upper()}", source=sql, position=statement.pos)
         return self._plan(statement, sql, params, self.optimize if optimized is None else optimized)
+
+    def _plan(self, query: Query, sql: str | None, params: Any, optimized: bool) -> PlanNode:
+        plan = Planner(self, sql=sql, params=params).plan_query(query)
+        return optimize(plan) if optimized else plan
+
+    def query(self, sql: str, params: Any = None, *, ctx: Any = None) -> Table:
+        """Run a query (``SELECT``, ``WITH``, ``VALUES`` or ``EXPLAIN``) and return its rows.
+
+        ``params`` supplies ``:name`` parameters as a mapping or ``?``
+        parameters as a sequence; ``ctx`` is an optional run context used
+        for cancellation.
+        """
+        statement = parse(sql)
+        if isinstance(statement, Explain):
+            plan = self._plan(statement.statement, sql, params, self.optimize)
+            lines = render_plan(plan).splitlines()
+            return Table(Schema([Field("plan", DataType.STRING)]), [{"plan": line} for line in lines], validate=False)
+        if not isinstance(statement, Query):
+            raise QueryError(
+                f"query() only runs queries; use execute() for {type(statement).__name__.upper()} statements",
+                source=sql,
+                position=statement.pos,
+            )
+        return self._run_query(statement, sql, params, ctx)
+
+    def _run_query(self, query: Query, sql: str | None, params: Any, ctx: Any) -> Table:
+        plan = self._plan(query, sql, params, self.optimize)
+        rows = execute_plan(plan, ExecutionContext(self.snapshot(), run_context=ctx))
+        return rows_to_table(plan.columns, rows)
+
+    def explain(self, sql: str, params: Any = None) -> str:
+        """Describe the (optimized) plan of a query as indented text."""
+        return render_plan(self.plan(sql, params))
+
+    # -- statements ------------------------------------------------------------------
+
+    def _execute_one(self, statement: Statement, sql: str, params: Any, ctx: Any) -> int:
+        if isinstance(statement, Explain):
+            return len(render_plan(self._plan(statement.statement, sql, params, self.optimize)).splitlines())
+        if isinstance(statement, Query):
+            return self._run_query(statement, sql, params, ctx).num_rows
+        with self._lock:
+            return execute_statement(self, statement, sql=sql, params=params, run_context=ctx)
+
+    def execute(self, sql: str, params: Any = None, *, ctx: Any = None) -> int:
+        """Run one or more statements and return the total number of affected rows.
+
+        ``INSERT``, ``UPDATE`` and ``DELETE`` count the rows they changed,
+        ``CREATE TABLE ... AS`` the rows it stored and queries the rows they
+        returned; other DDL counts zero.
+        """
+        return sum(self.execute_script(sql, params, ctx=ctx))
+
+    def execute_script(self, sql: str, params: Any = None, *, ctx: Any = None) -> list[int]:
+        """Run statements separated by ``;`` and return each one's row count."""
+        statements = parse_script(sql)
+        if not statements:
+            raise QueryError("no SQL statement to execute", source=sql, position=0)
+        return [self._execute_one(statement, sql, params, ctx) for statement in statements]
