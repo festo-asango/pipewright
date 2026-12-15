@@ -116,3 +116,69 @@ class Element:
         inner = html.escape(self.text, quote=False) if self.text is not None else ""
         inner += "".join(child.render() for child in self.children)
         return "".join(parts) + f">{inner}</{self.tag}>"
+
+
+def estimate_width(text: str, size: float = 12.0) -> float:
+    """Rough rendered width of ``text`` in pixels for a proportional sans font."""
+    narrow = sum(1 for ch in text if ch in "il.,:;'|!1 ")
+    wide = sum(1 for ch in text if ch in "mwMW@%")
+    return size * (0.58 * (len(text) - narrow - wide) + 0.3 * narrow + 0.85 * wide)
+
+
+def series_class(index: int) -> str:
+    if index >= MAX_SERIES:
+        raise ConfigError(f"charts support at most {MAX_SERIES} series; fold the rest into an 'Other' series")
+    return f"pw-s{index}"
+
+
+def mark(kind: str, index: int, explicit: str | None = None) -> dict[str, Any]:
+    """Class (and inline colour) attributes for a mark of series ``index``.
+
+    ``kind`` is ``bar``, ``line``, ``dot``, ``slice`` or ``swatch``.  An
+    explicit colour overrides the palette through the ``--c`` property.
+    """
+    if explicit:
+        return {"class_": f"pw-{kind}", "style": f"--c:{explicit}"}
+    return {"class_": f"pw-{kind} {series_class(index)}"}
+
+
+def tooltip(text: str) -> Element:
+    """A ``<title>`` child, shown by browsers as a hover tooltip."""
+    return Element("title", text)
+
+
+@dataclasses.dataclass
+class Frame:
+    """The plotting rectangle inside the chart margins."""
+
+    left: float
+    top: float
+    width: float
+    height: float
+
+    @property
+    def right(self) -> float:
+        return self.left + self.width
+
+    @property
+    def bottom(self) -> float:
+        return self.top + self.height
+
+
+def root(width: int, height: int, title: str, description: str, id_prefix: str) -> Element:
+    """The ``<svg>`` element with styles, background, ``<title>`` and ``<desc>``."""
+    svg = Element(
+        "svg",
+        xmlns="http://www.w3.org/2000/svg",
+        viewBox=f"0 0 {width} {height}",
+        width=width,
+        height=height,
+        role="img",
+        class_="pw-chart",
+        aria_labelledby=f"{id_prefix}-title {id_prefix}-desc",
+    )
+    svg.add(Element("title", title or "Chart", id=f"{id_prefix}-title"))
+    svg.add(Element("desc", description, id=f"{id_prefix}-desc"))
+    svg.add(Element("style", stylesheet()))
+    svg.add(Element("rect", class_="pw-bg", x=0, y=0, width=width, height=height))
+    return svg
