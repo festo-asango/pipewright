@@ -120,3 +120,21 @@ def run_components(args: argparse.Namespace, app: "CliApp") -> int:
         schema = Schema.of(kind="string", name="string", aliases="string", module="string")
     app.output.table(Table(schema, rows), "text", max_width=60)
     return ExitCode.OK
+
+
+def _show_one(app: "CliApp", entry: dict[str, Any]) -> None:
+    if app.output.json_mode:
+        app.output.json(entry)
+        return
+    pairs: list[tuple[str, Any]] = [("kind", entry["kind"]), ("module", entry["module"])]
+    if entry["aliases"]:
+        pairs.append(("aliases", ", ".join(entry["aliases"])))
+    if entry.get("signature"):
+        pairs.append(("signature", entry["signature"]))
+    if "required_options" in entry:
+        pairs.append(("required", ", ".join(entry["required_options"]) or "(none)"))
+        pairs.append(("optional", ", ".join(entry["optional_options"]) or "(none)"))
+    app.output.key_values(pairs, title=entry["name"])
+    if entry.get("description"):
+        app.output.print()
+        app.output.print("  " + entry["description"])
