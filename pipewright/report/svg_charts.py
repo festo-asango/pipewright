@@ -270,3 +270,65 @@ def _line(spec: ChartSpec, width: int, height: int, prefix: str) -> Element:
         svg.add(group)
     svg.extend(axis_titles(frame, spec.x_label, spec.y_label, height=height))
     return svg
+
+
+def _scatter(spec: ChartSpec, width: int, height: int, prefix: str) -> Element:
+    chart = _Chart(spec, width, height, prefix)
+    chart.add_legend([s.name for s in spec.series], _colours(spec.series))
+    ys = spec.all_values or [0.0]
+    y_ticks = nice_ticks(min(ys), max(ys), 6)
+    labels = chart.tick_labels(y_ticks)
+    left = max(estimate_width(t) for t in labels) + 14 + (20 if spec.y_label else 0)
+    frame = chart.frame(left, 30.0 + (20 if spec.x_label else 0))
+    y = LinearScale((y_ticks.start, y_ticks.stop), (frame.bottom, frame.top))
+    xs = [px for s in spec.series for px, _ in s.points()] or [0.0]
+    x, x_ticks = LinearScale.nice(xs, (frame.left, frame.right), max_ticks=7)
+    svg = chart.svg
+    svg.add(value_axis(y, y_ticks, frame, labels=labels))
+    svg.add(value_axis(x, x_ticks, frame, orient="bottom"))
+    svg.add(axis_line(frame, frame.bottom))
+    svg.add(axis_line(frame, frame.left, vertical=True))
+    for j, series in enumerate(spec.series):
+        group = Element("g", class_="pw-series")
+        for px, py in series.points():
+            label = f"{series.name}: ({format_number(px)}, {chart.show(py)})"
+            group.add(Element("circle", cx=x(px), cy=y(py), r=4, fill_opacity=0.85, **mark("dot", j, series.color)).add(tooltip(label)))
+        svg.add(group)
+    svg.extend(axis_titles(frame, spec.x_label, spec.y_label, height=height))
+    return svg
+
+
+def _histogram(spec: ChartSpec, width: int, height: int, prefix: str) -> Element:
+    chart = _Chart(spec, width, height, prefix)
+    bins = histogram_bins(spec.series[0].values, spec.bins)
+    if not bins:
+        chart.svg.add(Element("text", "No numeric values", x=width / 2, y=height / 2, text_anchor="middle"))
+        return chart.svg
+    counts = [b.count for b in bins]
+    x_title = spec.x_label or spec.series[0].name
+    y_title = spec.y_label or "count"
+    y_ticks = nice_ticks(0, max(counts), 6, include_zero=True)
+    y_labels = [format_number(v, 0) for v in y_ticks.values] if y_ticks.step >= 1 else y_ticks.labels()
+    left = max(estimate_width(t) for t in y_labels) + 34
+    frame = chart.frame(left, 50.0)
+    y = LinearScale((y_ticks.start, y_ticks.stop), (frame.bottom, frame.top))
+    x = LinearScale((bins[0].low, bins[-1].high), (frame.left, frame.right))
+    x_ticks = nice_ticks(bins[0].low, bins[-1].high, 8)
+    svg = chart.svg
+    svg.add(value_axis(y, y_ticks, frame, labels=y_labels))
+    inside = [(v, label) for v, label in zip(x_ticks.values, x_ticks.labels()) if bins[0].low <= v <= bins[-1].high]
+    axis = Element("g", class_="pw-value-axis")
+    for value, label in inside:
+        axis.add(Element("text", label, x=x(value), y=frame.bottom + 16, text_anchor="middle"))
+    svg.add(axis)
+    bars = Element("g", class_="pw-bars")
+    for b in bins:
+        if not b.count:
+            continue
+        x0, x1 = x(b.low), x(b.high)
+        path = rounded_bar(x0 + 1, y(b.count), max(x1 - x0 - 2, 1.0), frame.bottom - y(b.count), radius=3)
+        bars.add(Element("path", d=path, **mark("bar", 0, spec.series[0].color)).add(tooltip(f"{b.label()}: {format_number(b.count)}")))
+    svg.add(bars)
+    svg.add(axis_line(frame, frame.bottom))
+    svg.extend(axis_titles(frame, x_title, y_title, height=height))
+    return svg
