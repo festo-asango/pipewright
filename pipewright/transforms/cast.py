@@ -134,3 +134,18 @@ class Cast(TableTransform):
 
     def output_schema(self, input_schema: Schema) -> Schema:
         return self._schema(input_schema, self.plan(input_schema), set())
+
+
+def _parse_with_formats(text: str, formats: list[str], dtype: DataType) -> Any:
+    stripped = text.strip()
+    for fmt in formats:
+        try:
+            parsed = _dt.datetime.strptime(stripped, fmt)
+        except ValueError:
+            continue
+        if dtype is DataType.DATE:
+            return parsed.date()
+        if dtype is DataType.TIME:
+            return parsed.time()
+        return parsed
+    return None
