@@ -72,3 +72,64 @@ class ProfileOptions:
         if unknown:
             raise ConfigError(f"unknown profile option(s): {', '.join(unknown)}", details={"allowed": sorted(known)})
         return cls(**dict(options))
+
+
+@dataclasses.dataclass
+class ColumnProfile:
+    """Summary statistics of one column."""
+
+    name: str
+    dtype: str
+    count: int
+    nulls: int
+    distinct: int
+    min: Any = None
+    max: Any = None
+    top_values: list[tuple[Any, int]] = dataclasses.field(default_factory=list)
+    value_types: dict[str, int] = dataclasses.field(default_factory=dict)
+    mean: float | None = None
+    std: float | None = None
+    sum: float | None = None
+    skewness: float | None = None
+    kurtosis: float | None = None
+    zeros: int | None = None
+    negatives: int | None = None
+    quantiles: dict[str, float | None] = dataclasses.field(default_factory=dict)
+    histogram: list[Bin] = dataclasses.field(default_factory=list)
+    min_length: int | None = None
+    max_length: int | None = None
+    mean_length: float | None = None
+    blanks: int | None = None
+    patterns: list[tuple[str, int]] = dataclasses.field(default_factory=list)
+    semantic_types: dict[str, int] = dataclasses.field(default_factory=dict)
+    inferred_type: str | None = None
+    sample: list[float] = dataclasses.field(default_factory=list)
+
+    @property
+    def non_null(self) -> int:
+        return self.count - self.nulls
+
+    @property
+    def null_ratio(self) -> float:
+        return self.nulls / self.count if self.count else 0.0
+
+    @property
+    def completeness(self) -> float:
+        return 1.0 - self.null_ratio if self.count else 1.0
+
+    @property
+    def distinct_ratio(self) -> float:
+        """Distinct values per non-null value (1.0 means every value is unique)."""
+        return self.distinct / self.non_null if self.non_null else 0.0
+
+    @property
+    def is_unique(self) -> bool:
+        return self.non_null > 0 and self.distinct == self.non_null
+
+    @property
+    def is_numeric(self) -> bool:
+        return self.mean is not None
+
+    @property
+    def is_text(self) -> bool:
+        return self.min_length is not None
