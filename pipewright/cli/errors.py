@@ -159,3 +159,15 @@ def format_error(exc: BaseException, *, color: bool = False, verbose: bool = Fal
             if isinstance(exc, NotFoundError) and exc.available:
                 lines.append(f"  available: {_describe_detail(exc.available)}")
     return "\n".join(lines)
+
+
+def error_payload(exc: BaseException) -> dict[str, Any]:
+    """JSON document describing ``exc`` for ``--json`` output."""
+    if isinstance(exc, PipewrightError):
+        payload = exc.to_dict()
+        if isinstance(exc, ExpressionError) and exc.source is not None:
+            payload["source"] = exc.source
+    else:
+        payload = {"code": "internal_error", "message": str(exc), "type": type(exc).__name__}
+    payload["exit_code"] = int(exit_code_for(exc))
+    return {"error": payload}
