@@ -96,3 +96,59 @@ class Subscription:
             self.queue.put_nowait(None)
         except queue.Full:
             pass
+
+
+class EventHub:
+    """Thread-safe publisher with a replay buffer of the last ``history`` events."""
+
+    def __init__(self, *, history: int = 500, max_queue: int = 1000) -> None:
+        self._lock = threading.Lock()
+        self._ids = itertools.count(1)
+        self._history: deque[HubEvent] = deque(maxlen=history)
+        self._subscriptions: list[Subscription] = []
+        self.max_queue = max_queue
+        self.closed = False
+
+    def publish(self, kind: str, data: dict[str, Any] | None = None) -> HubEvent:
+        with self._lock:
+            event = HubEvent(next(self._ids), kind, dict(data or {}))
+            self._history.append(event)
+            targets = [s for s in self._subscriptions if s.matches(kind)]
+        for subscription in targets:
+            subscription.offer(event)
+        return event
+
+    def subscribe(self, pattern: str = "*", *, last_event_id: int | None = None) -> Subscription:
+        """A new subscription; with ``last_event_id`` it starts with the buffered events after it."""
+        subscription = Subscription(self, pattern, self.max_queue)
+        with self._lock:
+            if last_event_id is not None:
+                for event in self._history:
+                    if event.id > last_event_id and subscription.matches(event.kind):
+                        subscription.offer(event)
+            self._subscriptions.append(subscription)
+        return subscription
+
+    def unsubscribe(self, subscription: Subscription) -> None:
+        with self._lock:
+            if subscription in self._subscriptions:
+                self._subscriptions.remove(subscription)
+
+    def recent(self, limit: int = 50, *, pattern: str = "*") -> list[HubEvent]:
+        """The latest ``limit`` buffered events matching ``pattern``, oldest first."""
+        with self._lock:
+            matching = [e for e in self._history if fnmatch.fnmatchcase(e.kind, pattern)]
+        return matching[-limit:] if limit else matching
+
+    @property
+    def subscriber_count(self) -> int:
+        with self._lock:
+            return len(self._subscriptions)
+
+    def close(self) -> None:
+        """End every open stream (used at server shutdown)."""
+        with self._lock:
+            self.closed = True
+            subscriptions = list(self._subscriptions)
+        for subscription in subscriptions:
+            subscription.close()
