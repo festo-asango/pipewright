@@ -174,3 +174,22 @@ class SqliteSource(InheritedOptions, Source):
                 yield Table(schema, self._convert(rows, names, schema), validate=False)
             if not emitted:
                 yield Table.empty(self._result_schema(names, [], declared))
+
+    def describe(self) -> dict[str, Any]:
+        info: dict[str, Any] = {"type": self.name, "path": str(self.path)}
+        if self.table is not None:
+            info["table"] = self.table
+        else:
+            info["query"] = self.query
+        return info
+
+
+def _order_term(term: str) -> str:
+    """Quote a column in ``order_by`` keeping an optional ``ASC``/``DESC`` suffix."""
+    parts = term.strip().rsplit(None, 1)
+    if len(parts) == 2 and parts[1].upper() in ("ASC", "DESC"):
+        return f"{quote_identifier(parts[0])} {parts[1].upper()}"
+    column = term.strip()
+    if column.startswith("-"):
+        return f"{quote_identifier(column[1:])} DESC"
+    return quote_identifier(column)
