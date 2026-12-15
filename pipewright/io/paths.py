@@ -145,3 +145,69 @@ def expand_paths(
     if required and not results:
         raise ConnectorError(f"no files match {spec!r}", details={"path": str(spec)})
     return results
+
+
+def describe_spec(spec: PathSpec) -> str:
+    """Human readable rendering of a path specification for messages."""
+    if isinstance(spec, (str, os.PathLike)):
+        return os.fspath(spec)
+    return ", ".join(os.fspath(item) for item in spec)
+
+
+def source_label(path: Path, style: str = "path", base: Path | None = None) -> str:
+    """Value stored in a source-file column for ``path``.
+
+    ``style`` is ``"path"`` (as resolved), ``"name"`` (file name only),
+    ``"stem"`` (name without any extension) or ``"relative"`` (relative to
+    ``base`` or the current directory).
+    """
+    if style == "path":
+        return str(path)
+    if style == "name":
+        return path.name
+    if style == "stem":
+        return path.name.split(".", 1)[0]
+    if style == "relative":
+        try:
+            return str(path.relative_to(base or Path.cwd()))
+        except ValueError:
+            return str(path)
+    raise ConfigError(f"unknown source file style {style!r}; expected path, name, stem or relative")
+
+
+class WriteMode(str, enum.Enum):
+    """What a sink does when its target already exists."""
+
+    OVERWRITE = "overwrite"
+    APPEND = "append"
+    ERROR = "error"
+    IGNORE = "ignore"
+
+    @classmethod
+    def parse(cls, value: "str | WriteMode") -> "WriteMode":
+        """Resolve a mode name, accepting aliases such as ``w``, ``a`` or ``fail``."""
+        if isinstance(value, WriteMode):
+            return value
+        key = str(value).strip().lower().replace("-", "_")
+        mode = _MODE_ALIASES.get(key)
+        if mode is None:
+            allowed = ", ".join(m.value for m in cls)
+            raise ConfigError(f"unknown write mode {value!r}; expected one of {allowed}", details={"mode": value})
+        return mode
+
+
+_MODE_ALIASES: dict[str, WriteMode] = {
+    "overwrite": WriteMode.OVERWRITE,
+    "w": WriteMode.OVERWRITE,
+    "replace": WriteMode.OVERWRITE,
+    "truncate": WriteMode.OVERWRITE,
+    "append": WriteMode.APPEND,
+    "a": WriteMode.APPEND,
+    "error": WriteMode.ERROR,
+    "x": WriteMode.ERROR,
+    "fail": WriteMode.ERROR,
+    "error_if_exists": WriteMode.ERROR,
+    "errorifexists": WriteMode.ERROR,
+    "ignore": WriteMode.IGNORE,
+    "skip": WriteMode.IGNORE,
+}
