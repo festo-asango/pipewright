@@ -141,3 +141,25 @@ def read_table(directory: str | Path, *, strict: bool = False) -> Table:
     except FileNotFoundError:
         raise PipelineError(f"missing {DATA_FILE} in {source}", details={"path": str(source)}) from None
     return Table(schema, rows, validate=False)
+
+
+def table_fingerprint(table: Table) -> str:
+    """Content digest of a table (schema and rows, in order)."""
+    digest = hashlib.sha256()
+    digest.update(table.schema.to_json(indent=None).encode("utf-8"))
+    for row in table.rows:
+        digest.update(b"\n")
+        digest.update(json.dumps({k: encode_value(v) for k, v in row.items()}, sort_keys=True, default=str).encode("utf-8"))
+    return digest.hexdigest()[:16]
+
+
+def directory_size(path: str | Path) -> int:
+    """Total size in bytes of the files below ``path``."""
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                continue
+    return total
