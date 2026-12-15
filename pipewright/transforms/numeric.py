@@ -256,3 +256,91 @@ class Clip(_NumericColumns):
             low, high = self._bounds([r[name] for r in table.rows if not is_null(r[name])])
             functions[name] = functools.partial(_clip, low=low, high=high)
         return self._map(table, functions)
+
+
+def _clip(value: Any, low: Any, high: Any) -> Any:
+    """Clamp ``value``; integer values stay integers within the bounds."""
+    is_int = isinstance(value, int) and not isinstance(value, bool)
+    if low is not None and compare_values(value, low) < 0:
+        return math.ceil(low) if is_int else type(value)(low) if isinstance(value, float) else low
+    if high is not None and compare_values(value, high) > 0:
+        return math.floor(high) if is_int else type(value)(high) if isinstance(value, float) else high
+    return value
+
+
+@TRANSFORMS.register("one_hot", aliases=("dummies", "one_hot_encode"))
+class OneHot(TableTransform):
+    """Expand a categorical column into one indicator column per category.
+
+    Options:
+        column: the categorical column.
+        categories: explicit categories (and order); others count as unknown.
+        prefix: output name prefix (default ``"<column>_"``).
+        max_categories: keep only the most frequent categories.
+        other: name suffix of a catch-all column for unknown/rare categories.
+        dtype: ``int`` (0/1, default) or ``bool``.
+        drop_original: remove the source column.
+        null_column: add an indicator for nulls with this name suffix.
+    """
+
+    name = "one_hot"
+
+    def __init__(
+        self,
+        column: str,
+        categories: Sequence[Any] | None = None,
+        prefix: str | None = None,
+        max_categories: int | None = None,
+        other: str | None = None,
+        dtype: str = "int",
+        drop_original: bool = False,
+        null_column: str | None = None,
+    ) -> None:
+        self.column = column
+        self.categories = list(categories) if categories is not None else None
+        self.prefix = f"{column}_" if prefix is None else prefix
+        self.max_categories = check_int(max_categories, "max_categories", minimum=1, allow_none=True)
+        self.other = other
+        self.dtype = check_choice(dtype, ("int", "bool"), "dtype")
+        self.drop_original = bool(drop_original)
+        self.null_column = null_column
+
+    def _categories(self, table: Table) -> list[Any]:
+        if self.categories is not None:
+            return self.categories
+        counts: dict[Any, list[Any]] = {}
+        for row in table.rows:
+            value = row[self.column]
+            if not is_null(value):
+                entry = counts.setdefault(hashable(value), [value, 0])
+                entry[1] += 1
+        ordered = sorted(counts.values(), key=lambda e: (-e[1], str(e[0])))
+        if self.max_categories is not None:
+            ordered = ordered[: self.max_categories]
+        return sorted((e[0] for e in ordered), key=str)
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        table.schema.field(self.column)
+        categories = self._categories(table)
+        names = [f"{self.prefix}{sanitize(str(c))}" for c in categories]
+        extra = [n for n in (self.other, self.null_column) if n]
+        all_names = names + [f"{self.prefix}{n}" for n in extra]
+        base = [f for f in table.schema if not (self.drop_original and f.name == self.column)]
+        check_unique([*(f.name for f in base), *all_names], "one_hot")
+        on, off = (1, 0) if self.dtype == "int" else (True, False)
+        positions = {hashable(c): i for i, c in enumerate(categories)}
+        rows: list[Row] = []
+        for row in table.rows:
+            out = {f.name: row[f.name] for f in base}
+            value = row[self.column]
+            hit = None if is_null(value) else positions.get(hashable(value))
+            for i, name in enumerate(names):
+                out[name] = on if hit == i else off
+            if self.other:
+                out[f"{self.prefix}{self.other}"] = on if hit is None and not is_null(value) else off
+            if self.null_column:
+                out[f"{self.prefix}{self.null_column}"] = on if is_null(value) else off
+            rows.append(out)
+        flag_type = DataType.INT if self.dtype == "int" else DataType.BOOL
+        schema = Schema([*base, *(Field(n, flag_type, nullable=False) for n in all_names)])
+        return Table(schema, rows, validate=False)
