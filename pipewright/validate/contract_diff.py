@@ -24,3 +24,96 @@ _KIND_ORDER = (
     "rule_removed", "rule_changed", "sla_changed", "schema_mode_changed", "column_added", "constraint_added",
     "rule_added", "owner_changed", "description_changed",
 )
+
+
+@dataclasses.dataclass(frozen=True)
+class ContractChange:
+    """One difference between two contract versions."""
+
+    kind: str
+    target: str
+    message: str
+    breaking: bool
+    before: Any = None
+    after: Any = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "target": self.target,
+            "message": self.message,
+            "breaking": self.breaking,
+            "before": jsonable(self.before),
+            "after": jsonable(self.after),
+        }
+
+
+@dataclasses.dataclass
+class ContractDiff:
+    """All changes from ``old`` to ``new``, most important first."""
+
+    dataset: str
+    old_version: str
+    new_version: str
+    changes: list[ContractChange]
+
+    @property
+    def breaking(self) -> bool:
+        return any(change.breaking for change in self.changes)
+
+    @property
+    def breaking_changes(self) -> list[ContractChange]:
+        return [change for change in self.changes if change.breaking]
+
+    def is_empty(self) -> bool:
+        return not self.changes
+
+    def suggested_bump(self) -> str:
+        """``"major"`` for breaking changes, ``"minor"`` for additions, ``"patch"`` for metadata, else ``"none"``."""
+        if not self.changes:
+            return "none"
+        if self.breaking:
+            return "major"
+        if any(c.kind in ("column_added", "constraint_added", "rule_added", "sla_changed", "constraint_changed",
+                          "rule_changed", "schema_mode_changed") for c in self.changes):
+            return "minor"
+        return "patch"
+
+    def version_problems(self) -> list[str]:
+        """Explain why the new version number does not match the changes (empty if it does)."""
+        try:
+            old, new = parse_version(self.old_version), parse_version(self.new_version)
+        except ConfigError as exc:
+            return [exc.message]
+        bump = self.suggested_bump()
+        problems = []
+        if bump != "none" and new <= old:
+            problems.append(f"version {self.new_version} is not newer than {self.old_version} although the contract changed")
+        elif bump == "major" and new[0] <= old[0]:
+            problems.append(f"breaking changes require a major version above {old[0]}, got {self.new_version}")
+        elif bump == "minor" and new[:2] <= old[:2]:
+            problems.append(f"added guarantees require at least a minor version bump from {self.old_version}")
+        return problems
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "dataset": self.dataset,
+            "old_version": self.old_version,
+            "new_version": self.new_version,
+            "breaking": self.breaking,
+            "suggested_bump": self.suggested_bump(),
+            "version_problems": self.version_problems(),
+            "changes": [change.to_dict() for change in self.changes],
+        }
+
+    def to_text(self) -> str:
+        header = f"contract {self.dataset!r}: {self.old_version} -> {self.new_version}"
+        if not self.changes:
+            return header + "\n  no changes"
+        lines = [header + f" ({len(self.changes)} change(s), suggested bump: {self.suggested_bump()})"]
+        for change in self.changes:
+            marker = "!" if change.breaking else "+" if change.kind.endswith("_added") else "~"
+            lines.append(f"  {marker} {change.message}")
+        for problem in self.version_problems():
+            lines.append(f"  version: {problem}")
+        return "\n".join(lines)
