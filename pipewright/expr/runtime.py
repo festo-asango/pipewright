@@ -302,3 +302,85 @@ def between(value: Any, low: Any, high: Any, negated: bool = False) -> bool | No
 
 
 # -- pattern matching ---------------------------------------------------------------
+
+
+@functools.lru_cache(maxsize=512)
+def like_pattern(pattern: str, case_insensitive: bool = False) -> re.Pattern[str]:
+    """Translate a LIKE pattern (``%``, ``_``, backslash escapes) to a regex."""
+    parts: list[str] = []
+    index = 0
+    while index < len(pattern):
+        ch = pattern[index]
+        if ch == "\\" and index + 1 < len(pattern):
+            parts.append(re.escape(pattern[index + 1]))
+            index += 2
+            continue
+        if ch == "%":
+            parts.append(".*")
+        elif ch == "_":
+            parts.append(".")
+        else:
+            parts.append(re.escape(ch))
+        index += 1
+    flags = re.DOTALL | (re.IGNORECASE if case_insensitive else 0)
+    return re.compile("".join(parts), flags)
+
+
+@functools.lru_cache(maxsize=512)
+def compile_regex(pattern: str, case_insensitive: bool = False) -> re.Pattern[str]:
+    """Compile and cache a regular expression, reporting syntax errors clearly."""
+    try:
+        return re.compile(pattern, re.IGNORECASE if case_insensitive else 0)
+    except re.error as exc:
+        raise ExpressionError(f"invalid regular expression {pattern!r}: {exc}") from None
+
+
+def _pattern_text(pattern: Any, what: str) -> str:
+    if not isinstance(pattern, str):
+        raise ExpressionError(f"{what} pattern must be a string, not {type_name(pattern)}")
+    return pattern
+
+
+def like(value: Any, pattern: Any, negated: bool = False, case_insensitive: bool = False) -> bool | None:
+    if value is None or pattern is None:
+        return None
+    regex = like_pattern(_pattern_text(pattern, "like"), case_insensitive)
+    matched = regex.fullmatch(to_text(value)) is not None
+    return not matched if negated else matched
+
+
+def regex_match(value: Any, pattern: Any, negated: bool = False, case_insensitive: bool = False) -> bool | None:
+    if value is None or pattern is None:
+        return None
+    regex = compile_regex(_pattern_text(pattern, "regular expression"), case_insensitive)
+    matched = regex.search(to_text(value)) is not None
+    return not matched if negated else matched
+
+
+# -- structured access ---------------------------------------------------------------
+
+_MEMBER_ATTRIBUTES: dict[type, frozenset[str]] = {
+    _dt.datetime: frozenset({"year", "month", "day", "hour", "minute", "second", "microsecond"}),
+    _dt.date: frozenset({"year", "month", "day"}),
+    _dt.time: frozenset({"hour", "minute", "second", "microsecond"}),
+    _dt.timedelta: frozenset({"days", "seconds", "microseconds"}),
+}
+
+
+def get_member(obj: Any, name: str) -> Any:
+    """``obj.name``: map lookup (missing keys give null) or a temporal component."""
+    if obj is None:
+        return None
+    if isinstance(obj, Mapping):
+        return obj.get(name)
+    for kind, attributes in _MEMBER_ATTRIBUTES.items():
+        if isinstance(obj, kind):
+            if name in attributes:
+                return getattr(obj, name)
+            if isinstance(obj, _dt.timedelta) and name == "total_seconds":
+                return obj.total_seconds()
+            raise ExpressionError(
+                f"{type_name(obj)} values have no field {name!r}",
+                details={"hint": "available: " + ", ".join(sorted(attributes))},
+            )
+    raise ExpressionError(f"cannot read field {name!r} of a {type_name(obj)} value")
