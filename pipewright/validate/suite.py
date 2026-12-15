@@ -140,3 +140,76 @@ class Suite:
 
     def __len__(self) -> int:
         return len(self._rules)
+
+    def __bool__(self) -> bool:
+        return bool(self._rules)
+
+    def __repr__(self) -> str:
+        return f"<Suite {self.name!r}: {len(self._rules)} rules>"
+
+    @property
+    def rules(self) -> list[Rule]:
+        return list(self._rules)
+
+    @property
+    def ids(self) -> list[str]:
+        return [rule.rule_id for rule in self._rules]
+
+    def required_columns(self) -> set[str]:
+        """Union of the columns every rule needs."""
+        needed: set[str] = set()
+        for rule in self._rules:
+            needed |= rule.required_columns()
+        return needed
+
+    def columns(self) -> list[str]:
+        """Columns referenced by column-scoped rules, in first-seen order."""
+        seen: dict[str, None] = {}
+        for rule in self._rules:
+            for name in rule.columns:
+                seen.setdefault(name, None)
+        return list(seen)
+
+    def rules_for(self, column: str) -> list[Rule]:
+        return [rule for rule in self._rules if column in rule.columns]
+
+    # -- derivation ---------------------------------------------------------
+
+    def select(
+        self,
+        *,
+        tags: Iterable[str] | None = None,
+        min_severity: Severity | str | None = None,
+        columns: Iterable[str] | None = None,
+        types: Iterable[str] | None = None,
+        exclude: Iterable[str] = (),
+    ) -> "Suite":
+        """Sub-suite of the rules matching every given criterion.
+
+        ``tags`` keeps rules carrying at least one of the tags, ``columns``
+        rules touching at least one of the columns, ``types`` rules of the
+        given types and ``exclude`` drops rule ids.
+        """
+        tag_set = set(tags) if tags is not None else None
+        column_set = set(columns) if columns is not None else None
+        type_set = set(types) if types is not None else None
+        excluded = set(exclude)
+        threshold = Severity.parse(min_severity) if min_severity is not None else None
+        chosen = []
+        for rule in self._rules:
+            if rule.rule_id in excluded:
+                continue
+            if tag_set is not None and not tag_set.intersection(rule.tags):
+                continue
+            if column_set is not None and not column_set.intersection(rule.columns):
+                continue
+            if type_set is not None and rule.type_name not in type_set:
+                continue
+            if threshold is not None and not rule.severity.at_least(threshold):
+                continue
+            chosen.append(rule)
+        suite = Suite(name=self.name, description=self.description, defaults=self.defaults)
+        for rule in chosen:
+            suite._rules.append(rule)
+            suite._ids[rule.rule_id] = rule
+        return suite
