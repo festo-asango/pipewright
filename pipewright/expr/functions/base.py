@@ -292,3 +292,54 @@ def same_as_first(arg_types: Sequence[DataType]) -> DataType:
 
 
 _NUMERIC_TYPES = frozenset({DataType.BOOL, DataType.INT, DataType.DECIMAL, DataType.FLOAT})
+
+
+def unify(a: DataType, b: DataType) -> DataType:
+    """Type of a value that may come from either type.
+
+    Unlike :func:`~pipewright.core.types.common_supertype` (which widens
+    mismatched scalars to ``string`` for storage), unrelated types give
+    ``any`` so that later checks do not report errors that depend on which
+    branch was taken.
+    """
+    if a is b or b is DataType.NULL:
+        return a
+    if a is DataType.NULL:
+        return b
+    if a in _NUMERIC_TYPES and b in _NUMERIC_TYPES or {a, b} == {DataType.DATE, DataType.DATETIME}:
+        return common_supertype(a, b)
+    return DataType.ANY
+
+
+def common_type(arg_types: Sequence[DataType]) -> DataType:
+    """Type unifying all arguments (``coalesce``, ``greatest`` ...)."""
+    result = DataType.NULL
+    for dtype in arg_types:
+        result = unify(result, dtype)
+    return result
+
+
+def common_from(start: int) -> Callable[[Sequence[DataType]], DataType]:
+    """Common supertype of the arguments from position ``start`` onwards."""
+
+    def rule(arg_types: Sequence[DataType]) -> DataType:
+        return common_type(arg_types[start:])
+
+    return rule
+
+
+def numeric_result(arg_types: Sequence[DataType]) -> DataType:
+    """INT stays INT, DECIMAL stays DECIMAL, anything else becomes FLOAT."""
+    first = arg_types[0] if arg_types else DataType.ANY
+    if first in (DataType.INT, DataType.BOOL):
+        return DataType.INT
+    if first in (DataType.DECIMAL, DataType.ANY):
+        return first
+    return DataType.FLOAT
+
+
+def constant_string(args: list[Any], index: int) -> str | None:
+    """The constant string at ``index`` for validators, or ``None`` if unknown/absent."""
+    if index < len(args) and isinstance(args[index], str):
+        return args[index]
+    return None
