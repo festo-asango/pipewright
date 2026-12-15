@@ -149,3 +149,64 @@ class Scope:
             message = with_hint(f"table {qualifier!r} has no column {name!r}", hint and f"{qualifier}.{hint}")
             raise QueryError(message, source=self.source, position=ref.pos)
         return None
+
+    def _unknown(self, ref: ColumnRef) -> QueryError:
+        candidates: list[str] = []
+        scope: Scope | None = self
+        while scope is not None:
+            candidates.extend(c.name for c in scope.columns if not c.hidden)
+            scope = scope.parent
+        if ref.qualifier is not None:
+            known = self._all_tables()
+            if ref.qualifier not in known:
+                return self._missing_table(ref.qualifier, known, ref.pos)
+        hint = suggest(ref.name, candidates)
+        message = with_hint(f"unknown column {ref.to_sql()}", hint and repr(hint))
+        return QueryError(message, source=self.source, position=ref.pos)
+
+    def _missing_table(self, qualifier: str, known: list[str], position: int) -> QueryError:
+        hint = suggest(qualifier, known)
+        message = with_hint(f"missing FROM-clause entry for table {qualifier!r}", hint and repr(hint))
+        return QueryError(message, source=self.source, position=position)
+
+    def _all_tables(self) -> list[str]:
+        tables: list[str] = []
+        scope: Scope | None = self
+        while scope is not None:
+            tables.extend(scope.tables())
+            scope = scope.parent
+        return tables
+
+    # -- star expansion -----------------------------------------------------------
+
+    def star(self, qualifier: str | None = None, *, position: int = -1) -> list[tuple[Expr, str]]:
+        """Expressions and names selected by ``*`` or ``qualifier.*``.
+
+        ``*`` lists the merged ``USING`` columns first, then every column that
+        is not hidden; ``t.*`` lists all columns qualified by ``t``.
+        """
+        if qualifier is None:
+            merged = [(expr, name) for name, expr in self.using.items()]
+            return merged + [(self.ref(i), c.name) for i, c in enumerate(self.columns) if not c.hidden]
+        for exact in (True, False):
+            matches = [i for i, c in enumerate(self.columns) if _matches(c.table, qualifier, exact)]
+            if matches:
+                return [(self.ref(i), self.columns[i].name) for i in matches]
+        raise self._missing_table(qualifier, self.tables(), position)
+
+    @classmethod
+    def merge(cls, left: "Scope", right: "Scope", parent: "Scope | None", hidden: Iterable[int] = ()) -> "Scope":
+        """Scope of a join: left columns, then right columns.
+
+        ``hidden`` lists positions (in the combined layout) that ``*`` skips,
+        such as the duplicate side of a ``USING`` column.
+        """
+        hide = set(hidden)
+        columns = [
+            dataclasses.replace(column, hidden=column.hidden or index in hide)
+            for index, column in enumerate([*left.columns, *right.columns])
+        ]
+        using = dict(left.using)
+        for name, expr in right.using.items():
+            using.setdefault(name, shift_inputs(expr, len(left.columns)))
+        return cls(columns, parent, using=using, source=left.source or right.source)
