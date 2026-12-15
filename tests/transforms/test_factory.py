@@ -11,3 +11,17 @@ def test_build_transform_from_mapping_and_aliases():
     assert nested.mode == "drop"
     table = Table.from_rows([{"x": 1}, {"x": 2}])
     assert step.apply(table).column("x") == [2]
+
+
+def test_custom_transforms_register_in_a_snapshot():
+    with TRANSFORMS.snapshot():
+
+        @TRANSFORMS.register
+        class Double(TableTransform):
+            name = "double_rows"
+
+            def process(self, table: Table, ctx: Any = None) -> Table:
+                return table.concat(table)
+
+        assert build_transform("double_rows").apply(Table.from_rows([{"a": 1}])).num_rows == 2
+    assert "double_rows" not in TRANSFORMS
