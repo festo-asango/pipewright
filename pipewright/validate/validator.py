@@ -117,3 +117,21 @@ class Validator:
             passed=report.passed,
             summary=summary,
         )
+
+
+def validate(
+    table: Table,
+    rules: Suite | Iterable[RuleLike] | Mapping[str, Any],
+    *,
+    fail_on: str = "never",
+    ctx: Any = None,
+    dataset: str | None = None,
+) -> ValidationReport:
+    """One-shot validation; by default only reports (``fail_on="never"``)."""
+    return Validator(rules, fail_on=fail_on, dataset=dataset).validate(table, ctx)
+
+
+def check(table: Table, rule: RuleLike) -> CheckResult:
+    """Run a single rule (or rule configuration) against ``table``."""
+    suite = as_suite([rule])
+    return next(iter(suite)).check(table)
