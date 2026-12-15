@@ -304,3 +304,62 @@ class Pipeline:
         )
         self.add_step(step)
         return StepHandle(self, step.id)
+
+    def source(self, step_id: str, type: str, **kwargs: Any) -> StepHandle:
+        """Add a source step reading with component ``type``."""
+        return self.add(StepKind.SOURCE, step_id, type, **kwargs)
+
+    def transform(self, step_id: str, type: str, **kwargs: Any) -> StepHandle:
+        """Add a transform step; give ``input=`` or ``inputs=``."""
+        return self.add(StepKind.TRANSFORM, step_id, type, **kwargs)
+
+    def sink(self, step_id: str, type: str, **kwargs: Any) -> StepHandle:
+        """Add a sink step writing its input with component ``type``."""
+        return self.add(StepKind.SINK, step_id, type, **kwargs)
+
+    def validate(self, step_id: str, type: str = "validate", **kwargs: Any) -> StepHandle:
+        """Add a validation step (a validating transform or a rule name)."""
+        return self.add(StepKind.VALIDATE, step_id, type, **kwargs)
+
+    def custom(self, step_id: str, function: Callable[..., Any] | str, **kwargs: Any) -> StepHandle:
+        """Add a step running a Python function (or a registered/importable function name)."""
+        if isinstance(function, str):
+            resolve_function(function, step=step_id)
+            return self.add(StepKind.CUSTOM, step_id, function, **kwargs)
+        if isinstance(function, StepFunction):
+            return self.add_function(function, step_id, **kwargs)
+        return self.add(StepKind.CUSTOM, step_id, function=function, **kwargs)
+
+    def add_function(self, function: StepFunction | Callable[..., Any], step_id: str | None = None, **kwargs: Any) -> StepHandle:
+        """Add a :class:`StepFunction` using its decorator settings as defaults."""
+        wrapped = function if isinstance(function, StepFunction) else StepFunction(function)
+        if "input" in kwargs:
+            if "inputs" in kwargs:
+                raise ConfigError("pass either input= or inputs=, not both")
+            kwargs["inputs"] = kwargs.pop("input")
+        if "when" in kwargs:
+            kwargs["condition"] = kwargs.pop("when")
+        settings = {k: kwargs.pop(k) for k in list(kwargs) if k in _STEP_SETTINGS or k in ("inputs", "options")}
+        if kwargs:
+            settings["options"] = {**dict(settings.get("options") or {}), **kwargs}
+        step = wrapped.to_step(step_id, **settings)
+        self.add_step(step)
+        return StepHandle(self, step.id)
+
+    def step(self, fn: Callable[..., Any] | None = None, **settings: Any) -> Any:
+        """Decorator adding a function as a custom step of this pipeline.
+
+        ``@p.step`` uses the function name as step id; ``@p.step(id=...,
+        input="raw", retry=2)`` passes settings.  The decorated name is bound
+        to the resulting :class:`StepFunction`.
+        """
+        step_id = settings.pop("id", None)
+
+        def decorate(func: Callable[..., Any]) -> StepFunction:
+            wrapped = func if isinstance(func, StepFunction) else StepFunction(func)
+            self.add_function(wrapped, step_id, **settings)
+            return wrapped
+
+        return decorate(fn) if fn is not None else decorate
+
+    # -- parameters ---------------------------------------------------------
