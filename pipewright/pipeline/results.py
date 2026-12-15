@@ -158,3 +158,7 @@ class StepResult:
         elif self.reason:
             text += f" ({self.reason})"
         return text
+
+
+def _fmt(seconds: float) -> str:
+    return format_duration(_dt.timedelta(seconds=seconds))
