@@ -207,3 +207,84 @@ def slugify(text: str, *, separator: str = "-", max_length: int | None = None, l
         if separator:
             slug = slug.rstrip(separator)
     return slug
+
+
+def truncate(text: str, width: int, *, ellipsis: str = "…", position: str = "end", word_boundary: bool = False) -> str:
+    """Shorten ``text`` to at most ``width`` characters including ``ellipsis``.
+
+    ``position`` chooses where text is removed: ``"end"`` (default),
+    ``"start"`` or ``"middle"``.  With ``word_boundary`` an end truncation
+    backs up to the last whitespace so that words are not cut in half.
+    """
+    if width < 0:
+        raise ConfigError("truncate width must be non-negative", details={"width": width})
+    if len(text) <= width:
+        return text
+    if width <= len(ellipsis):
+        return ellipsis[:width]
+    keep = width - len(ellipsis)
+    if position == "end":
+        head = text[:keep]
+        if word_boundary:
+            space = head.rstrip().rfind(" ")
+            if space > 0 and not text[keep : keep + 1].isspace():
+                head = head[:space]
+        return head.rstrip() + ellipsis
+    if position == "start":
+        return ellipsis + text[len(text) - keep :].lstrip()
+    if position == "middle":
+        left = (keep + 1) // 2
+        right = keep - left
+        tail = text[len(text) - right :] if right else ""
+        return text[:left] + ellipsis + tail
+    raise ConfigError(f"unknown truncate position {position!r}; expected 'end', 'start' or 'middle'", details={"position": position})
+
+
+def wrap(text: str, width: int = 70, *, indent: str = "", subsequent_indent: str | None = None, break_long_words: bool = True,
+         preserve_paragraphs: bool = True, measure: Callable[[str], int] = len) -> str:
+    """Greedy word wrap with first-line and hanging indentation.
+
+    Paragraphs (separated by blank lines) are wrapped independently and the
+    blank lines kept when ``preserve_paragraphs`` is true; otherwise the text
+    is treated as a single paragraph.  ``measure`` computes the display width
+    of a string, which lets callers plug in an ANSI- or wide-character-aware
+    width function.
+    """
+    if subsequent_indent is None:
+        subsequent_indent = indent
+    if width <= max(measure(indent), measure(subsequent_indent)):
+        raise ConfigError("wrap width must be larger than the indentation", details={"width": width, "indent": indent})
+    paragraphs = re.split(r"\n\s*\n", text) if preserve_paragraphs else [text]
+    return "\n\n".join("\n".join(_wrap_paragraph(p.split(), width, indent, subsequent_indent, break_long_words, measure)) for p in paragraphs)
+
+
+def _wrap_paragraph(words: list[str], width: int, indent: str, subsequent_indent: str, break_long_words: bool,
+                    measure: Callable[[str], int]) -> list[str]:
+    lines: list[str] = []
+    prefix = indent
+    current: list[str] = []
+    used = measure(prefix)
+    pending = list(reversed(words))
+    while pending:
+        word = pending.pop()
+        size = measure(word)
+        gap = 1 if current else 0
+        if used + gap + size <= width:
+            current.append(word)
+            used += gap + size
+            continue
+        if current:
+            lines.append(prefix + " ".join(current))
+            prefix, current = subsequent_indent, []
+            used = measure(prefix)
+            pending.append(word)
+            continue
+        head, tail = _split_to_width(word, width - used, measure) if break_long_words else (word, "")
+        lines.append(prefix + head)
+        prefix = subsequent_indent
+        used = measure(prefix)
+        if tail:
+            pending.append(tail)
+    if current or not lines:
+        lines.append(prefix + " ".join(current))
+    return lines
