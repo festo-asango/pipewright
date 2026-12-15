@@ -61,3 +61,111 @@ def _bar(cells: float, unicode: bool, fill: str | None = None) -> str:
 
 def _legend(names: Sequence[str], symbols: Sequence[str]) -> str:
     return "  ".join(f"{symbol} {name}" for name, symbol in zip(names, symbols))
+
+
+def hbar(
+    labels: Sequence[Any],
+    values: Sequence[Any],
+    *,
+    width: int = 60,
+    unicode: bool = True,
+    show_values: bool = True,
+    formatter: Formatter | None = None,
+    sort: bool = False,
+    max_label: int = 24,
+) -> str:
+    """Horizontal bar chart, one row per label.
+
+    Negative values extend left of a zero axis.  ``sort=True`` orders rows
+    by descending value.  ``width`` is the total width in cells.
+    """
+    numbers = _numbers(values)
+    if len(labels) != len(numbers):
+        raise ConfigError(f"{len(labels)} labels for {len(numbers)} values")
+    rows = list(zip([str(label) for label in labels], numbers))
+    if sort:
+        rows.sort(key=lambda pair: -math.inf if pair[1] is None else pair[1], reverse=True)
+    fmt = formatter or _default_formatter
+    texts = [fmt(v) if v is not None else "" for _, v in rows] if show_values else ["" for _ in rows]
+    label_width = min(max((display_width(label) for label, _ in rows), default=0), max_label)
+    value_width = max((display_width(t) for t in texts), default=0)
+    area = max(4, width - label_width - value_width - 3)
+    present = [v for _, v in rows if v is not None]
+    low = min(present + [0.0])
+    high = max(present + [0.0])
+    span = (high - low) or 1.0
+    left = int(round(area * (-low) / span))
+    axis = "│" if unicode else "|"
+    lines = []
+    for (label, value), text in zip(rows, texts):
+        head = pad(truncate(label, label_width), label_width)
+        if value is None:
+            lines.append(f"{head} {' ' * left}{axis}")
+            continue
+        cells = abs(value) / span * area
+        suffix = f" {text}" if text else ""
+        if value < 0:
+            bar = pad(("█" if unicode else "#") * int(round(cells)), left, Alignment.RIGHT)
+            lines.append(f"{head} {bar}{axis}{suffix}".rstrip())
+        else:
+            lines.append(f"{head} {' ' * left}{axis}{_bar(cells, unicode)}{suffix}".rstrip())
+    return "\n".join(lines)
+
+
+def grouped_hbar(
+    categories: Sequence[Any],
+    series: Mapping[str, Sequence[Any]],
+    *,
+    stacked: bool = False,
+    width: int = 60,
+    unicode: bool = True,
+    formatter: Formatter | None = None,
+    max_label: int = 24,
+) -> str:
+    """Horizontal bars for several series: one row per series and category, or one stacked row per category.
+
+    Series are distinguished by fill pattern and a legend line.  Values
+    must be non-negative.
+    """
+    names = list(series)
+    if not names:
+        raise ConfigError("grouped bar chart needs at least one series")
+    fills = _FILLS[unicode]
+    if len(names) > len(fills):
+        raise ConfigError(f"at most {len(fills)} series can be told apart in a text chart", details={"series": names})
+    data = {name: _numbers(series[name]) for name in names}
+    for name, values in data.items():
+        if len(values) != len(categories):
+            raise ConfigError(f"series {name!r} has {len(values)} values for {len(categories)} categories")
+        if any(v is not None and v < 0 for v in values):
+            raise ConfigError("grouped text bars do not support negative values; use hbar")
+    fmt = formatter or _default_formatter
+    labels = [str(c) for c in categories]
+    label_width = min(max((display_width(c) for c in labels), default=0), max_label)
+    if stacked:
+        totals = [sum(data[n][i] or 0.0 for n in names) for i in range(len(labels))]
+        texts = [fmt(t) for t in totals]
+        peak = max(totals + [0.0]) or 1.0
+    else:
+        texts = [fmt(v) if v is not None else "" for n in names for v in data[n]]
+        peak = max([v for n in names for v in data[n] if v is not None] + [0.0]) or 1.0
+    value_width = max((display_width(t) for t in texts), default=0)
+    area = max(4, width - label_width - value_width - 3)
+    axis = "│" if unicode else "|"
+    lines = []
+    for index, label in enumerate(labels):
+        head = pad(truncate(label, label_width), label_width)
+        if stacked:
+            bar = ""
+            for name, fill in zip(names, fills):
+                bar += fill * int(round((data[name][index] or 0.0) / peak * area))
+            lines.append(f"{head} {axis}{bar} {fmt(totals[index])}".rstrip())
+            continue
+        for offset, (name, fill) in enumerate(zip(names, fills)):
+            value = data[name][index]
+            prefix = head if offset == 0 else " " * label_width
+            bar = _bar(value / peak * area, unicode, fill) if value is not None else ""
+            text = f" {fmt(value)}" if value is not None else ""
+            lines.append(f"{prefix} {axis}{bar}{text}".rstrip())
+    lines.append(" " * (label_width + 1) + _legend(names, fills))
+    return "\n".join(lines)
