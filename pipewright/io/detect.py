@@ -136,3 +136,70 @@ def sniff_file_format(path: Path) -> str | None:
         except (ConnectorError, OSError, EOFError):
             return None
     return sniff_format(head)
+
+
+def detect_format(path: Any, *, for_writing: bool = False) -> str:
+    """Determine the format name for ``path``.
+
+    Raises :class:`ConnectorError` when the format cannot be determined; pass
+    ``format=...`` explicitly in that case.
+    """
+    if is_url(path):
+        return "http"
+    if isinstance(path, (list, tuple)):
+        if not path:
+            raise ConfigError("cannot detect the format of an empty path list")
+        formats = {detect_format(item, for_writing=for_writing) for item in path}
+        if len(formats) > 1:
+            raise ConnectorError(f"paths mix several formats: {', '.join(sorted(formats))}")
+        return formats.pop()
+    raw = os.fspath(path)
+    fmt = format_from_extension(raw)
+    if fmt is not None:
+        return fmt
+    candidate = Path(raw).expanduser()
+    if not for_writing:
+        if has_glob(raw):
+            files = [Path(m) for m in glob.glob(str(candidate), recursive=True) if Path(m).is_file()]
+            if files:
+                return detect_format(sorted(files, key=natural_key)[0])
+        elif is_partitioned_dir(candidate):
+            return "partitioned"
+        elif candidate.is_file():
+            sniffed = sniff_file_format(candidate)
+            if sniffed is not None:
+                return sniffed
+    elif candidate.is_dir() or raw.endswith(("/", os.sep)):
+        return "partitioned"
+    raise ConnectorError(
+        f"cannot determine the format of {raw!r}; pass format=... explicitly",
+        details={"path": raw, "known_extensions": sorted(extension_map())},
+    )
+
+
+def _instantiate(registry: Any, kind: str, fmt: str, path: Any, options: dict[str, Any]) -> Any:
+    try:
+        cls = registry.get(fmt)
+    except NotFoundError as exc:
+        raise ConnectorError(f"no {kind} for format {fmt!r}: {exc.message}", details={"format": fmt}) from exc
+    option = getattr(cls, "path_option", "path")
+    if path is not None:
+        if option in options:
+            raise ConfigError(f"{kind} path given twice (as argument and as option {option!r})")
+        options = {option: path, **options}
+    return cls.from_options(options)
+
+
+def open_source(path: Any = None, format: str | None = None, **options: Any) -> Source:
+    """Create a source for ``path``, choosing the connector by format.
+
+    ``open_source("sales.csv.gz", delimiter=";")`` returns a configured
+    :class:`~pipewright.io.csv_source.CsvSource`; other keyword arguments are
+    connector options.  Connectors without a path (``memory``, ``inline``)
+    need ``format``.
+    """
+    if format is None:
+        if path is None:
+            raise ConfigError("open_source needs a path or an explicit format")
+        format = detect_format(path)
+    return _instantiate(SOURCES, "source", format, path, dict(options))
