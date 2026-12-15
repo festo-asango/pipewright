@@ -203,3 +203,87 @@ class ColumnProfile:
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ConfigError(f"invalid column profile: {exc}", details={"column": data.get("name")}) from exc
+
+
+@dataclasses.dataclass
+class TableProfile:
+    """Profiles of every column of a table plus table-level facts."""
+
+    row_count: int
+    columns: dict[str, ColumnProfile]
+    name: str | None = None
+    profiled_rows: int | None = None
+    created_at: _dt.datetime = dataclasses.field(default_factory=lambda: _dt.datetime.now(tz=_dt.timezone.utc))
+
+    def column(self, name: str) -> ColumnProfile:
+        try:
+            return self.columns[name]
+        except KeyError:
+            raise ColumnNotFoundError(name, self.columns) from None
+
+    __getitem__ = column
+
+    def __iter__(self) -> Any:
+        return iter(self.columns.values())
+
+    def __len__(self) -> int:
+        return len(self.columns)
+
+    @property
+    def column_names(self) -> list[str]:
+        return list(self.columns)
+
+    @property
+    def schema_types(self) -> dict[str, str]:
+        return {name: profile.dtype for name, profile in self.columns.items()}
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "row_count": self.row_count,
+            "profiled_rows": self.profiled_rows,
+            "created_at": self.created_at.isoformat(),
+            "columns": [profile.to_dict() for profile in self.columns.values()],
+        }
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        return json.dumps(self.to_dict(), indent=indent)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "TableProfile":
+        try:
+            columns = [ColumnProfile.from_dict(c) for c in data["columns"]]
+            created = data.get("created_at")
+            return cls(
+                row_count=int(data["row_count"]),
+                columns={c.name: c for c in columns},
+                name=data.get("name"),
+                profiled_rows=data.get("profiled_rows"),
+                created_at=_dt.datetime.fromisoformat(created) if created else _dt.datetime.now(tz=_dt.timezone.utc),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ConfigError(f"invalid table profile: {exc}") from exc
+
+    @classmethod
+    def from_json(cls, text: str) -> "TableProfile":
+        try:
+            return cls.from_dict(json.loads(text))
+        except json.JSONDecodeError as exc:
+            raise ConfigError(f"invalid table profile JSON: {exc.msg}") from exc
+
+    def to_text(self) -> str:
+        """Compact overview: one line per column."""
+        title = f"profile of {self.name}" if self.name else "table profile"
+        sampled = f", {self.profiled_rows} profiled" if self.profiled_rows not in (None, self.row_count) else ""
+        lines = [f"{title}: {self.row_count} rows{sampled}, {len(self.columns)} columns"]
+        width = max((len(n) for n in self.columns), default=0)
+        for profile in self.columns.values():
+            parts = [f"{profile.dtype:<8}", f"nulls {profile.null_ratio:6.1%}", f"distinct {profile.distinct:>6}"]
+            if profile.is_numeric:
+                parts.append(f"mean {profile.mean:.4g} std {profile.std or 0:.4g}")
+            if profile.min is not None:
+                parts.append(f"range {format_value(profile.min, 20)} .. {format_value(profile.max, 20)}")
+            if profile.patterns:
+                parts.append(f"pattern {profile.patterns[0][0]!r}")
+            lines.append(f"  {profile.name.ljust(width)}  " + "  ".join(parts))
+        return "\n".join(lines)
