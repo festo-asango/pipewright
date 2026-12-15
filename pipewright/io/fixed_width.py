@@ -243,3 +243,119 @@ class FixedWidthSource(FileSource):
         if explicit is not None and table.schema != explicit:
             return table.with_schema(explicit)
         return table
+
+
+def _align(text: str, width: int, align: str, fill: str) -> str:
+    if align == "right":
+        return text.rjust(width, fill)
+    if align == "center":
+        return text.center(width, fill)
+    return text.ljust(width, fill)
+
+
+@SINKS.register(aliases=("fwf", "fixed"))
+class FixedWidthSink(FileSink):
+    """Write fixed-width text.
+
+    Without ``columns``/``widths`` each column is as wide as its longest
+    value or header.  ``align`` is ``auto`` (numbers right, text left), a
+    single alignment, or a mapping per column.  ``separator`` is inserted
+    between columns; ``overflow`` decides whether too-long values are
+    ``truncate``-d or raise (``error``).  Value rendering follows ``null``,
+    ``float_format`` and the date format options.
+    """
+
+    name = "fixed_width"
+    newline = None
+
+    def __init__(
+        self,
+        path: Any,
+        *,
+        columns: Sequence[Any] | None = None,
+        widths: Sequence[int] | None = None,
+        header: bool = True,
+        align: str | Mapping[str, str] = "auto",
+        fill: str = " ",
+        separator: str = "",
+        overflow: str = "error",
+        null: str = "",
+        float_format: str | None = None,
+        date_format: str | None = None,
+        datetime_format: str | None = None,
+        **options: Any,
+    ) -> None:
+        super().__init__(path, **options)
+        if columns is not None and widths is not None:
+            raise ConfigError("give either 'columns' or 'widths', not both")
+        self.column_specs = columns
+        self.widths = list(widths) if widths is not None else None
+        self.header = bool(header)
+        if isinstance(align, str) and align not in (*_ALIGNMENTS, "auto"):
+            raise ConfigError(f"invalid align {align!r}")
+        self.align = align
+        if len(fill) != 1:
+            raise ConfigError("fill must be a single character")
+        self.fill = fill
+        self.separator = separator
+        self.overflow = check_choice("overflow", overflow, ("error", "truncate"))
+        self.text_format = TextFormat(null=null, float_format=float_format, date_format=date_format, datetime_format=datetime_format)
+
+    def layout(self, table: Table, cells: list[list[str]]) -> list[ColumnSpec]:
+        """Column specs for ``table`` (explicit, from widths, or measured)."""
+        if self.column_specs is not None:
+            specs = parse_specs(self.column_specs) or []
+            missing = [spec.name for spec in specs if spec.name not in table.schema]
+            if missing:
+                raise ConnectorError(f"fixed-width layout names unknown columns: {', '.join(missing)}")
+            return specs
+        names = table.columns
+        if self.widths is not None:
+            if len(self.widths) != len(names):
+                raise ConfigError(f"{len(self.widths)} widths given for {len(names)} columns")
+            measured = self.widths
+        else:
+            measured = [
+                max([len(name) if self.header else 1] + [len(row[index]) for row in cells])
+                for index, name in enumerate(names)
+            ]
+        specs, start = [], 0
+        for name, width in zip(names, measured):
+            specs.append(ColumnSpec(name, start, width))
+            start += width + len(self.separator)
+        return specs
+
+    def _alignment(self, spec: ColumnSpec, dtype: DataType) -> str:
+        if spec.align:
+            return spec.align
+        if isinstance(self.align, Mapping):
+            return self.align.get(spec.name, "right" if dtype.is_numeric else "left")
+        if self.align == "auto":
+            return "right" if dtype.is_numeric else "left"
+        return self.align
+
+    def _render(self, values: Iterable[tuple[ColumnSpec, str, str]]) -> str:
+        line = ""
+        for spec, text, align in values:
+            if len(text) > spec.width:
+                if self.overflow == "error":
+                    raise ConnectorError(
+                        f"value {text!r} is wider than column {spec.name!r} ({spec.width}); set overflow='truncate'",
+                        details={"column": spec.name, "width": spec.width},
+                    )
+                text = text[: spec.width]
+            if len(line) < spec.start:
+                line = line.ljust(spec.start, self.fill) if self.column_specs is not None else line + self.separator
+            line += _align(text, spec.width, align, self.fill)
+        return line.rstrip() if self.fill == " " else line
+
+    def write_stream(self, stream: TextIO, table: Table, *, appending: bool) -> None:
+        names = table.columns
+        cells = [[self.text_format.format(row[name]) for name in names] for row in table.rows]
+        specs = self.layout(table, cells)
+        index = {name: position for position, name in enumerate(names)}
+        aligns = [self._alignment(spec, table.schema.field(spec.name).dtype) for spec in specs]
+        if self.header and not appending:
+            stream.write(self._render((spec, spec.name, "left") for spec in specs) + "\n")
+        for row in cells:
+            stream.write(self._render((spec, row[index[spec.name]], align) for spec, align in zip(specs, aligns)) + "\n")
