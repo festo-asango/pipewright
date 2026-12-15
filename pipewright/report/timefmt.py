@@ -190,3 +190,42 @@ def format_duration(value: Any, style: str = "compact", *, max_units: int = 2, p
         return f"{sign}{text}s"
     parts = [f"{count}{short}" for short, _, count in _split(round(total)) if count]
     return sign + " ".join(parts[:max_units])
+
+
+def _clock_duration(total: float) -> str:
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    whole = int(secs)
+    fraction = secs - whole
+    seconds_text = f"{whole:02d}"
+    if fraction >= 0.0005:
+        seconds_text += f"{fraction:.3f}"[1:]
+    if days:
+        return f"{int(days)}d {int(hours):02d}:{int(minutes):02d}:{seconds_text}"
+    return f"{int(hours)}:{int(minutes):02d}:{seconds_text}"
+
+
+def _long_duration(total: float, max_units: int) -> str:
+    if total < 1:
+        millis = round(total * 1000)
+        return f"{millis} millisecond{'s' if millis != 1 else ''}"
+    parts = [f"{count} {long}{'s' if count != 1 else ''}" for _, long, count in _split(round(total)) if count]
+    return ", ".join(parts[:max_units])
+
+
+def _iso_duration(total: float) -> str:
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    out = "P"
+    if days:
+        out += f"{int(days)}D"
+    clock = ""
+    if hours:
+        clock += f"{int(hours)}H"
+    if minutes:
+        clock += f"{int(minutes)}M"
+    if secs or not (days or clock):
+        clock += (f"{secs:.3f}".rstrip("0").rstrip(".") if secs % 1 else str(int(secs))) + "S"
+    return out + ("T" + clock if clock else "")
