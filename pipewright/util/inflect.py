@@ -136,3 +136,17 @@ def singularize(word: str) -> str:
             result += "e"
         return head + (result.upper() if tail.isupper() and len(tail) > 1 else result)
     return word
+
+
+def plural_phrase(count: int | float, word: str, *, plural: str | None = None, thousands: bool = True) -> str:
+    """Format a count with a correctly inflected noun: ``plural_phrase(3, "row")`` -> ``"3 rows"``.
+
+    ``plural`` overrides the computed plural form; ``thousands`` inserts
+    thousands separators into integer counts.
+    """
+    if isinstance(count, int) and thousands:
+        number = f"{count:,}"
+    else:
+        number = f"{count:g}" if isinstance(count, float) else str(count)
+    noun = word if abs(count) == 1 else (plural or pluralize(word))
+    return f"{number} {noun}"
