@@ -40,3 +40,13 @@ __all__ = [
     "render_plan",
     "sql_function",
 ]
+
+
+def query(sql: str, tables: Mapping[str, Table] | None = None, params: Any = None) -> Table:
+    """Run one query over ``tables`` (a mapping of name to table)."""
+    return Database(tables).query(sql, params)
+
+
+def explain(sql: str, tables: Mapping[str, Table] | None = None, params: Any = None) -> str:
+    """Describe the optimized plan of ``sql`` over ``tables`` as indented text."""
+    return Database(tables).explain(sql, params)
