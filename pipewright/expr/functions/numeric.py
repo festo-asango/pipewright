@@ -134,3 +134,65 @@ def log10(x: Any) -> float | None:
     """Base-10 logarithm; null for non-positive input."""
     value = _number(x, "log10")
     return math.log10(value) if value > 0 else None
+
+
+@scalar("sign", "x:number", returns=DataType.INT, category="math")
+def sign(x: Any) -> int:
+    """-1, 0 or 1 according to the sign of ``x``."""
+    value = _number(x, "sign")
+    return (value > 0) - (value < 0)
+
+
+@scalar("mod", "a:number", "b:number", returns=common_type, category="math")
+def mod(a: Any, b: Any) -> Any:
+    """Remainder with the sign of the divisor, like the ``%`` operator; null when ``b`` is 0."""
+    return _mod(_number(a, "mod"), _number(b, "mod"))
+
+
+@scalar("div", "a:number", "b:number", returns=DataType.INT, category="math")
+def div(a: Any, b: Any) -> int | None:
+    """Integer division rounding towards negative infinity; null when ``b`` is 0."""
+    x, y = _number(a, "div"), _number(b, "div")
+    if y == 0:
+        return None
+    if isinstance(x, float) or isinstance(y, float):
+        return int(float(x) // float(y))
+    return int(x // y)
+
+
+def _extreme(values: Sequence[Any], better: Any) -> Any:
+    best = None
+    for value in values:
+        if value is None:
+            continue
+        if best is None or better(value, best):
+            best = value
+    return best
+
+
+@scalar("greatest", "values:any...", returns=common_type, category="math", propagate_nulls=False)
+def greatest(*values: Any) -> Any:
+    """Largest non-null argument (null if all are null)."""
+    if not values:
+        raise ExpressionError("greatest() needs at least one argument")
+    return _extreme(values, gt)
+
+
+@scalar("least", "values:any...", returns=common_type, category="math", propagate_nulls=False)
+def least(*values: Any) -> Any:
+    """Smallest non-null argument (null if all are null)."""
+    if not values:
+        raise ExpressionError("least() needs at least one argument")
+    return _extreme(values, lt)
+
+
+@scalar("clamp", "x:number", "low:number", "high:number", returns=common_type, category="math")
+def clamp(x: Any, low: Any, high: Any) -> Any:
+    """``x`` limited to the inclusive range ``[low, high]``."""
+    if gt(low, high):
+        raise ExpressionError(f"clamp() lower bound {low!r} is greater than upper bound {high!r}")
+    if lt(x, low):
+        return low
+    if gt(x, high):
+        return high
+    return x
