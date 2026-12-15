@@ -291,3 +291,82 @@ class Scheduler:
         for planned in plan.runs:
             records.append(self._dispatch(planned))
         return records
+
+    def run_now(self, job_id: str, *, params: Mapping[str, Any] | None = None) -> ExecutionRecord:
+        """Run a job immediately, outside its schedule (still overlap-limited)."""
+        job = self.store.get(job_id)
+        if params:
+            job = job.replace(params={**job.params, **params})
+        return self._dispatch(PlannedRun(job, self.clock.now(), "manual"))
+
+    # -- dispatch ------------------------------------------------------------------------
+
+    def _record_missed(self, job: Job, fire: _dt.datetime, reason: str) -> ExecutionRecord:
+        record = ExecutionRecord(job_id=job.id, scheduled_for=fire, status=RunStatus.MISSED, trigger="schedule")
+        record.details["reason"] = reason
+        self.history.add(record)
+        self._update_state(job.id, lambda state: state.record_result(RunStatus.MISSED, None, f"missed: {reason}"))
+        self._publish("job.missed", {**self._job_payload(job), "scheduled_for": _iso(fire), "reason": reason})
+        return record
+
+    def _dispatch(self, planned: PlannedRun) -> ExecutionRecord:
+        job = planned.job
+        record = ExecutionRecord(job_id=job.id, scheduled_for=planned.fire_time, trigger=planned.trigger)
+        with self._lock:
+            busy = self._running[job.id] >= job.max_concurrent
+            if busy and planned.trigger == "catch_up":
+                self._backlog.setdefault(job.id, collections.deque()).append(planned)
+                record.details["queued"] = True
+                return record
+            if not busy:
+                self._running[job.id] += 1
+        if busy:
+            record.status = RunStatus.SKIPPED
+            record.error = f"job already has {job.max_concurrent} run(s) in progress"
+            record.details["reason"] = "overlap"
+            self.history.add(record)
+            self._update_state(job.id, lambda state: state.record_result(RunStatus.SKIPPED, None, record.error))
+            self._publish(
+                "job.missed",
+                {**self._job_payload(job), "scheduled_for": _iso(planned.fire_time), "reason": "overlap"},
+            )
+            return record
+        self.history.add(record)
+        ctx = RunContext(run_id=record.run_id, params=dict(job.params), events=self.events)
+        ctx.state.update({"job_id": job.id, "scheduled_for": planned.fire_time, "trigger": planned.trigger})
+        execution = Execution(job, record, ctx, on_start=self._on_start, on_finish=self._on_finish)
+        try:
+            self.runner.submit(execution)
+        except SchedulerError as exc:
+            with self._lock:
+                self._running[job.id] -= 1
+            record.status = RunStatus.FAILED
+            record.error = f"could not submit run: {exc}"
+            self._on_finish_state(execution)
+        return record
+
+    def _on_start(self, execution: Execution) -> None:
+        record = execution.record
+        self._update_state(record.job_id, lambda state: setattr(state, "last_started", record.started_at))
+        self._publish("job.started", self._run_payload(execution))
+
+    def _on_finish(self, execution: Execution) -> None:
+        job_id = execution.job.id
+        with self._lock:
+            self._running[job_id] -= 1
+            if self._running[job_id] <= 0:
+                del self._running[job_id]
+        self._on_finish_state(execution)
+        record = execution.record
+        payload = {**self._run_payload(execution), "status": record.status.value, "duration": record.duration}
+        if record.status is RunStatus.SUCCESS:
+            self._publish("job.finished", payload)
+        else:
+            self._publish("job.failed", {**payload, "error": record.error})
+        self._drain_backlog(job_id)
+
+    def _on_finish_state(self, execution: Execution) -> None:
+        record = execution.record
+        self._update_state(
+            record.job_id, lambda state: state.record_result(record.status, record.finished_at, record.error)
+        )
