@@ -214,3 +214,90 @@ def glob_to_regex(pattern: str) -> re.Pattern[str]:
             out.append(re.escape(ch))
         i += 1
     return re.compile("".join(out) + r"\Z")
+
+
+def expand_glob(patterns: str | Iterable[str], root: PathLike = ".", *, exclude: Iterable[str] = (), include_hidden: bool = False,
+                include_dirs: bool = False) -> list[Path]:
+    """Find paths under ``root`` matching any of ``patterns``; results are sorted and relative to ``root``.
+
+    Patterns use ``/`` separators.  A path matching an ``exclude`` pattern is
+    dropped, and an excluded directory is not descended into (``"build"``
+    skips the whole tree).  Names starting with ``.`` are skipped unless
+    ``include_hidden`` is set or a pattern names them literally.
+    """
+    root_path = Path(root)
+    patterns = [patterns] if isinstance(patterns, str) else list(patterns)
+    patterns = [p[2:] if p.startswith("./") else p.lstrip("/") for p in patterns]
+    matchers = [(p, glob_to_regex(p)) for p in patterns]
+    excluders = [glob_to_regex(p.rstrip("/")) for p in exclude]
+    found: set[str] = set()
+    for base in sorted({"/".join(_literal_prefix(p)) for p in patterns}):
+        start = root_path / base if base else root_path
+        skip = len(base) + 1 if base else 0
+        for dirpath, dirnames, filenames in os.walk(start):
+            rel_dir = Path(dirpath).relative_to(root_path).as_posix()
+            prefix = "" if rel_dir == "." else rel_dir + "/"
+            kept = []
+            for name in sorted(dirnames):
+                rel = prefix + name
+                if (include_hidden or not name.startswith(".")) and not any(rx.match(rel) for rx in excluders):
+                    kept.append(name)
+                    if include_dirs and any(rx.match(rel) for _, rx in matchers):
+                        found.add(rel)
+            dirnames[:] = kept
+            for name in filenames:
+                rel = prefix + name
+                literal = any(p == rel for p, _ in matchers)
+                hidden = any(part.startswith(".") for part in rel[skip:].split("/"))
+                if (literal or include_hidden or not hidden) and not any(rx.match(rel) for rx in excluders):
+                    if literal or any(rx.match(rel) for _, rx in matchers):
+                        found.add(rel)
+    return [Path(rel) for rel in sorted(found)]
+
+
+def _literal_prefix(pattern: str) -> list[str]:
+    parts = []
+    for part in pattern.split("/")[:-1]:
+        if any(ch in _GLOB_CHARS for ch in part):
+            break
+        parts.append(part)
+    return parts
+
+
+def render_tree(root: PathLike, *, max_depth: int | None = None, exclude: Iterable[str] = (), include_hidden: bool = False,
+                show_size: bool = False) -> str:
+    """Render a directory like the ``tree`` command, directories first, with a summary line."""
+    root_path = Path(root)
+    if not root_path.is_dir():
+        raise ConfigError(f"not a directory: {str(root_path)!r}", details={"path": str(root_path)})
+    excluders = [glob_to_regex(p) for p in exclude]
+    lines = [root_path.name or str(root_path)]
+    counts = {"dirs": 0, "files": 0}
+
+    def visible(child: Path) -> bool:
+        rel = child.relative_to(root_path).as_posix()
+        hidden = child.name.startswith(".") and not include_hidden
+        return not hidden and not any(rx.match(rel) or rx.match(child.name) for rx in excluders)
+
+    def walk(directory: Path, prefix: str, depth: int) -> None:
+        try:
+            children = sorted(filter(visible, directory.iterdir()), key=lambda p: (not p.is_dir(), p.name.lower()))
+        except PermissionError:
+            return
+        for index, child in enumerate(children):
+            last = index == len(children) - 1
+            label = child.name + ("/" if child.is_dir() else "")
+            if show_size and child.is_file():
+                label += f" ({humanize_bytes(child.stat().st_size)})"
+            lines.append(prefix + ("└── " if last else "├── ") + label)
+            if child.is_dir() and not child.is_symlink():
+                counts["dirs"] += 1
+                if max_depth is None or depth + 1 < max_depth:
+                    walk(child, prefix + ("    " if last else "│   "), depth + 1)
+            else:
+                counts["files"] += 1
+
+    walk(root_path, "", 0)
+    dirs, files = counts["dirs"], counts["files"]
+    lines += ["", f"{dirs} director{'y' if dirs == 1 else 'ies'}, {files} file{'' if files == 1 else 's'}"]
+    return "\n".join(lines)
