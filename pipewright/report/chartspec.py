@@ -252,3 +252,51 @@ def histogram_chart(values: Iterable[Any], bins: int | str = "auto", *, name: st
 def pie_chart(labels: Sequence[Any], values: Sequence[Any], *, donut: bool = False, **options: Any) -> ChartSpec:
     """Pie (or donut) chart of parts of a whole."""
     return ChartSpec("pie", [Series("share", list(values))], list(labels), donut=donut, **options)
+
+
+def sparkline_chart(values: Iterable[Any], **options: Any) -> ChartSpec:
+    """A word-sized trend line."""
+    return ChartSpec("sparkline", [Series("trend", list(values))], **options)
+
+
+def chart_from_table(table: Table, kind: str, x: str | None = None, y: str | Sequence[str] | None = None, **options: Any) -> ChartSpec:
+    """Build a chart from table columns.
+
+    ``x`` names the category (or numeric x) column and ``y`` one or more
+    value columns; ``y`` defaults to every numeric column other than ``x``.
+    Histograms and sparklines use the single ``y`` column.
+    """
+    if x is not None and x not in table.schema:
+        table.schema.field(x)  # raises ColumnNotFoundError with a suggestion
+    if y is None:
+        names = [f.name for f in table.schema if f.dtype.is_numeric and f.name != x]
+    else:
+        names = [y] if isinstance(y, str) else list(y)
+    if not names:
+        raise ConfigError("no numeric columns to chart", details={"columns": table.columns})
+    table.schema.require(names)
+    columns = {name: table.column(name) for name in names}
+    kind = kind.lower()
+    if kind in ("histogram", "sparkline"):
+        if len(names) != 1:
+            raise ConfigError(f"{kind} charts use exactly one value column", details={"columns": names})
+        options.setdefault("x_label", names[0])
+        if kind == "histogram":
+            return histogram_chart(columns[names[0]], name=names[0], **options)
+        return sparkline_chart(columns[names[0]], **options)
+    if x is None:
+        raise ConfigError(f"{kind} charts need an x column")
+    xs = table.column(x)
+    options.setdefault("x_label", x)
+    if len(names) == 1:
+        options.setdefault("y_label", names[0])
+    if kind == "bar":
+        return bar_chart(xs, columns, **options)
+    if kind == "line":
+        return line_chart(xs, columns, **options)
+    if kind == "scatter":
+        groups = {name: [(a, b) for a, b in zip(xs, values) if not is_null(a)] for name, values in columns.items()}
+        return scatter_chart(groups, **options)
+    if kind == "pie":
+        return pie_chart(xs, columns[names[0]], **options)
+    raise ConfigError(f"unknown chart kind {kind!r}", details={"available": list(CHART_KINDS)})
