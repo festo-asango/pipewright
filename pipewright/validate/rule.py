@@ -174,3 +174,52 @@ class CheckResult:
             )
         except KeyError as exc:
             raise ConfigError(f"check result is missing field {exc.args[0]!r}") from None
+
+
+class Rule(Configurable, abc.ABC):
+    """Base class of every validation rule.
+
+    Subclasses set ``name`` (the registry key), declare their own options as
+    constructor parameters and forward the common options with ``**common``.
+    They implement :meth:`evaluate`, which receives the table and the indices
+    of the rows selected by ``where``.  Option values are stored as
+    attributes with the same names so :meth:`to_config` can reproduce the
+    configuration.
+    """
+
+    name: ClassVar[str] = ""
+    #: ``"column"`` for rules about specific columns, ``"table"`` otherwise.
+    scope: ClassVar[str] = "column"
+    #: True when ``failing_indices`` identify individually invalid rows.
+    row_level: bool = False
+
+    def __init__(
+        self,
+        *,
+        id: str | None = None,
+        severity: Severity | str = Severity.ERROR,
+        description: str = "",
+        tags: Sequence[str] | str = (),
+        sample_size: int = 5,
+        where: str | None = None,
+    ) -> None:
+        if id is not None and (not isinstance(id, str) or not id.strip()):
+            raise ConfigError(f"{self.type_name}: rule id must be a non-empty string", details={"id": id})
+        self.id = id
+        self.severity = Severity.parse(severity)
+        self.description = str(description)
+        self.tags: tuple[str, ...] = (tags,) if isinstance(tags, str) else tuple(str(t) for t in tags)
+        if not isinstance(sample_size, int) or isinstance(sample_size, bool) or sample_size < 0:
+            raise ConfigError(f"{self.type_name}: sample_size must be a non-negative integer", details={"sample_size": sample_size})
+        self.sample_size = sample_size
+        self.where = where
+        self._where_expr: CompiledExpr | None = None
+        if where is not None:
+            if not isinstance(where, str) or not where.strip():
+                raise ConfigError(f"{self.type_name}: 'where' must be a non-empty expression string")
+            try:
+                self._where_expr = compile_expr(where)
+            except ExpressionError as exc:
+                raise ConfigError(f"{self.type_name}: invalid 'where' expression: {exc}", details={"where": where}) from exc
+
+    # -- configuration ------------------------------------------------------
