@@ -148,3 +148,87 @@ class Contract:
                 raise ConfigError(f"contract {self.dataset!r} constrains unknown column {column!r}")
 
     # -- loading ----------------------------------------------------------
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any], *, origin: str = "<dict>") -> "Contract":
+        """Build a contract from a parsed TOML/JSON document."""
+        if "contract" in data and isinstance(data["contract"], Mapping):
+            data = data["contract"]
+        known = {"dataset", "version", "owner", "description", "schema", "fields", "rules", "sla", "tags", "metadata"}
+        unknown = sorted(set(data) - known)
+        if unknown:
+            raise ConfigError(f"contract in {origin} has unknown key(s): {', '.join(unknown)}",
+                              details={"origin": origin, "unknown": unknown})
+        dataset = data.get("dataset")
+        if not dataset:
+            raise ConfigError(f"contract in {origin} requires 'dataset'", details={"origin": origin})
+        schema_section = data.get("schema", {})
+        if isinstance(schema_section, (list, tuple)):
+            schema_section = {"fields": schema_section}
+        if not isinstance(schema_section, Mapping):
+            raise ConfigError(f"contract 'schema' in {origin} must be a table or a list of fields")
+        field_defs = list(data.get("fields", [])) + list(schema_section.get("fields", []))
+        if not field_defs:
+            raise ConfigError(f"contract {dataset!r} in {origin} declares no fields", details={"origin": origin})
+        fields, constraints = _parse_fields(field_defs, dataset)
+        try:
+            rules = [build_rule(r) for r in data.get("rules", [])]
+        except ConfigError as exc:
+            raise exc.with_details(contract=dataset, origin=origin)
+        return cls(
+            dataset=str(dataset),
+            schema=Schema(fields),
+            version=str(data.get("version", "1.0.0")),
+            owner=data.get("owner"),
+            description=str(data.get("description", "")),
+            strict_schema=bool(schema_section.get("strict", False)),
+            constraints=constraints,
+            rules=rules,
+            sla=ServiceLevel.from_dict(data.get("sla")),
+            tags=[str(t) for t in data.get("tags", [])],
+            metadata=dict(data.get("metadata", {})),
+        )
+
+    @classmethod
+    def load(cls, path: str | os.PathLike[str]) -> "Contract":
+        """Read a contract from a ``.toml`` or ``.json`` file."""
+        return cls.from_dict(load_file(path), origin=os.fspath(path))
+
+    @classmethod
+    def loads(cls, text: str, *, fmt: str = "toml") -> "Contract":
+        return cls.from_dict(loads(text, fmt=fmt, origin=f"<{fmt} string>"), origin=f"<{fmt} string>")
+
+    # -- derived views ------------------------------------------------------
+
+    @property
+    def version_tuple(self) -> tuple[int, int, int]:
+        return parse_version(self.version)
+
+    def field_rules(self) -> list[Rule]:
+        """Rules implied by non-nullable fields and per-field constraints."""
+        rules: list[Rule] = []
+        for field in self.schema:
+            spec = self.constraints.get(field.name, {})
+            severity = spec.get("severity", "error")
+            base = {"column": field.name, "severity": severity, "tags": ["contract"]}
+            if not field.nullable or spec.get("required"):
+                rules.append(build_rule({"type": "not_null", **base}))
+            if spec.get("unique"):
+                rules.append(build_rule({"type": "unique", **base}))
+            low, high = spec.get("min", spec.get("exclusive_min")), spec.get("max", spec.get("exclusive_max"))
+            if low is not None or high is not None:
+                inclusive = {(False, False): "both", (True, False): "max", (False, True): "min", (True, True): "neither"}[
+                    ("exclusive_min" in spec, "exclusive_max" in spec)
+                ]
+                rules.append(build_rule({"type": "range", "min": low, "max": high, "inclusive": inclusive, **base}))
+            allowed = spec.get("allowed", spec.get("enum"))
+            if allowed is not None:
+                rules.append(build_rule({"type": "allowed_values", "values": allowed, **base}))
+            if spec.get("pattern"):
+                rules.append(build_rule({"type": "regex", "pattern": spec["pattern"], **base}))
+            if spec.get("min_length") is not None or spec.get("max_length") is not None:
+                rules.append(build_rule({"type": "length", "min": spec.get("min_length"),
+                                         "max": spec.get("max_length"), **base}))
+            for extra in spec.get("checks", []):
+                rules.append(build_rule({**base, **extra}))
+        return rules
