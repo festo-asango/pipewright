@@ -289,3 +289,95 @@ class AllowedValuesRule(RowRule):
 
     def describe_success(self, checked: int) -> str:
         return f"all values of {self._columns[0]} are allowed"
+
+
+@register_rule("forbidden_values", aliases=("not_in", "disallowed_values"))
+class ForbiddenValuesRule(AllowedValuesRule):
+    """Values must not belong to a fixed set (e.g. placeholder values like ``"N/A"``)."""
+
+    name = "forbidden_values"
+    _negate = True
+
+    def describe_failure(self, failing: int, checked: int) -> str:
+        return f"{failing} of {checked} values of {self._columns[0]} are forbidden"
+
+    def describe_success(self, checked: int) -> str:
+        return f"no forbidden values in {self._columns[0]}"
+
+
+@register_rule("monotonic", aliases=("sorted", "increasing"))
+class MonotonicRule(Rule):
+    """Values never decrease (or never increase) from one row to the next.
+
+    ``strict`` forbids equal neighbours.  Nulls are skipped by default; the
+    comparison is always against the last non-null value, so a single bad row
+    is reported once instead of breaking every following comparison.
+    """
+
+    name = "monotonic"
+    row_level = True
+
+    def __init__(
+        self,
+        column: str,
+        *,
+        direction: str = "increasing",
+        strict: bool = False,
+        ignore_nulls: bool = True,
+        **common: Any,
+    ) -> None:
+        aliases = {"increasing": "increasing", "asc": "increasing", "ascending": "increasing",
+                   "decreasing": "decreasing", "desc": "decreasing", "descending": "decreasing"}
+        if direction not in aliases:
+            raise ConfigError(
+                f"monotonic: direction must be 'increasing' or 'decreasing', got {direction!r}",
+                details={"direction": direction},
+            )
+        self._columns = resolve_columns(column, None, rule=self.name)
+        self.direction = aliases[direction]
+        self.strict = bool(strict)
+        self.ignore_nulls = bool(ignore_nulls)
+        super().__init__(**common)
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        return self._columns
+
+    def _in_order(self, previous: Any, current: Any) -> bool:
+        cmp = compare_values(current, previous)
+        if self.direction == "decreasing":
+            cmp = -cmp
+        return cmp > 0 if self.strict else cmp >= 0
+
+    def evaluate(self, table: Table, indices: Sequence[int]) -> CheckResult:
+        name = self._columns[0]
+        rows = table.rows
+        failing: list[int] = []
+        values: list[Any] = []
+        previous: Any = None
+        have_previous = False
+        for index in indices:
+            value = rows[index][name]
+            if is_null(value):
+                if not self.ignore_nulls:
+                    failing.append(index)
+                    values.append(value)
+                continue
+            if have_previous and not self._in_order(previous, value):
+                failing.append(index)
+                values.append((previous, value))
+                continue
+            previous, have_previous = value, True
+        kind = ("strictly " if self.strict else "") + self.direction
+        checked = len(indices)
+        if failing:
+            examples = ", ".join(
+                f"{format_value(v[0])} -> {format_value(v[1])}" if isinstance(v, tuple) else format_value(v)
+                for v in values[:3]
+            )
+            return self.make_result(
+                False, f"{len(failing)} of {checked} values of {name} break the {kind} order; e.g. {examples}",
+                failing_indices=failing, failing_values=values, observed=len(failing), checked_count=checked,
+                expected=kind,
+            )
+        return self.make_result(True, f"{name} is {kind}", observed=0, checked_count=checked, expected=kind)
