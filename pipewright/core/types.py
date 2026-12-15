@@ -327,3 +327,67 @@ _ISO_DURATION_RE = re.compile(
     r"^(?P<sign>-)?P(?:(?P<weeks>\d+(?:\.\d+)?)W)?(?:(?P<days>\d+(?:\.\d+)?)D)?"
     r"(?:T(?:(?P<hours>\d+(?:\.\d+)?)H)?(?:(?P<minutes>\d+(?:\.\d+)?)M)?(?:(?P<seconds>\d+(?:\.\d+)?)S)?)?$"
 )
+
+
+def _parse_iso_duration(text: str) -> _dt.timedelta | None:
+    match = _ISO_DURATION_RE.match(text.upper())
+    if not match or text.upper() in ("P", "PT", "-P"):
+        return None
+    parts = {k: float(v) for k, v in match.groupdict().items() if v and k != "sign"}
+    delta = _dt.timedelta(**parts)
+    return -delta if match.group("sign") else delta
+
+
+def format_duration(delta: _dt.timedelta) -> str:
+    """Compact human form, e.g. ``1d 2h 3m 4s`` or ``250ms``."""
+    total = delta.total_seconds()
+    sign = "-" if total < 0 else ""
+    total = abs(total)
+    if total < 1:
+        return f"{sign}{total * 1000:.0f}ms"
+    days, rem = divmod(int(total), 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, seconds = divmod(rem, 60)
+    parts = []
+    if days:
+        parts.append(f"{days}d")
+    if hours:
+        parts.append(f"{hours}h")
+    if minutes:
+        parts.append(f"{minutes}m")
+    fraction = total - int(total)
+    if seconds or fraction or not parts:
+        parts.append(f"{seconds + fraction:.3g}s" if fraction else f"{seconds}s")
+    return sign + " ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Coercion
+# ---------------------------------------------------------------------------
+
+
+def coerce(value: Any, dtype: DataType | str, *, strict: bool = False) -> Any:
+    """Convert ``value`` to the canonical Python representation of ``dtype``.
+
+    ``None``, NaN and (for non-string targets) null-like strings become
+    ``None``.  With ``strict=True`` lossy conversions such as ``1.5 -> INT``
+    raise :class:`TypeCoercionError` instead of truncating.
+    """
+    dtype = DataType.parse(dtype)
+    if is_null(value):
+        return None
+    if dtype is DataType.ANY:
+        return value
+    if dtype is DataType.NULL:
+        if isinstance(value, str) and is_null_string(value):
+            return None
+        raise TypeCoercionError(value, "null")
+    if isinstance(value, str) and dtype is not DataType.STRING and is_null_string(value):
+        return None
+    converter = _COERCERS[dtype]
+    try:
+        return converter(value, strict)
+    except TypeCoercionError:
+        raise
+    except (ValueError, TypeError, OverflowError, decimal.InvalidOperation) as exc:
+        raise TypeCoercionError(value, dtype.value, str(exc)) from None
