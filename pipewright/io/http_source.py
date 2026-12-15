@@ -289,3 +289,40 @@ class HttpSource(InheritedOptions, Source):
             return response.body.decode(codec)
         except (UnicodeDecodeError, LookupError) as exc:
             raise ConnectorError(f"cannot decode response from {response.url} as {encoding}: {exc}") from exc
+
+    def _json_rows(self, response: HttpResponse) -> tuple[list[dict[str, Any]], Any]:
+        text = self._text(response)
+        try:
+            document = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ConnectorError(
+                f"invalid JSON from {response.url} at line {exc.lineno}, column {exc.colno}: {exc.msg}",
+                details={"url": response.url},
+            ) from exc
+        rows = extract_records(document, records_path=self.records_path, flatten=self.flatten, sep=self.sep)
+        return rows, document
+
+    def _jsonl_rows(self, response: HttpResponse) -> list[dict[str, Any]]:
+        rows = []
+        for number, line in enumerate(self._text(response).splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ConnectorError(f"invalid JSON line {number} from {response.url}: {exc.msg}", details={"url": response.url, "line": number}) from exc
+            rows.extend(extract_records(value, flatten=self.flatten, sep=self.sep))
+        return rows
+
+    def _next_url(self, response: HttpResponse, document: Any) -> str | None:
+        if self.next_field and isinstance(document, (dict, list)):
+            candidate = get_dotted(document, self.next_field, sep=self.sep, default=None)
+            if isinstance(candidate, str) and candidate.strip():
+                return urllib.parse.urljoin(response.url, candidate.strip())
+        if self.follow_links:
+            link = parse_link_header(response.headers.get("Link")).get("next")
+            if link:
+                return urllib.parse.urljoin(response.url, link)
+        return None
+
+    # -- Source API ------------------------------------------------------------------
