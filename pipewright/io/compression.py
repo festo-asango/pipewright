@@ -223,3 +223,47 @@ class _FinishingWriter(io.BufferedIOBase):
             self._inner.flush()
         for closer in self._closers:
             closer.close()
+
+
+def wrap_binary_writer(raw: BinaryIO, codec: str, *, member_name: str = "data", level: int | None = None) -> BinaryIO:
+    """Wrap an open binary handle so that writes are compressed with ``codec``.
+
+    Closing the returned stream finishes the compressed stream (trailers,
+    zip central directory) without closing ``raw``.
+    """
+    if codec == NONE:
+        return _FinishingWriter(raw, close_inner=False)  # type: ignore[return-value]
+    if codec == GZIP:
+        # mtime=0 keeps output byte-for-byte reproducible.
+        inner: Any = gzip.GzipFile(filename=member_name, fileobj=raw, mode="wb", compresslevel=9 if level is None else level, mtime=0)
+        return _FinishingWriter(inner)  # type: ignore[return-value]
+    if codec == BZ2:
+        return _FinishingWriter(bz2.BZ2File(raw, "wb", compresslevel=9 if level is None else level))  # type: ignore[return-value]
+    if codec == XZ:
+        preset = None if level is None else level
+        return _FinishingWriter(lzma.LZMAFile(raw, "wb", preset=preset))  # type: ignore[return-value]
+    if codec == ZIP:
+        archive = zipfile.ZipFile(raw, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=level)
+        member = archive.open(member_name, "w", force_zip64=True)
+        return _FinishingWriter(member, closers=(archive,))  # type: ignore[return-value]
+    raise ConfigError(f"unsupported compression {codec!r}")
+
+
+def decompress_bytes(data: bytes, codec: str | None = None) -> bytes:
+    """Decompress an in-memory payload; ``None`` sniffs the codec."""
+    codec = sniff_compression(data[:8]) if codec is None else codec
+    try:
+        if codec == NONE:
+            return data
+        if codec == GZIP:
+            return gzip.decompress(data)
+        if codec == BZ2:
+            return bz2.decompress(data)
+        if codec == XZ:
+            return lzma.decompress(data)
+        if codec == ZIP:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                return archive.read(_zip_member_name(archive, None, Path("<memory>")))
+    except (OSError, EOFError, zipfile.BadZipFile, lzma.LZMAError) as exc:
+        raise ConnectorError(f"cannot decompress {codec} payload: {exc}") from exc
+    raise ConfigError(f"unsupported compression {codec!r}")
