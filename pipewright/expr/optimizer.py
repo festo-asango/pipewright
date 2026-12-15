@@ -60,3 +60,95 @@ from .typecheck import TypeReport, check
 
 _BOOLEAN_TYPES = frozenset({DataType.BOOL, DataType.NULL})
 _NEGATABLE = (InList, Between, Like, RegexMatch, IsNull, IsBool, IsDistinct)
+
+
+def is_deterministic(node: Node) -> bool:
+    """True if evaluating ``node`` twice on the same row always gives the same result."""
+    for current in walk(node):
+        if isinstance(current, Call):
+            try:
+                function = resolve(current.name)
+            except ExpressionError:
+                return False
+            if function is None or not function.deterministic:
+                return False
+    return True
+
+
+class _Pass(NodeTransformer):
+    """One bottom-up rewriting pass using type information from ``report``."""
+
+    def __init__(self, report: TypeReport, optimizer: "Optimizer") -> None:
+        self.report = report
+        self.optimizer = optimizer
+        self.evaluator = Evaluator()
+
+    def note(self, rule: str) -> None:
+        self.optimizer.applied.append(rule)
+
+    def is_boolean(self, node: Node) -> bool:
+        if isinstance(node, Literal):
+            return node.value is None or isinstance(node.value, bool)
+        return self.report.types.get(id(node)) in _BOOLEAN_TYPES
+
+    def visit(self, node: Node, *args: Any, **kwargs: Any) -> Node:
+        rewritten = super().visit(node)
+        if self.optimizer.fold_constants:
+            rewritten = self.fold(rewritten)
+        return rewritten
+
+    # -- constant folding -----------------------------------------------------------
+
+    def fold(self, node: Node) -> Node:
+        if isinstance(node, (Literal, When)):
+            return node
+        children = node.children()
+        if not all(isinstance(child, Literal) for child in children):
+            return node
+        if isinstance(node, Call):
+            function = resolve(node.name)
+            if function is None or not function.deterministic or function.arity_error(len(node.args)):
+                return node
+        try:
+            value = self.evaluator.evaluate(node)
+        except ExpressionError:
+            return node
+        self.note(f"fold {type(node).__name__}")
+        return Literal(value, pos=node.pos, end=node.end)
+
+    # -- null propagation ------------------------------------------------------------
+
+    def _null_operand(self, node: Node, *operands: Node) -> Node | None:
+        if any(isinstance(operand, Literal) and operand.value is None for operand in operands):
+            self.note("null propagation")
+            return Literal(None, pos=node.pos, end=node.end)
+        return None
+
+    def visit_BinaryOp(self, node: BinaryOp) -> Node:
+        node = self.generic_visit(node)  # type: ignore[assignment]
+        return self._null_operand(node, node.left, node.right) or node
+
+    def visit_Comparison(self, node: Comparison) -> Node:
+        node = self.generic_visit(node)  # type: ignore[assignment]
+        return self._null_operand(node, node.left, node.right) or node
+
+    def visit_Like(self, node: Like) -> Node:
+        node = self.generic_visit(node)  # type: ignore[assignment]
+        return self._null_operand(node, node.operand, node.pattern) or node
+
+    def visit_RegexMatch(self, node: RegexMatch) -> Node:
+        node = self.generic_visit(node)  # type: ignore[assignment]
+        return self._null_operand(node, node.operand, node.pattern) or node
+
+    def visit_InList(self, node: InList) -> Node:
+        node = self.generic_visit(node)  # type: ignore[assignment]
+        if isinstance(node.operand, Literal) and node.operand.value is None:
+            self.note("null propagation")
+            return Literal(None, pos=node.pos, end=node.end)
+        if len(node.items) == 1:
+            self.note("single-item in")
+            op = "!=" if node.negated else "="
+            return Comparison(op, node.operand, node.items[0], pos=node.pos, end=node.end)
+        return node
+
+    # -- boolean simplification ----------------------------------------------------------
