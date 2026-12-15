@@ -143,3 +143,72 @@ class DAG:
                 seen.add(node)
                 stack.extend(adjacency[node])
         return seen
+
+    def ancestors(self, node: str | Iterable[str]) -> set[str]:
+        """All transitive upstream steps (excluding the start nodes themselves)."""
+        starts = [node] if isinstance(node, str) else list(node)
+        return self._walk(starts, self._up) - set(starts)
+
+    def descendants(self, node: str | Iterable[str]) -> set[str]:
+        """All transitive downstream steps (excluding the start nodes themselves)."""
+        starts = [node] if isinstance(node, str) else list(node)
+        return self._walk(starts, self._down) - set(starts)
+
+    def ordered(self, nodes: Iterable[str]) -> list[str]:
+        """``nodes`` sorted in topological order."""
+        wanted = set(nodes)
+        return [n for n in self.topological_order() if n in wanted]
+
+    # -- cycles and ordering -----------------------------------------------
+
+    def find_cycle(self) -> list[str] | None:
+        """A cycle as ``[a, b, ..., a]`` or ``None`` if the graph is acyclic."""
+        white, grey, black = 0, 1, 2
+        color = dict.fromkeys(self._index, white)
+        for start in self._index:
+            if color[start] != white:
+                continue
+            path: list[str] = [start]
+            iterators = [iter(self._down[start])]
+            color[start] = grey
+            while iterators:
+                child = next(iterators[-1], None)
+                if child is None:
+                    color[path.pop()] = black
+                    iterators.pop()
+                    continue
+                if color[child] == grey:
+                    return path[path.index(child):] + [child]
+                if color[child] == white:
+                    color[child] = grey
+                    path.append(child)
+                    iterators.append(iter(self._down[child]))
+        return None
+
+    @property
+    def is_acyclic(self) -> bool:
+        return self.find_cycle() is None
+
+    def topological_order(self) -> list[str]:
+        """Kahn's algorithm, preferring earlier-inserted nodes among the ready ones."""
+        indegree = {n: len(self._up[n]) for n in self._index}
+        ready = [(self._index[n], n) for n, deg in indegree.items() if deg == 0]
+        heapq.heapify(ready)
+        order: list[str] = []
+        while ready:
+            _, node = heapq.heappop(ready)
+            order.append(node)
+            for child in self._down[node]:
+                indegree[child] -= 1
+                if indegree[child] == 0:
+                    heapq.heappush(ready, (self._index[child], child))
+        if len(order) != len(self._index):
+            raise CycleError(self.find_cycle() or sorted(set(self._index) - set(order)))
+        return order
+
+    def depths(self) -> dict[str, int]:
+        """Longest distance from any root, per node (roots have depth 0)."""
+        depth: dict[str, int] = {}
+        for node in self.topological_order():
+            depth[node] = max((depth[u] + 1 for u in self._up[node]), default=0)
+        return depth
