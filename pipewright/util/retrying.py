@@ -147,3 +147,122 @@ class Attempt:
             self.exception = exc
             return True
         return False
+
+
+class Retrying:
+    """A retry policy that can call functions, decorate them or drive a ``for`` loop.
+
+    :param max_attempts: total attempts including the first (``None`` = unlimited,
+        which requires a ``deadline``).
+    :param deadline: give up once this many seconds have passed since the
+        first attempt, or when the next sleep would pass it.
+    :param backoff: a :class:`Backoff` or a number of seconds for a fixed delay.
+    :param retry_on: exception type(s) or a predicate selecting retryable errors.
+    :param retry_if_result: predicate on a return value that should be retried
+        (e.g. ``lambda r: r is None``).
+    :param on_retry: called with a :class:`RetryState` before each sleep.
+    :param reraise: when giving up, re-raise the last exception itself instead
+        of wrapping it in :class:`~pipewright.util.errors.RetryError`.
+    """
+
+    def __init__(self, *, max_attempts: int | None = 3, deadline: float | None = None, backoff: Backoff | float = 0.1,
+                 retry_on: Any = Exception, retry_if_result: Callable[[Any], bool] | None = None,
+                 on_retry: Callable[[RetryState], None] | None = None, reraise: bool = False,
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> None:
+        if max_attempts is None and deadline is None:
+            raise ConfigError("unbounded retries need a deadline; set max_attempts or deadline")
+        if max_attempts is not None and max_attempts < 1:
+            raise ConfigError("max_attempts must be at least 1", details={"max_attempts": max_attempts})
+        if deadline is not None and deadline <= 0:
+            raise ConfigError("deadline must be positive", details={"deadline": deadline})
+        self.max_attempts = max_attempts
+        self.deadline = deadline
+        self.backoff: Backoff = backoff if isinstance(backoff, Backoff) else FixedBackoff(float(backoff))
+        self.should_retry_exception = _exception_predicate(retry_on)
+        self.retry_if_result = retry_if_result
+        self.on_retry = on_retry
+        self.reraise = reraise
+        self.sleep = sleep
+        self.clock = clock
+        self.statistics: dict[str, Any] = {}
+
+    def _plan_next(self, state: RetryState, previous_delay: float) -> str | None:
+        """Return a reason to stop, or ``None`` after computing ``state.next_delay``."""
+        if self.max_attempts is not None and state.attempt >= self.max_attempts:
+            return "attempts exhausted"
+        state.next_delay = self.backoff(state.attempt, previous_delay)
+        if self.deadline is not None and state.elapsed + state.next_delay > self.deadline:
+            return f"deadline of {self.deadline:g}s exceeded"
+        return None
+
+    def _give_up(self, state: RetryState, reason: str) -> RetryError:
+        self.statistics.update(attempts=state.attempt, elapsed=state.elapsed, gave_up=True)
+        return RetryError(state.attempt, last_exception=state.exception, last_result=state.result, elapsed=state.elapsed, reason=reason)
+
+    def _after_failure(self, state: RetryState, previous_delay: float) -> float:
+        reason = self._plan_next(state, previous_delay)
+        if reason is not None:
+            error = self._give_up(state, reason)
+            if self.reraise and state.exception is not None:
+                raise state.exception
+            if state.exception is not None:
+                raise error from state.exception
+            raise error
+        if self.on_retry is not None:
+            self.on_retry(state)
+        if state.next_delay > 0:
+            self.sleep(state.next_delay)
+        return state.next_delay
+
+    def call(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Call ``fn(*args, **kwargs)`` until it succeeds or the policy gives up."""
+        start = self.clock()
+        delay = 0.0
+        attempt = 0
+        self.statistics = {}
+        while True:
+            attempt += 1
+            try:
+                result = fn(*args, **kwargs)
+            except BaseException as exc:  # noqa: BLE001 - filtered by the policy below
+                if not self.should_retry_exception(exc):
+                    raise
+                state = RetryState(attempt, self.clock() - start, exception=exc)
+            else:
+                if self.retry_if_result is None or not self.retry_if_result(result):
+                    self.statistics.update(attempts=attempt, elapsed=self.clock() - start, gave_up=False)
+                    return result
+                state = RetryState(attempt, self.clock() - start, result=result)
+            delay = self._after_failure(state, delay)
+
+    def __call__(self, fn: F) -> F:
+        """Use the policy as a decorator."""
+
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            return self.call(fn, *args, **kwargs)
+
+        wrapper.retrying = self  # type: ignore[attr-defined]
+        return wrapper  # type: ignore[return-value]
+
+    def __iter__(self) -> Iterator[Attempt]:
+        """Yield :class:`Attempt` context managers until one succeeds.
+
+        Results cannot be inspected in this form, so ``retry_if_result`` is
+        not applied.
+        """
+        start = self.clock()
+        delay = 0.0
+        number = 0
+        self.statistics = {}
+        while True:
+            number += 1
+            attempt = Attempt(self, number)
+            yield attempt
+            if attempt.exception is None:
+                if not attempt.succeeded:
+                    raise ConfigError("each Attempt must be used as a context manager ('with attempt:')")
+                self.statistics.update(attempts=number, elapsed=self.clock() - start, gave_up=False)
+                return
+            state = RetryState(number, self.clock() - start, exception=attempt.exception)
+            delay = self._after_failure(state, delay)
