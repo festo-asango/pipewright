@@ -164,3 +164,95 @@ def round_value(value: Any, digits: int, mode: str, multiple: float | None) -> A
     if isinstance(value, int) and not isinstance(value, bool) and (digits <= 0 or multiple):
         return int(result)
     return float(result)
+
+
+@TRANSFORMS.register("round")
+class Round(_NumericColumns):
+    """Round numeric columns.
+
+    Options:
+        digits: decimal places (negative values round to tens, hundreds...).
+        mode: ``half_even`` (default, banker's rounding), ``half_up``,
+            ``half_down``, ``floor``, ``ceil``, ``down`` (towards zero), ``up``.
+        multiple: round to the nearest multiple of this number instead.
+    """
+
+    name = "round"
+
+    def __init__(
+        self,
+        columns: SelectorSpec = None,
+        digits: int = 0,
+        mode: str = "half_even",
+        multiple: float | None = None,
+        suffix: str | None = None,
+    ) -> None:
+        self.columns = columns
+        self.digits = check_int(digits, "digits", minimum=None) or 0
+        self.mode = check_choice(mode, _ROUNDING, "mode")
+        if multiple is not None and (isinstance(multiple, bool) or not isinstance(multiple, (int, float)) or multiple <= 0):
+            raise TransformError("round 'multiple' must be a positive number", details={"multiple": multiple})
+        self.multiple = multiple
+        self.suffix = suffix
+
+    def result_type(self, input_type: DataType) -> DataType:
+        if input_type is DataType.INT and self.digits > 0 and not self.multiple:
+            return DataType.INT
+        return input_type if input_type in NUMERIC_TYPES else DataType.FLOAT
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        def fn(value: Any) -> Any:
+            return round_value(value, self.digits, self.mode, self.multiple)
+
+        return self._map(table, {name: fn for name in self.targets(table.schema)})
+
+
+@TRANSFORMS.register("clip", aliases=("clamp", "winsorize"))
+class Clip(_NumericColumns):
+    """Limit values to ``[lower, upper]``.
+
+    Bounds may be absolute (``lower``/``upper``) or quantiles of each column
+    (``lower_quantile``/``upper_quantile``, e.g. 0.01 and 0.99 for
+    winsorising).
+    """
+
+    name = "clip"
+
+    def __init__(
+        self,
+        columns: SelectorSpec = None,
+        lower: float | None = None,
+        upper: float | None = None,
+        lower_quantile: float | None = None,
+        upper_quantile: float | None = None,
+        suffix: str | None = None,
+    ) -> None:
+        if lower is not None and lower_quantile is not None or upper is not None and upper_quantile is not None:
+            raise TransformError("clip takes an absolute bound or a quantile bound per side, not both")
+        if all(b is None for b in (lower, upper, lower_quantile, upper_quantile)):
+            raise TransformError("clip needs at least one bound")
+        if lower is not None and upper is not None and lower > upper:
+            raise TransformError("clip 'lower' must not exceed 'upper'")
+        self.columns = columns
+        self.lower, self.upper = lower, upper
+        self.lower_quantile = check_fraction(lower_quantile, "lower_quantile") if lower_quantile is not None else None
+        self.upper_quantile = check_fraction(upper_quantile, "upper_quantile") if upper_quantile is not None else None
+        self.suffix = suffix
+
+    def result_type(self, input_type: DataType) -> DataType:
+        return input_type
+
+    def _bounds(self, values: list[Any]) -> tuple[Any, Any]:
+        low, high = self.lower, self.upper
+        if self.lower_quantile is not None:
+            low = percentile(values, self.lower_quantile)
+        if self.upper_quantile is not None:
+            high = percentile(values, self.upper_quantile)
+        return low, high
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        functions: dict[str, Callable[[Any], Any]] = {}
+        for name in self.targets(table.schema):
+            low, high = self._bounds([r[name] for r in table.rows if not is_null(r[name])])
+            functions[name] = functools.partial(_clip, low=low, high=high)
+        return self._map(table, functions)
