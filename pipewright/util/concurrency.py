@@ -35,3 +35,8 @@ def _remaining(deadline: float | None, per_item: float | None) -> float | None:
         return per_item
     left = max(0.0, deadline - time.monotonic())
     return left if per_item is None else min(left, per_item)
+
+
+def _annotate(exc: BaseException, index: int) -> BaseException:
+    exc.add_note(f"raised while processing item {index} in a parallel map")
+    return exc
