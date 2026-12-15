@@ -262,3 +262,42 @@ class DriftReport:
             if drift.drifted:
                 lines.append(f"  {drift.column}: " + "; ".join(drift.reasons))
         return "\n".join(lines)
+
+
+def compare_profiles(
+    reference: TableProfile,
+    current: TableProfile,
+    thresholds: DriftThresholds | Mapping[str, float] | None = None,
+) -> DriftReport:
+    """Detect schema and distribution drift from ``reference`` to ``current``."""
+    limits = DriftThresholds.from_mapping(thresholds)
+    drifts: list[ColumnDrift] = []
+    for name, before in reference.columns.items():
+        after = current.columns.get(name)
+        if after is None:
+            drifts.append(ColumnDrift(name, "removed", dtype_before=before.dtype, reasons=["column removed"]))
+            continue
+        drifts.append(_compare_column(before, after, limits))
+    for name, after in current.columns.items():
+        if name not in reference.columns:
+            drifts.append(ColumnDrift(name, "added", dtype_after=after.dtype, reasons=["column added"]))
+    return DriftReport(reference.row_count, current.row_count, drifts, reference.name, current.name)
+
+
+def compare_tables(
+    reference: Table,
+    current: Table,
+    *,
+    columns: Sequence[str] | None = None,
+    thresholds: DriftThresholds | Mapping[str, float] | None = None,
+    sample_size: int = 10_000,
+    bins: int = 10,
+) -> DriftReport:
+    """Profile both tables (keeping numeric samples for KS/PSI) and compare them."""
+    options = ProfileOptions(keep_sample=sample_size, bins=bins, patterns=False,
+                             columns=tuple(columns) if columns is not None else None)
+    return compare_profiles(
+        profile_table(reference, options, name="reference"),
+        profile_table(current, options, name="current"),
+        thresholds,
+    )
