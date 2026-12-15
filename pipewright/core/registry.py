@@ -152,3 +152,69 @@ class Registry(Generic[T]):
             return self.add(name or _default_name(obj), obj, aliases=aliases, replace=replace)
 
         return decorator
+
+    def remove(self, name: str) -> None:
+        key = self._resolve(name)
+        with self._lock:
+            self._entries.pop(key, None)
+            for alias, target in list(self._aliases.items()):
+                if target == key:
+                    del self._aliases[alias]
+
+    def _resolve(self, name: str) -> str:
+        key = self._key(name)
+        if key in self._entries:
+            return key
+        if key in self._aliases:
+            return self._aliases[key]
+        raise NotFoundError(self.kind, name, self.names())
+
+    def get(self, name: str) -> T:
+        with self._lock:
+            key = self._resolve(name)
+        return self._load(key)
+
+    def find(self, name: str) -> T | None:
+        try:
+            return self.get(name)
+        except NotFoundError:
+            return None
+
+    def canonical_name(self, name: str) -> str:
+        return self._resolve(name)
+
+    def aliases_of(self, name: str) -> list[str]:
+        key = self._resolve(name)
+        return sorted(a for a, target in self._aliases.items() if target == key)
+
+    def names(self) -> list[str]:
+        return sorted(self._entries)
+
+    def items(self) -> list[tuple[str, T]]:
+        """All entries, importing any lazily declared ones."""
+        return [(key, self._load(key)) for key in self.names()]
+
+    def load_all(self) -> None:
+        """Import every lazily declared entry."""
+        for key in self.names():
+            self._load(key)
+
+    def __contains__(self, name: object) -> bool:
+        if not isinstance(name, str):
+            return False
+        key = self._key(name)
+        return key in self._entries or key in self._aliases
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.names())
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def __repr__(self) -> str:
+        return f"<Registry {self.kind}: {len(self)} entries>"
+
+    def snapshot(self) -> "RegistrySnapshot[T]":
+        """Capture state so tests can restore it after registering fixtures."""
+        with self._lock:
+            return RegistrySnapshot(self, dict(self._entries), dict(self._aliases))
