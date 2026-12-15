@@ -72,3 +72,77 @@ def catalog_command(parser: argparse.ArgumentParser) -> Any:
     lineage.add_argument("--depth", type=non_negative_int, metavar="N", help="stop after N hops")
     lineage.add_argument("--format", choices=("text", "dot"), default="text", help="text listing or a Graphviz diagram")
     return None
+
+
+def _when(value: Any) -> str:
+    """A timestamp to the second, in the catalog's (UTC) time."""
+    if isinstance(value, str) and value:
+        try:
+            value = _dt.datetime.fromisoformat(value)
+        except ValueError:
+            return value
+    if isinstance(value, _dt.datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    return "" if value is None else str(value)
+
+
+# Datasets
+
+
+def list_datasets(args: argparse.Namespace, app: "CliApp") -> int:
+    catalog = app.catalog
+    if args.search:
+        hits = catalog.search(args.search)
+        records = [hit.dataset for hit in hits]
+    else:
+        records = catalog.datasets.list(owner=args.owner, format=args.dataset_format, tag=args.tag, name_like=args.like)
+    if app.output.json_mode:
+        app.output.json([r.to_dict() for r in records])
+        return ExitCode.OK
+    rows = [
+        {"name": r.name, "format": r.format, "location": r.location, "tags": ", ".join(r.tags), "owner": r.owner, "updated": _when(r.updated_at)}
+        for r in records
+    ]
+    schema = Schema.of(name="string", format="string", location="string", tags="string", owner="string", updated="string")
+    app.output.table(Table(schema, rows), "text", null="")
+    return ExitCode.OK
+
+
+def show_dataset(args: argparse.Namespace, app: "CliApp") -> int:
+    info = app.catalog.describe_dataset(args.name)
+    out = app.output
+    if out.json_mode:
+        out.json(info)
+        return ExitCode.OK
+    out.key_values(
+        [
+            ("location", info["location"] or None),
+            ("format", info["format"] or None),
+            ("owner", info["owner"] or None),
+            ("tags", ", ".join(info["tags"]) or None),
+            ("description", info["description"] or None),
+            ("updated", _when(info["updated_at"])),
+        ],
+        title=info["name"],
+    )
+    schema = info.get("schema")
+    if schema:
+        out.print()
+        out.print(out.style("schema", bold=True))
+        for field in schema["fields"]:
+            out.print(f"  {field['name']}: {field['type']}" + ("" if field.get("nullable", True) else " not null"))
+    latest = info.get("latest_version")
+    if latest:
+        out.print()
+        out.key_values(
+            [("version", latest["version"]), ("rows", latest["row_count"]), ("hash", latest["content_hash"]), ("created", _when(latest["created_at"]))],
+            title="latest version",
+        )
+    lineage = info["lineage"]
+    if lineage["upstream"] or lineage["downstream"]:
+        out.print()
+        out.key_values(
+            [("upstream", ", ".join(lineage["upstream"]) or None), ("downstream", ", ".join(lineage["downstream"]) or None)],
+            title="lineage",
+        )
+    return ExitCode.OK
