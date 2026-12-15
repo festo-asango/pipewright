@@ -132,3 +132,15 @@ _VERSION_TABLE = """CREATE TABLE IF NOT EXISTS schema_migrations (
     description TEXT NOT NULL,
     applied_at TEXT NOT NULL
 )"""
+
+
+def validate_migrations(migrations: Sequence[Migration]) -> None:
+    """Check that versions start at 1 and increase by exactly one."""
+    for expected, migration in enumerate(migrations, start=1):
+        if migration.version != expected:
+            raise CatalogError(
+                f"migration versions must be contiguous from 1; found {migration.version} at position {expected}",
+                details={"version": migration.version},
+            )
+        if not migration.statements:
+            raise CatalogError(f"migration {migration.version} has no statements")
