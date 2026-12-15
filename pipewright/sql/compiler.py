@@ -229,3 +229,75 @@ def _between(expr: Between, ctx: "ExecutionContext") -> Compiled:
         return result if result is None or not negated else not result
 
     return between
+
+
+def _like(expr: Like, ctx: "ExecutionContext") -> Compiled:
+    operand = compile_expr(expr.operand, ctx)
+    pattern = compile_expr(expr.pattern, ctx)
+    escape = compile_expr(expr.escape, ctx) if expr.escape is not None else (lambda row: "\\")
+    ci = expr.case_insensitive
+    negated = expr.negated
+
+    def match(row: Row) -> bool | None:
+        escape_char = escape(row)
+        result = like(operand(row), pattern(row), None if escape_char == "" else escape_char, ci)
+        return result if result is None or not negated else not result
+
+    return match
+
+
+def _is_null(expr: IsNull, ctx: "ExecutionContext") -> Compiled:
+    operand = compile_expr(expr.operand, ctx)
+    negated = expr.negated
+    return lambda row: is_null(operand(row)) != negated
+
+
+def _subquery(expr: SubqueryExpr, ctx: "ExecutionContext") -> Compiled:
+    run = ctx.prepare(expr.plan)
+    outer = ctx.outer
+    cache: list[list[Row]] = []
+
+    def rows_for(row: Row) -> list[Row]:
+        if not expr.correlated:
+            if not cache:
+                cache.append(run())
+            return cache[0]
+        outer.append(row)
+        try:
+            return run()
+        finally:
+            outer.pop()
+
+    if expr.kind == "exists":
+        negated = expr.negated
+        return lambda row: bool(rows_for(row)) != negated
+    if expr.kind == "scalar":
+        def scalar(row: Row) -> Any:
+            rows = rows_for(row)
+            if not rows:
+                return None
+            if len(rows) > 1:
+                raise QueryError(f"subquery used as an expression returned {len(rows)} rows: ({expr.sql})")
+            return rows[0][0]
+        return scalar
+    assert expr.operand is not None
+    operand = compile_expr(expr.operand, ctx)
+    negated = expr.negated
+    return lambda row: _membership(operand(row), (r[0] for r in rows_for(row)), negated)
+
+
+_HANDLERS: dict[type, Callable[[Any, "ExecutionContext"], Compiled]] = {
+    Literal: _literal,
+    InputRef: _input_ref,
+    OuterRef: _outer_ref,
+    UnaryOp: _unary,
+    BinaryOp: _binary,
+    FunctionCall: _function,
+    Case: _case,
+    Cast: _cast,
+    InList: _in_list,
+    Between: _between,
+    Like: _like,
+    IsNull: _is_null,
+    SubqueryExpr: _subquery,
+}
