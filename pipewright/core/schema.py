@@ -80,3 +80,60 @@ class Field:
     def __str__(self) -> str:
         suffix = "" if self.nullable else " not null"
         return f"{self.name}: {self.dtype.value}{suffix}"
+
+
+class Schema(Sequence[Field]):
+    """An ordered collection of uniquely named fields."""
+
+    __slots__ = ("_fields", "_index")
+
+    def __init__(self, fields: Iterable[Field | Mapping[str, Any] | str] = ()) -> None:
+        resolved: list[Field] = []
+        index: dict[str, int] = {}
+        for item in fields:
+            field = item if isinstance(item, Field) else Field.from_dict(item)
+            if field.name in index:
+                raise SchemaError(f"duplicate column {field.name!r}", details={"column": field.name})
+            index[field.name] = len(resolved)
+            resolved.append(field)
+        self._fields: tuple[Field, ...] = tuple(resolved)
+        self._index = index
+
+    # -- construction -----------------------------------------------------
+
+    @classmethod
+    def of(cls, **types: DataType | str) -> "Schema":
+        """Shorthand: ``Schema.of(id="int", name="string")``."""
+        return cls(Field(name, DataType.parse(dtype)) for name, dtype in types.items())
+
+    @classmethod
+    def infer(cls, rows: Iterable[Mapping[str, Any]], *, parse_strings: bool = False, sample: int | None = 1000) -> "Schema":
+        """Infer a schema from row dictionaries.
+
+        Column order follows first appearance.  With ``parse_strings`` the
+        content of string values is inspected (useful for CSV input).
+        """
+        order: list[str] = []
+        values: dict[str, list[Any]] = {}
+        nulls: dict[str, bool] = {}
+        for count, row in enumerate(rows):
+            if sample is not None and count >= sample:
+                break
+            for key, value in row.items():
+                if key not in values:
+                    order.append(key)
+                    values[key] = []
+                    nulls[key] = count > 0  # missing from earlier rows
+                values[key].append(value)
+                if value is None:
+                    nulls[key] = True
+            for key in order:
+                if key not in row:
+                    nulls[key] = True
+        fields = []
+        for name in order:
+            dtype = infer_type(values[name], parse_strings=parse_strings)
+            if dtype is DataType.NULL:
+                dtype = DataType.ANY
+            fields.append(Field(name, dtype, nullable=True))
+        return cls(fields)
