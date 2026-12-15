@@ -203,3 +203,64 @@ def _run_record(entry: Mapping[str, Any]) -> RunRecord:
         started_at=from_timestamp(entry.get("started_at")),
         finished_at=from_timestamp(entry.get("finished_at")),
     )
+
+
+def _step_record(entry: Mapping[str, Any]) -> StepRunRecord:
+    return StepRunRecord(
+        run_id=entry["run_id"],
+        step=entry["step"],
+        status=RunStatus.parse(entry.get("status", "success")),
+        started_at=from_timestamp(entry.get("started_at")),
+        finished_at=from_timestamp(entry.get("finished_at")),
+        error=entry.get("error"),
+        metrics=dict(entry.get("metrics") or {}),
+        rows_in=entry.get("rows_in"),
+        rows_out=entry.get("rows_out"),
+        attempts=int(entry.get("attempts", 1)),
+    )
+
+
+def _import_lineage(db: CatalogDatabase, entry: Mapping[str, Any]) -> int:
+    if entry["role"] not in ("input", "output"):
+        raise CatalogError(f"lineage role must be 'input' or 'output', got {entry['role']!r}")
+    cursor = db.execute(
+        "INSERT OR IGNORE INTO lineage (run_id, pipeline, step, dataset, role, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            entry.get("run_id"),
+            entry.get("pipeline", ""),
+            entry["step"],
+            entry["dataset"],
+            entry["role"],
+            to_timestamp(entry.get("created_at") or utcnow()),
+        ),
+    )
+    return cursor.rowcount
+
+
+def write_export(db: CatalogDatabase, path: str | os.PathLike[str], **options: Any) -> Path:
+    """Export to a JSON file (written atomically); returns the path."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".tmp")
+    try:
+        temporary.write_text(json.dumps(export_catalog(db, **options), indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, target)
+    except OSError as exc:
+        raise CatalogError(f"cannot write catalog export {target}: {exc}", details={"path": str(target)}) from exc
+    return target
+
+
+def read_import(db: CatalogDatabase, path: str | os.PathLike[str], *, mode: str = "merge") -> ImportSummary:
+    """Import a JSON file written by :func:`write_export`."""
+    source = Path(path)
+    try:
+        data = json.loads(source.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise CatalogError(f"cannot read catalog export {source}: {exc}", details={"path": str(source)}) from exc
+    except json.JSONDecodeError as exc:
+        raise CatalogError(
+            f"catalog export {source} is not valid JSON: {exc.msg} (line {exc.lineno})", details={"path": str(source)}
+        ) from exc
+    if not isinstance(data, dict):
+        raise CatalogError(f"catalog export {source} must contain a JSON object")
+    return import_catalog(db, data, mode=mode)
