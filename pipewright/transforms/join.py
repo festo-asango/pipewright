@@ -253,3 +253,30 @@ class Join(MultiTableTransform):
                     f"side, e.g. {shown}",
                     details={"validate": self.validate, "side": side, "examples": shown},
                 )
+
+
+def _build_index(keys: Sequence[tuple | None]) -> dict[tuple, list[int]]:
+    index: dict[tuple, list[int]] = {}
+    for position, key in enumerate(keys):
+        if key is not None:
+            index.setdefault(key, []).append(position)
+    return index
+
+
+def _duplicate_keys(keys: Iterable[tuple | None]) -> list[tuple]:
+    seen: set[tuple] = set()
+    duplicates: dict[tuple, None] = {}
+    for key in keys:
+        if key is None:
+            continue
+        if key in seen:
+            duplicates[key] = None
+        seen.add(key)
+    return list(duplicates)
+
+
+def join_tables(left: Table, right: Table, ctx: Any = None, **options: Any) -> Table:
+    """Convenience wrapper: ``join_tables(orders, customers, on="customer_id", how="left")``."""
+    transform = Join.from_options(options)
+    assert isinstance(transform, Join)
+    return transform.apply_many({"left": left, "right": right}, ctx)
