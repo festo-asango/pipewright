@@ -141,3 +141,90 @@ class Select(Statement):
         if self.having is not None:
             parts.append("HAVING " + self.having.to_sql())
         return " ".join(parts)
+
+
+@dataclasses.dataclass(frozen=True)
+class Values(Statement):
+    """A ``VALUES (...), (...)`` row constructor used as a query body."""
+
+    rows: tuple[tuple[Expr, ...], ...]
+
+    def to_sql(self) -> str:
+        rows = ", ".join("(" + ", ".join(e.to_sql() for e in row) + ")" for row in self.rows)
+        return f"VALUES {rows}"
+
+
+@dataclasses.dataclass(frozen=True)
+class SetOperation(Statement):
+    """``left UNION|INTERSECT|EXCEPT [ALL] right``."""
+
+    op: str
+    left: "QueryBody"
+    right: "QueryBody"
+    all: bool = False
+
+    def to_sql(self) -> str:
+        keyword = self.op.upper() + (" ALL" if self.all else "")
+        precedence = _SET_PRECEDENCE[self.op]
+        left = _set_operand_sql(self.left, precedence, is_right=False)
+        right = _set_operand_sql(self.right, precedence, is_right=True)
+        return f"{left} {keyword} {right}"
+
+
+_SET_PRECEDENCE = {"union": 1, "except": 1, "intersect": 2}
+
+
+def _set_operand_sql(body: "QueryBody", precedence: int, is_right: bool) -> str:
+    text = body.to_sql()
+    if isinstance(body, Query):
+        return f"({text})"
+    if isinstance(body, SetOperation):
+        inner = _SET_PRECEDENCE[body.op]
+        if inner < precedence or (is_right and inner == precedence):
+            return f"({text})"
+    return text
+
+
+@dataclasses.dataclass(frozen=True)
+class CommonTableExpr(Statement):
+    """``name [(columns)] AS (query)`` inside a ``WITH`` clause."""
+
+    name: str
+    query: "Query"
+    columns: tuple[str, ...] = ()
+
+    def to_sql(self) -> str:
+        cols = "(" + ", ".join(_name(c) for c in self.columns) + ")" if self.columns else ""
+        return f"{_name(self.name)}{cols} AS ({self.query.to_sql()})"
+
+
+@dataclasses.dataclass(frozen=True)
+class Query(Statement):
+    """A complete query: optional ``WITH``, a body, ``ORDER BY`` and ``LIMIT``."""
+
+    body: "QueryBody"
+    order_by: tuple[SortItem, ...] = ()
+    limit: Expr | None = None
+    offset: Expr | None = None
+    ctes: tuple[CommonTableExpr, ...] = ()
+
+    @property
+    def is_simple(self) -> bool:
+        """True when the query only wraps its body (no WITH/ORDER/LIMIT)."""
+        return not (self.order_by or self.limit is not None or self.offset is not None or self.ctes)
+
+    def to_sql(self) -> str:
+        parts = []
+        if self.ctes:
+            parts.append("WITH " + ", ".join(c.to_sql() for c in self.ctes))
+        parts.append(_body_sql(self.body))
+        if self.order_by:
+            parts.append("ORDER BY " + ", ".join(s.to_sql() for s in self.order_by))
+        if self.limit is not None:
+            parts.append("LIMIT " + self.limit.to_sql())
+        if self.offset is not None:
+            parts.append("OFFSET " + self.offset.to_sql())
+        return " ".join(parts)
+
+
+QueryBody = Union[Select, Values, SetOperation, Query]
