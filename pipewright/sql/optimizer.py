@@ -281,3 +281,20 @@ def _push_join(node: Join, predicates: list[Expr]) -> PlanNode:
 
 
 # -- projection pruning ---------------------------------------------------------------
+
+
+def prune_columns(plan: PlanNode) -> PlanNode:
+    """Drop columns that no operator above needs."""
+    pruned, _ = _prune(plan, set(range(plan.width)))
+    return pruned
+
+
+def _correlated(exprs: Iterable[Node]) -> bool:
+    return any(isinstance(n, SubqueryExpr) and n.correlated for e in exprs for n in e.walk())
+
+
+def _refs(exprs: Iterable[Node]) -> set[int]:
+    out: set[int] = set()
+    for expr in exprs:
+        out |= input_indices(expr)
+    return out
