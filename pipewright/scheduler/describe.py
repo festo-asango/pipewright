@@ -127,3 +127,86 @@ def _hour_phrase(field: cf.CronField) -> str:
         label = "the hour starting" if len(values) == 1 else "the hours starting"
         phrases.insert(0, f"during {label} {join_words(values)}")
     return join_words(phrases)
+
+
+def _describe_days(expr: CronExpression) -> str:
+    dom = "" if expr.days.is_wildcard else _day_of_month_phrase(expr.days)
+    dow = "" if expr.weekdays.is_wildcard else _day_of_week_phrase(expr.weekdays)
+    if dom and dow:
+        if expr._days_or:
+            return f"{dom} or {dow}"
+        return f"{dom}, if it is {dow.removeprefix('on ')}"
+    return dom or dow
+
+
+def _day_of_month_phrase(field: cf.CronField) -> str:
+    values: list[str] = []
+    phrases: list[str] = []
+    for item in field.items:
+        if item.kind == "any":
+            phrases.append(f"every {plural(item.step, 'day')} of the month")
+        elif item.kind == "last_day":
+            offset = item.start or 0
+            if offset:
+                phrases.append(f"{plural(offset, 'day')} before the last day of the month")
+            else:
+                phrases.append("on the last day of the month")
+        elif item.kind == "nearest_weekday":
+            phrases.append(f"on the weekday nearest day {item.start} of the month")
+        elif item.kind == "last_weekday":
+            phrases.append("on the last weekday of the month")
+        elif item.is_single:
+            values.append(str(item.start))
+        elif item.step == 1:
+            phrases.append(f"on days {item.start} through {item.end} of the month")
+        else:
+            phrases.append(f"every {plural(item.step, 'day')} from day {item.start} through {item.end} of the month")
+    if values:
+        label = "day" if len(values) == 1 else "days"
+        phrases.insert(0, f"on {label} {join_words(values)} of the month")
+    return join_words(phrases)
+
+
+def _day_of_week_phrase(field: cf.CronField) -> str:
+    names: list[str] = []
+    phrases: list[str] = []
+    for item in field.items:
+        if item.kind == "any":
+            phrases.append(f"every {plural(item.step, 'day')} of the week starting Sunday")
+        elif item.kind == "nth" and item.start is not None and item.end is not None:
+            phrases.append(f"on the {_ORDINALS[item.end]} {_DAY_TITLES[item.start]} of the month")
+        elif item.kind == "last_dow" and item.start is not None:
+            phrases.append(f"on the last {_DAY_TITLES[item.start]} of the month")
+        elif item.is_single and item.start is not None:
+            names.append(_DAY_TITLES[item.start % 7])
+        elif item.start is not None and item.end is not None:
+            span = f"{_DAY_TITLES[item.start % 7]} through {_DAY_TITLES[item.end % 7]}"
+            phrases.append(span if item.step == 1 else f"every {_ordinal_step(item.step)} day from {span}")
+    if names:
+        phrases.insert(0, f"on {join_words(names)}")
+    return join_words(phrases, "or")
+
+
+def _describe_months(field: cf.CronField) -> str:
+    if field.is_wildcard:
+        return ""
+    names: list[str] = []
+    phrases: list[str] = []
+    for item in field.items:
+        assert item.start is not None and item.end is not None
+        if item.kind == "any":
+            phrases.append(f"every {plural(item.step, 'month')}")
+        elif item.is_single:
+            names.append(_MONTH_TITLES[item.start - 1])
+        elif item.step == 1:
+            phrases.append(f"{_MONTH_TITLES[item.start - 1]} through {_MONTH_TITLES[item.end - 1]}")
+        else:
+            phrases.append(
+                f"every {_ordinal_step(item.step)} month from {_MONTH_TITLES[item.start - 1]} "
+                f"through {_MONTH_TITLES[item.end - 1]}"
+            )
+    if names:
+        phrases.insert(0, join_words(names))
+    if all(item.kind == "any" for item in field.items):
+        return join_words(phrases)
+    return "only in " + join_words(phrases)
