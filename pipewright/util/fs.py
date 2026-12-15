@@ -301,3 +301,37 @@ def render_tree(root: PathLike, *, max_depth: int | None = None, exclude: Iterab
     dirs, files = counts["dirs"], counts["files"]
     lines += ["", f"{dirs} director{'y' if dirs == 1 else 'ies'}, {files} file{'' if files == 1 else 's'}"]
     return "\n".join(lines)
+
+
+@dataclasses.dataclass(frozen=True)
+class FileInfo:
+    """Metadata of one directory entry as returned by :func:`list_files`."""
+
+    path: Path
+    size: int
+    mtime: float
+    mode: int
+    is_dir: bool
+
+
+_SORT_KEYS = {
+    "name": lambda info: info.path.name.lower(),
+    "size": lambda info: info.size,
+    "mtime": lambda info: info.mtime,
+    "type": lambda info: (not info.is_dir, info.path.suffix.lower(), info.path.name.lower()),
+}
+
+
+def list_files(directory: PathLike, pattern: str = "*", *, recursive: bool = False, include_hidden: bool = False,
+               sort: str = "name", reverse: bool = False) -> list[FileInfo]:
+    """Stat the entries of ``directory`` matching ``pattern`` (recursively with ``recursive``)."""
+    if sort not in _SORT_KEYS:
+        raise ConfigError(f"unknown sort key {sort!r}; expected one of {', '.join(_SORT_KEYS)}", details={"sort": sort})
+    infos = []
+    glob = f"**/{pattern}" if recursive else pattern
+    for rel in expand_glob(glob, directory, include_hidden=include_hidden, include_dirs=True):
+        with contextlib.suppress(FileNotFoundError):
+            st = (Path(directory) / rel).stat()
+            infos.append(FileInfo(rel, st.st_size, st.st_mtime, st.st_mode, stat.S_ISDIR(st.st_mode)))
+    infos.sort(key=_SORT_KEYS[sort], reverse=reverse)
+    return infos
