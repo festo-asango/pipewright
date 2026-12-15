@@ -293,3 +293,7 @@ def _text_suggestions(column: ColumnProfile, opts: SuggestOptions, evidence: flo
                           "severity": opts.soft_severity},
                          f"lengths of {name} ranged from {column.min_length} to {column.max_length}", 0.5 * evidence))
     return out
+
+
+def _iso(value: Any) -> Any:
+    return value.isoformat() if hasattr(value, "isoformat") else value
