@@ -99,3 +99,94 @@ class Schedule(abc.ABC):
 
     def __hash__(self) -> int:
         return hash(repr(sorted(self.to_dict().items())))
+
+
+class CronSchedule(Schedule):
+    """Schedule driven by a cron expression."""
+
+    kind = "cron"
+
+    def __init__(self, expression: str | CronExpression, *, timezone: str | _dt.tzinfo | None = None) -> None:
+        if isinstance(expression, CronExpression):
+            if timezone is not None and get_timezone(timezone) != expression.timezone:
+                expression = CronExpression(
+                    expression.source,
+                    timezone=timezone,
+                    in_gap=expression.in_gap,
+                    in_overlap=expression.in_overlap,
+                )
+            self.cron = expression
+        else:
+            self.cron = CronExpression(expression, timezone=timezone)
+        self.timezone = self.cron.timezone
+
+    def next_after(self, after: _dt.datetime) -> _dt.datetime | None:
+        try:
+            return self.cron.next(after)
+        except SchedulerError:
+            return None
+
+    def previous_before(self, before: _dt.datetime) -> _dt.datetime | None:
+        try:
+            return self.cron.previous(before)
+        except SchedulerError:
+            return None
+
+    def describe(self) -> str:
+        return describe_cron(self.cron)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"type": self.kind, **self.cron.to_dict()}
+
+
+class IntervalSchedule(Schedule):
+    """Fixed-period schedule.
+
+    Three modes, chosen from the arguments:
+
+    * **elapsed** (default): instants ``anchor + k * every``.  The anchor
+      defaults to ``start`` or the Unix epoch, so ``every=15m`` fires on the
+      quarter hour.  Periods measure real elapsed time, unaffected by DST.
+    * **daily window**: with ``start_time`` and/or ``end_time`` and a period
+      shorter than a day, each local day fires at ``start_time + k * every``
+      up to ``end_time`` (inclusive; windows may cross midnight).
+    * **calendar days**: a period of whole days fires at ``start_time``
+      (default midnight) local time every N days, keeping the wall-clock time
+      steady across DST changes.
+
+    ``start`` and ``end`` bound the active period (both inclusive).
+    """
+
+    kind = "interval"
+
+    def __init__(
+        self,
+        every: _dt.timedelta | str | float,
+        *,
+        start_time: _dt.time | str | None = None,
+        end_time: _dt.time | str | None = None,
+        anchor: _dt.datetime | str | None = None,
+        start: _dt.datetime | str | None = None,
+        end: _dt.datetime | str | None = None,
+        timezone: str | _dt.tzinfo | None = None,
+    ) -> None:
+        self.timezone = get_timezone(timezone)
+        self.every = _coerce_period(every)
+        self.start_time = parse_time_of_day(start_time) if isinstance(start_time, str) else start_time
+        self.end_time = parse_time_of_day(end_time) if isinstance(end_time, str) else end_time
+        self.anchor = self._moment(anchor)
+        self.start = self._moment(start)
+        self.end = self._moment(end)
+        if self.start is not None and self.end is not None and self.end < self.start:
+            raise SchedulerError("interval schedule ends before it starts", details=self.to_dict())
+        whole_days = self.every % _DAY == _dt.timedelta(0)
+        if whole_days and self.end_time is not None:
+            raise SchedulerError("an end time only applies to intervals shorter than a day", details=self.to_dict())
+        if whole_days:
+            self.mode = "calendar"
+        elif self.start_time is not None or self.end_time is not None:
+            self.mode = "window"
+            if self.anchor is not None:
+                raise SchedulerError("an anchor cannot be combined with a daily start/end time", details=self.to_dict())
+        else:
+            self.mode = "elapsed"
