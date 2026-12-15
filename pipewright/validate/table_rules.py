@@ -307,3 +307,25 @@ class CustomRule(Rule):
         if observed is not None:
             text += f" (observed {format_value(observed)})"
         return self.make_result(passed, text, observed=observed, checked_count=len(indices))
+
+
+def resolve_callable(func: Callable[..., Any] | str) -> Callable[..., Any]:
+    """Return ``func`` itself or import a ``"module:attribute"`` reference."""
+    if callable(func):
+        return func
+    if not isinstance(func, str) or ":" not in func:
+        raise ConfigError(f"custom: 'func' must be a callable or 'module:function', got {func!r}")
+    module_name, _, attribute = func.partition(":")
+    try:
+        target: Any = importlib.import_module(module_name)
+    except ImportError as exc:
+        raise ConfigError(f"custom: cannot import module {module_name!r}: {exc}") from exc
+    for part in attribute.split("."):
+        try:
+            target = getattr(target, part)
+        except AttributeError:
+            raise ConfigError(f"custom: {module_name!r} has no attribute {attribute!r}") from None
+    if not callable(target):
+        raise ConfigError(f"custom: {func!r} is not callable")
+    return target
+
