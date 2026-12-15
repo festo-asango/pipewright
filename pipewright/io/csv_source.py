@@ -49,3 +49,118 @@ class _Lines:
             if self._comment and line.lstrip().startswith(self._comment):
                 continue
             return line
+
+
+def _chunks(items: Iterator[RowPair], size: int) -> Iterator[list[RowPair]]:
+    while True:
+        chunk = list(itertools.islice(items, size))
+        if not chunk:
+            return
+        yield chunk
+
+
+@SOURCES.register(aliases=("delimited",))
+class CsvSource(FileSource):
+    """Read delimited text files.
+
+    Dialect options (``delimiter``, ``quotechar``, ``escapechar``,
+    ``doublequote``, ``quoting``, ``skipinitialspace``) default to sniffing
+    the delimiter from the first ``sniff_bytes`` characters.
+
+    ``header``
+        ``True`` (first row holds names), ``False`` or ``"auto"`` (sniff).
+    ``columns``
+        Column names; replaces the header names or names headerless data.
+    ``usecols``
+        Subset of columns to keep, by name or zero-based position.
+    ``schema`` / ``types`` / ``infer_types`` / ``infer_sample``
+        An explicit schema wins; otherwise types are inferred from the first
+        ``infer_sample`` rows (``None`` = every row when reading fully) with
+        ``types`` pinning individual columns.  Without inference every column
+        is a string.
+    ``null_values``
+        Strings read as null (default: the empty string).
+    ``skip_rows`` / ``comment`` / ``skip_blank_lines``
+        Physical lines skipped before the header, full-line comment prefix,
+        and whether empty lines are ignored.
+    ``short_rows`` / ``long_rows``
+        ``pad`` short rows with nulls or raise (``error``); ``truncate`` or
+        reject (``error``) extra fields.  Trailing empty fields are always
+        tolerated.
+    ``trim``
+        Strip surrounding whitespace from every value.
+    ``on_type_error``
+        ``raise`` or ``null`` when a value does not fit its column type.
+    """
+
+    name = "csv"
+    #: Delimiter used when the option is not given; ``None`` sniffs it.
+    default_delimiter: ClassVar[str | None] = None
+
+    def __init__(
+        self,
+        path: Any,
+        *,
+        delimiter: str | None = None,
+        quotechar: str | None = '"',
+        escapechar: str | None = None,
+        doublequote: bool = True,
+        quoting: str | int = "minimal",
+        skipinitialspace: bool = False,
+        header: bool | str = True,
+        columns: Sequence[str] | None = None,
+        usecols: Sequence[str | int] | None = None,
+        types: Mapping[str, str] | None = None,
+        infer_types: bool = True,
+        infer_sample: int | None = 1000,
+        null_values: Sequence[str] | str | None = ("",),
+        skip_rows: int = 0,
+        comment: str | None = None,
+        skip_blank_lines: bool = True,
+        short_rows: str = "pad",
+        long_rows: str = "error",
+        trim: bool = False,
+        on_type_error: str = "raise",
+        preserve_leading_zeros: bool = True,
+        sniff_bytes: int = 65536,
+        **options: Any,
+    ) -> None:
+        super().__init__(path, **options)
+        delimiter = delimiter if delimiter is not None else self.default_delimiter
+        self.sniff = delimiter is None
+        self.dialect = DialectOptions.create(
+            delimiter=delimiter or ",",
+            quotechar=quotechar,
+            escapechar=escapechar,
+            doublequote=doublequote,
+            quoting=quoting,
+            skipinitialspace=skipinitialspace,
+        )
+        if isinstance(header, str):
+            if header.lower() != "auto":
+                raise ConfigError(f"header must be true, false or 'auto', got {header!r}")
+            header = "auto"
+        self.header = header
+        self.columns = list(columns) if columns is not None else None
+        if self.columns is not None and len(set(self.columns)) != len(self.columns):
+            raise ConfigError("columns contains duplicate names", details={"columns": self.columns})
+        self.usecols = list(usecols) if usecols is not None else None
+        self.types = {name: DataType.parse(t) for name, t in (types or {}).items()}
+        self.infer_types = bool(infer_types)
+        self.infer_sample = check_non_negative("infer_sample", infer_sample)
+        self.null_values = NullValues(null_values)
+        self.skip_rows = check_non_negative("skip_rows", skip_rows, allow_none=False) or 0
+        if comment is not None and not comment:
+            raise ConfigError("comment must be a non-empty prefix or None")
+        self.comment = comment
+        self.skip_blank_lines = bool(skip_blank_lines)
+        self.short_rows = check_choice("short_rows", short_rows, ("pad", "error"))
+        self.long_rows = check_choice("long_rows", long_rows, ("error", "truncate"))
+        self.trim = bool(trim)
+        self.on_type_error = check_choice("on_type_error", on_type_error, ("raise", "null"))
+        self.preserve_leading_zeros = bool(preserve_leading_zeros)
+        if not isinstance(sniff_bytes, int) or sniff_bytes < 256:
+            raise ConfigError("sniff_bytes must be an integer of at least 256")
+        self.sniff_bytes = sniff_bytes
+
+    # -- scanning ------------------------------------------------------------
