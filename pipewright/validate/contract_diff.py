@@ -170,3 +170,72 @@ def _schema_changes(old: Contract, new: Contract) -> list[ContractChange]:
             False, old.strict_schema, new.strict_schema,
         ))
     return changes
+
+
+def _is_safe_type_change(before: DataType, after: DataType) -> bool:
+    """Narrowing (e.g. ``float`` -> ``int``) keeps every old consumer working; widening does not."""
+    return after is not DataType.ANY and common_supertype(before, after) is before and before is not DataType.STRING
+
+
+def _constraint_changes(old: Contract, new: Contract) -> list[ContractChange]:
+    changes = []
+    # Constraints of added or removed columns are covered by the column change itself.
+    shared = [name for name in old.schema.names if name in new.schema]
+    for column in sorted(c for c in set(old.constraints) | set(new.constraints) if c in shared):
+        before = old.constraints.get(column, {})
+        after = new.constraints.get(column, {})
+        for key in sorted(set(before) | set(after)):
+            if key == "severity" or before.get(key) == after.get(key):
+                continue
+            target = f"{column}.{key}"
+            if key not in after:
+                changes.append(ContractChange("constraint_removed", target, f"constraint {key} removed from {column!r}",
+                                              True, before[key], None))
+            elif key not in before:
+                changes.append(ContractChange("constraint_added", target, f"constraint {key} added to {column!r}",
+                                              False, None, after[key]))
+            else:
+                loosened = _loosened(key, before[key], after[key])
+                changes.append(ContractChange(
+                    "constraint_changed", target,
+                    f"constraint {key} of {column!r} changed from {format_value(before[key])} to {format_value(after[key])}",
+                    loosened, before[key], after[key],
+                ))
+    return changes
+
+
+def _loosened(key: str, before: Any, after: Any) -> bool:
+    """Whether changing a constraint from ``before`` to ``after`` weakens the guarantee."""
+    try:
+        if key in ("min", "exclusive_min", "min_length"):
+            return after < before
+        if key in ("max", "exclusive_max", "max_length"):
+            return after > before
+    except TypeError:
+        return True
+    if key in ("allowed", "enum"):
+        return not set(map(repr, after)) <= set(map(repr, before))
+    if key in ("required", "unique"):
+        return bool(before) and not bool(after)
+    return True
+
+
+def _rule_changes(old: Contract, new: Contract) -> list[ContractChange]:
+    before = {rule.rule_id: rule for rule in old.rules}
+    after = {rule.rule_id: rule for rule in new.rules}
+    changes = []
+    for rule_id, rule in before.items():
+        if rule_id not in after:
+            changes.append(ContractChange("rule_removed", rule_id, f"rule {rule_id!r} removed", True, rule.to_config(), None))
+            continue
+        updated = after[rule_id]
+        old_config, new_config = rule.to_config(), updated.to_config()
+        if old_config != new_config:
+            changes.append(ContractChange(
+                "rule_changed", rule_id, f"rule {rule_id!r} changed{_rule_change_note(rule, updated)}",
+                _rule_loosened(rule, updated, old_config, new_config), old_config, new_config,
+            ))
+    for rule_id, rule in after.items():
+        if rule_id not in before:
+            changes.append(ContractChange("rule_added", rule_id, f"rule {rule_id!r} added", False, None, rule.to_config()))
+    return changes
