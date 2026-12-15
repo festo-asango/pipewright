@@ -126,3 +126,19 @@ class JsonRenderer(Renderer):
                 }
             if not self.include_rows:
                 data.pop("rows", None)
+
+
+def load_report(text: str | bytes) -> Report:
+    """Parse JSON produced by :class:`JsonRenderer` (or a bare ``Report.to_dict``) into a report."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"invalid report JSON: {exc.msg}", details={"line": exc.lineno, "column": exc.colno}) from exc
+    if not isinstance(data, dict):
+        raise ConfigError("report JSON must be an object")
+    if data.get("format") == FORMAT_TAG:
+        version = data.get("version")
+        if version != FORMAT_VERSION:
+            raise ConfigError(f"unsupported report format version {version!r}", details={"supported": FORMAT_VERSION})
+        data = data.get("report", {})
+    return Report.from_dict(data)
