@@ -86,3 +86,33 @@ def column_stats(values: Iterable[Any], name: str = "", dtype: DataType | None =
         if lengths:
             stats.min_length, stats.max_length = min(lengths), max(lengths)
     return stats
+
+
+class _Ordered:
+    """Sort key using the core total order (mixed types never raise)."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+    def __lt__(self, other: "_Ordered") -> bool:
+        return compare_values(self.value, other.value) < 0
+
+
+def _numeric(stats: ColumnStats, numbers: list[float]) -> None:
+    finite = [n for n in numbers if math.isfinite(n)]
+    if not finite:
+        return
+    n = len(finite)
+    mean = math.fsum(finite) / n
+    stats.mean = mean
+    stats.stddev = math.sqrt(math.fsum((x - mean) ** 2 for x in finite) / (n - 1)) if n > 1 else None
+    stats.median = percentile(finite, 0.5)
+    stats.q1 = percentile(finite, 0.25)
+    stats.q3 = percentile(finite, 0.75)
+
+
+def table_stats(table: Table, *, top: int = 3) -> list[ColumnStats]:
+    """Statistics for every column of ``table`` in schema order."""
+    return [column_stats(table.column(f.name), f.name, f.dtype, top=top) for f in table.schema]
