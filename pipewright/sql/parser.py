@@ -302,3 +302,60 @@ class Parser(ExpressionParser):
         if not isinstance(source, Query):
             source = Query(source)
         return Insert(table, source, columns, pos=start.pos)
+
+    def _parse_update(self) -> Update:
+        start = self.expect_keyword("UPDATE")
+        table = self.expect_identifier("a table name")
+        alias = None
+        if not self.at_keyword("SET"):
+            alias = self._parse_alias()
+        self.expect_keyword("SET")
+        assignments = []
+        seen: set[str] = set()
+        while True:
+            token = self.current
+            column = self.expect_identifier("a column name")
+            if self.accept_op("."):
+                if column not in (table, alias):
+                    self.error(f"SET column qualifier {column!r} does not name the updated table", token)
+                column = self.expect_identifier("a column name")
+            if column in seen:
+                self.error(f"column {column!r} is assigned more than once", token)
+            seen.add(column)
+            self.expect_op("=")
+            assignments.append((column, self.parse_expr()))
+            if not self.accept_op(","):
+                break
+        where = self.parse_expr() if self.accept_keyword("WHERE") else None
+        return Update(table, tuple(assignments), where, alias, pos=start.pos)
+
+    def _parse_delete(self) -> Delete:
+        start = self.expect_keyword("DELETE")
+        self.expect_keyword("FROM")
+        table = self.expect_identifier("a table name")
+        alias = None if self.at_keyword("WHERE") else self._parse_alias()
+        where = self.parse_expr() if self.accept_keyword("WHERE") else None
+        return Delete(table, where, alias, pos=start.pos)
+
+    # -- data definition ----------------------------------------------------------
+
+    def _parse_create(self) -> CreateTable:
+        start = self.expect_keyword("CREATE")
+        self.expect_keyword("TABLE")
+        if_not_exists = False
+        if self.accept_word("IF"):
+            self.expect_keyword("NOT")
+            self.expect_keyword("EXISTS")
+            if_not_exists = True
+        name = self.expect_identifier("a table name")
+        if self.accept_keyword("AS"):
+            query = self.parse_query()
+            return CreateTable(name, query=query, if_not_exists=if_not_exists, pos=start.pos)
+        self.expect_op("(")
+        columns = [self._parse_column_def()]
+        while self.accept_op(","):
+            columns.append(self._parse_column_def())
+        self.expect_op(")")
+        if len({c.name for c in columns}) != len(columns):
+            self.error(f"duplicate column name in table {name!r}", start)
+        return CreateTable(name, tuple(columns), if_not_exists=if_not_exists, pos=start.pos)
