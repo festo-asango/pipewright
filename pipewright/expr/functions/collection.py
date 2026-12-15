@@ -270,3 +270,75 @@ def map_get(mapping: Any, key: Any, default: Any = None) -> Any:
 
 
 _PATH_TOKEN = re.compile(r"\[(-?\d+)\]|\[(['\"])(.*?)\2\]|([^.\[\]]+)")
+
+
+def parse_path(path: str) -> list[str | int]:
+    """Split a JSON path (``a.b[0]``, ``$.a.0``, ``a['x.y']``) into keys and indexes."""
+    text = path.strip()
+    if text.startswith("$"):
+        text = text[1:].lstrip(".")
+    steps: list[str | int] = []
+    position = 0
+    while position < len(text):
+        if text[position] == ".":
+            position += 1
+            continue
+        match = _PATH_TOKEN.match(text, position)
+        if not match:
+            raise ExpressionError(f"invalid JSON path {path!r} at character {position}")
+        index, _, quoted, name = match.groups()
+        if index is not None:
+            steps.append(int(index))
+        elif quoted is not None:
+            steps.append(quoted)
+        else:
+            steps.append(int(name) if name.lstrip("-").isdigit() else name)
+        position = match.end()
+    return steps
+
+
+def _check_path(args: list[Any]) -> str | None:
+    path = constant_string(args, 1)
+    if path is None:
+        return None
+    try:
+        parse_path(path)
+    except ExpressionError as exc:
+        return exc.message
+    return None
+
+
+@scalar("json_get", "document:any", "path:string", returns=DataType.ANY, category="collection", aliases=("json_extract",), validator=_check_path)
+def json_get(document: Any, path: str) -> Any:
+    """Value at ``path`` inside a map/list or a JSON string; null when any step is missing."""
+    current: Any = document
+    if isinstance(current, str):
+        try:
+            current = json.loads(current)
+        except json.JSONDecodeError:
+            return None
+    for step in parse_path(path):
+        if isinstance(current, dict):
+            current = current.get(step if step in current else str(step))
+        elif isinstance(current, list) and isinstance(step, int):
+            current = current[step] if -len(current) <= step < len(current) else None
+        else:
+            return None
+        if current is None:
+            return None
+    return current
+
+
+@scalar("parse_json", "text:string", returns=DataType.ANY, category="collection", aliases=("json_parse",))
+def parse_json(text: Any) -> Any:
+    """Decode a JSON document; raises on invalid JSON."""
+    try:
+        return json.loads(to_text(text))
+    except json.JSONDecodeError as exc:
+        raise ExpressionError(f"parse_json(): {exc.msg} at character {exc.pos}") from None
+
+
+@scalar("to_json", "value:any", returns=DataType.STRING, category="collection", propagate_nulls=False)
+def to_json(value: Any) -> str:
+    """Encode a value as compact JSON (dates as ISO strings, null as ``null``)."""
+    return json.dumps(value, default=lambda v: v.isoformat() if hasattr(v, "isoformat") else str(v), separators=(",", ":"))
