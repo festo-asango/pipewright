@@ -97,3 +97,46 @@ class Calendar(abc.ABC):
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__} {self.name!r}>"
+
+
+class HolidayRule(abc.ABC):
+    """Produces holiday dates for a given year."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    @abc.abstractmethod
+    def dates(self, year: int) -> list[_dt.date]: ...
+
+    @abc.abstractmethod
+    def to_dict(self) -> dict[str, Any]: ...
+
+
+class FixedDateRule(HolidayRule):
+    """Same month/day every year, optionally moved off weekends.
+
+    ``observance``: ``"none"``; ``"nearest_weekday"`` (Saturday -> Friday,
+    Sunday -> Monday); ``"next_monday"`` (weekend -> following Monday).
+    """
+
+    def __init__(self, month: int, day: int, name: str = "", *, observance: str = "none") -> None:
+        super().__init__(name or f"{month:02d}-{day:02d}")
+        if observance not in ("none", "nearest_weekday", "next_monday"):
+            raise SchedulerError(f"unknown observance {observance!r}")
+        _dt.date(2000, month, day)  # validates month/day, allowing 29 February
+        self.month, self.day, self.observance = month, day, observance
+
+    def dates(self, year: int) -> list[_dt.date]:
+        try:
+            actual = _dt.date(year, self.month, self.day)
+        except ValueError:
+            return []
+        weekday = actual.weekday()
+        if self.observance == "nearest_weekday" and weekday >= 5:
+            actual += _dt.timedelta(days=-1 if weekday == 5 else 1)
+        elif self.observance == "next_monday" and weekday >= 5:
+            actual += _dt.timedelta(days=7 - weekday)
+        return [actual]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"rule": "fixed", "month": self.month, "day": self.day, "name": self.name, "observance": self.observance}
