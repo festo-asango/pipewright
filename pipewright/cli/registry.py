@@ -72,3 +72,69 @@ def command(
         return configure
 
     return decorator
+
+
+def _sentence(text: str) -> str:
+    text = text.strip()
+    if not text:
+        return text
+    return text[0].upper() + text[1:] + ("" if text.endswith(".") else ".")
+
+
+def add_global_options(parser: argparse.ArgumentParser, *, suppress: bool) -> None:
+    """Add the options every command accepts.
+
+    With ``suppress`` the options get :data:`argparse.SUPPRESS` defaults, so a
+    subcommand parser only sets them when they are given after the
+    subcommand and never overwrites values given before it.
+    """
+    default = argparse.SUPPRESS if suppress else None
+    group = parser.add_argument_group("global options")
+    group.add_argument("--config", metavar="FILE", default=default, help="settings file (default: pipewright.toml of the project)")
+    group.add_argument("--log-level", choices=LOG_LEVELS, type=str.upper, default=default, help="logging threshold")
+    group.add_argument("--log-format", choices=LOG_FORMATS, default=default, help="log line format")
+    group.add_argument("--json", action="store_true", default=argparse.SUPPRESS if suppress else False, help="machine-readable JSON output")
+    group.add_argument("--no-color", action="store_true", default=argparse.SUPPRESS if suppress else False, help="disable coloured output")
+
+
+@functools.lru_cache(maxsize=1)
+def global_parent() -> argparse.ArgumentParser:
+    """Parent parser carrying the global options with suppressed defaults."""
+    parent = argparse.ArgumentParser(add_help=False)
+    add_global_options(parent, suppress=True)
+    return parent
+
+
+class HelpFormatter(argparse.RawDescriptionHelpFormatter):
+    """Keeps descriptions as written and widens the option column a little."""
+
+    def __init__(self, prog: str) -> None:
+        super().__init__(prog, max_help_position=32)
+
+
+class CommandGroup:
+    """Adds subcommands that inherit the global options."""
+
+    def __init__(self, action: Any) -> None:
+        self._action = action
+
+    def add(
+        self,
+        name: str,
+        *,
+        help: str,
+        handler: Handler | None = None,
+        aliases: Sequence[str] = (),
+        description: str = "",
+    ) -> argparse.ArgumentParser:
+        parser = self._action.add_parser(
+            name,
+            help=help,
+            aliases=list(aliases),
+            description=description or _sentence(help),
+            parents=[global_parent()],
+            formatter_class=HelpFormatter,
+        )
+        if handler is not None:
+            parser.set_defaults(handler=handler)
+        return parser
