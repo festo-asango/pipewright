@@ -146,3 +146,36 @@ class CatalogRecorder:
         )
 
     # -- steps ---------------------------------------------------------------------------
+
+    def _step_started(self, event: Event) -> None:
+        run_id = self._ensure_run(event)
+        self.catalog.runs.start_step(run_id, str(event.payload["step"]), started_at=_when(event))
+
+    def _step_finished(self, event: Event) -> None:
+        run_id = self._ensure_run(event)
+        step = str(event.payload["step"])
+        default = RunStatus.FAILED if event.kind == "step.failed" else RunStatus.SUCCESS
+        status = RunStatus.parse(event.get("status") or default)
+        error = event.get("error")
+        self.catalog.runs.finish_step(
+            run_id,
+            step,
+            status if status.is_terminal else default,
+            error=str(error) if error is not None else None,
+            metrics=event.get("metrics") or {},
+            rows_in=event.get("rows_in"),
+            rows_out=event.get("rows_out"),
+            finished_at=_when(event),
+        )
+        if self.record_lineage and status is not RunStatus.FAILED:
+            self._record_lineage(event, run_id, step)
+
+    def _record_lineage(self, event: Event, run_id: str, step: str) -> None:
+        inputs, outputs = _names(event.get("inputs")), _names(event.get("outputs"))
+        if not (inputs or outputs):
+            return
+        if self.register_outputs:
+            for name in outputs:
+                if not self.catalog.datasets.exists(name):
+                    self.catalog.datasets.register(name, description=f"produced by step {step!r}")
+        self.catalog.lineage.record(step, inputs=inputs, outputs=outputs, run_id=run_id)
