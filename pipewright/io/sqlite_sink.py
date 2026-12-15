@@ -123,3 +123,37 @@ class SqliteSink(InheritedOptions, Sink):
         self.timeout = float(timeout)
 
     # -- table preparation ---------------------------------------------------
+
+    def _prepare(self, connection: sqlite3.Connection, schema: Schema) -> Schema:
+        """Create, replace or extend the target table; return its effective schema."""
+        exists = table_exists(connection, self.table)
+        if exists and self.mode == "error":
+            raise ConnectorError(f"table {self.table!r} already exists", details={"table": self.table})
+        if exists and self.mode == "replace":
+            connection.execute(f"DROP TABLE {quote_table(self.table)}")
+            exists = False
+        if not exists:
+            if not self.create:
+                raise ConnectorError(f"table {self.table!r} does not exist and create=False", details={"table": self.table})
+            connection.execute(create_table_sql(self.table, schema, key=self.key, column_types=self.column_types))
+            return schema
+        existing = table_schema(connection, self.table)
+        missing = [field for field in schema if field.name not in existing]
+        if missing:
+            if not self.add_columns:
+                names = [field.name for field in missing]
+                raise ConnectorError(
+                    f"table {self.table!r} has no column(s) {', '.join(names)}; set add_columns=True to add them",
+                    details={"table": self.table, "missing": names},
+                )
+            for field in missing:
+                sql_type = self.column_types.get(field.name, declared_type(field.dtype))
+                connection.execute(
+                    f"ALTER TABLE {quote_table(self.table)} ADD COLUMN {quote_identifier(field.name)} {sql_type}".rstrip()
+                )
+                existing = existing.append(field)
+        if self.mode == "truncate":
+            connection.execute(f"DELETE FROM {quote_table(self.table)}")
+        if self.mode == "upsert":
+            self._ensure_unique_key(connection)
+        return existing
