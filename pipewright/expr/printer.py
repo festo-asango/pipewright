@@ -235,3 +235,41 @@ class SourcePrinter(NodeVisitor[str]):
 
 
 _PRINTER = SourcePrinter()
+
+
+def to_source(node: Node) -> str:
+    """Render ``node`` as expression source with minimal parentheses."""
+    return _PRINTER.visit(node)
+
+
+def dump(node: Node, indent: str = "  ") -> str:
+    """Multi-line structural rendering of a tree, one node per line."""
+    lines: list[str] = []
+
+    def describe(current: Node) -> str:
+        if isinstance(current, Literal):
+            try:
+                return f"Literal {format_literal(current.value)}"
+            except ExpressionError:
+                return f"Literal {current.value!r}"
+        if isinstance(current, Column):
+            return f"Column {quote_identifier(current.name)}"
+        attributes = []
+        for attr in _DUMP_ATTRIBUTES:
+            value = getattr(current, attr, None)
+            if value is not None and value is not False:
+                attributes.append(f"{attr}={value}")
+        if isinstance(current, IsBool):
+            attributes.append(f"value={'true' if current.value else 'false'}")
+        if isinstance(current, Cast):
+            attributes.append(f"target={current.target.value}")
+        suffix = (" " + " ".join(attributes)) if attributes else ""
+        return type(current).__name__ + suffix
+
+    def visit(current: Node, level: int) -> None:
+        lines.append(indent * level + describe(current))
+        for child in current.children():
+            visit(child, level + 1)
+
+    visit(node, 0)
+    return "\n".join(lines)
