@@ -260,3 +260,25 @@ class SequentialExecutor(Executor):
 
 #: Executor classes by name; :mod:`.threaded` adds ``threaded``.
 EXECUTORS: dict[str, Callable[..., Executor]] = {"sequential": SequentialExecutor}
+
+
+def register_executor(name: str, factory: Callable[..., Executor]) -> None:
+    EXECUTORS[name.strip().lower()] = factory
+
+
+def get_executor(executor: str | Executor = "sequential", **kwargs: Any) -> Executor:
+    """Instantiate an executor by name (keyword arguments it does not accept are ignored)."""
+    if isinstance(executor, Executor):
+        return executor
+    key = str(executor).strip().lower()
+    factory = EXECUTORS.get(key)
+    if factory is None:
+        hint = suggest(key, EXECUTORS)
+        message = f"unknown executor {executor!r}; expected one of {', '.join(sorted(EXECUTORS))}"
+        if hint:
+            message += f" (did you mean {hint!r}?)"
+        raise ConfigError(message, details={"executor": executor})
+    accepted = inspect.signature(factory).parameters
+    if not any(p.kind is p.VAR_KEYWORD for p in accepted.values()):
+        kwargs = {k: v for k, v in kwargs.items() if k in accepted}
+    return factory(**kwargs)
