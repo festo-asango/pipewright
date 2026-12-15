@@ -65,3 +65,27 @@ class Metrics:
                 for name, values in self.timers.items()
             }
             return {"counters": dict(self.counters), "gauges": dict(self.gauges), "timers": timers}
+
+
+class CancelToken:
+    """Cooperative cancellation flag checked between units of work."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+        self.reason: str | None = None
+
+    def cancel(self, reason: str = "cancelled") -> None:
+        self.reason = reason
+        self._event.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def raise_if_cancelled(self) -> None:
+        if self._event.is_set():
+            raise Cancelled(self.reason or "cancelled")
+
+    def wait(self, timeout: float) -> bool:
+        """Sleep up to ``timeout`` seconds; return True if cancelled meanwhile."""
+        return self._event.wait(timeout)
