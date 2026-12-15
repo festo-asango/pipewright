@@ -344,3 +344,71 @@ class OneHot(TableTransform):
         flag_type = DataType.INT if self.dtype == "int" else DataType.BOOL
         schema = Schema([*base, *(Field(n, flag_type, nullable=False) for n in all_names)])
         return Table(schema, rows, validate=False)
+
+
+@TRANSFORMS.register("percent_rank", aliases=("rank_percentile", "quantile_rank"))
+class PercentRank(TableTransform):
+    """Percentile rank of each value within its column (or partition).
+
+    ``method`` decides the rank of tied values: ``average`` (default),
+    ``min`` or ``max``.  Ranks are scaled to ``[0, 1]`` as
+    ``(rank - 1) / (n - 1)``, or multiplied by 100 with ``percent``.
+    """
+
+    name = "percent_rank"
+
+    def __init__(
+        self,
+        column: str,
+        output: str | None = None,
+        partition_by: str | Sequence[str] | None = None,
+        method: str = "average",
+        descending: bool = False,
+        percent: bool = False,
+    ) -> None:
+        self.column = column
+        self.output = output or f"{column}_pct_rank"
+        self.partition_by = as_list(partition_by, "partition_by")
+        self.method = check_choice(method, ("average", "min", "max"), "method")
+        self.descending = bool(descending)
+        self.percent = bool(percent)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        input_schema.field(self.column)
+        input_schema.require(self.partition_by)
+        return input_schema.replace(Field(self.output, DataType.FLOAT))
+
+    def _ranks(self, values: list[Any]) -> list[float | None]:
+        present = sorted((i for i, v in enumerate(values) if not is_null(v)), key=lambda i: SortKey(values[i]))
+        if self.descending:
+            present.reverse()
+        n = len(present)
+        result: list[float | None] = [None] * len(values)
+        start = 0
+        while start < n:
+            end = start
+            while end + 1 < n and compare_values(values[present[end + 1]], values[present[start]]) == 0:
+                end += 1
+            rank = {"min": start, "max": end, "average": (start + end) / 2}[self.method]
+            scaled = rank / (n - 1) if n > 1 else 0.0
+            for position in range(start, end + 1):
+                result[present[position]] = scaled * 100 if self.percent else scaled
+            start = end + 1
+        return result
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = self.output_schema(table.schema)
+        groups: dict[tuple, list[int]] = {}
+        for index, row in enumerate(table.rows):
+            groups.setdefault(tuple(hashable(row[c]) for c in self.partition_by), []).append(index)
+        ranks: list[float | None] = [None] * table.num_rows
+        for indices in groups.values():
+            for i, rank in zip(indices, self._ranks([table.rows[i][self.column] for i in indices])):
+                ranks[i] = rank
+        names = schema.names
+        rows = []
+        for row, rank in zip(table.rows, ranks):
+            out = dict(row)
+            out[self.output] = rank
+            rows.append({n: out[n] for n in names})
+        return Table(schema, rows, validate=False)
