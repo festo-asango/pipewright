@@ -256,3 +256,46 @@ class Compiler:
             return in_list(value, [item(row) for item in items], negated)
 
         return dynamic_in
+
+    def _between(self, node: Between) -> RowFn:
+        operand, low, high = (self.compile(child) for child in (node.operand, node.low, node.high))
+        op = self._guard(node, runtime.between)
+        negated = node.negated
+
+        def between(row: Row) -> Any:
+            value = operand(row)
+            lower = low(row)
+            return op(value, lower, high(row), negated)
+
+        return between
+
+    def _constant_pattern(self, pattern: Node, build: Callable[[str], re.Pattern[str]]) -> re.Pattern[str] | None:
+        if isinstance(pattern, Literal) and isinstance(pattern.value, str):
+            try:
+                return build(pattern.value)
+            except ExpressionError:
+                return None
+        return None
+
+    def _matcher(self, node: Like | RegexMatch, regex: re.Pattern[str] | None, generic: Callable[..., Any]) -> RowFn:
+        operand = self.compile(node.operand)
+        negated, insensitive = node.negated, node.case_insensitive
+        if regex is not None:
+            test = regex.fullmatch if isinstance(node, Like) else regex.search
+            to_text = runtime.to_text
+
+            def constant_pattern(row: Row) -> Any:
+                value = operand(row)
+                if value is None:
+                    return None
+                return (test(to_text(value)) is not None) != negated
+
+            return constant_pattern
+        pattern = self.compile(node.pattern)
+        op = self._guard(node, generic)
+
+        def dynamic_pattern(row: Row) -> Any:
+            value = operand(row)
+            return op(value, pattern(row), negated, insensitive)
+
+        return dynamic_pattern
