@@ -247,3 +247,43 @@ class StepCache:
         """Remove every entry; returns how many were removed."""
         with self._lock:
             return self._remove(self.entries())
+
+    def prune(self, *, max_entries: int | None = None, max_age: float | None = None) -> int:
+        """Evict entries older than ``max_age`` and beyond ``max_entries`` (LRU)."""
+        limit = max_entries if max_entries is not None else self.max_entries
+        age = max_age if max_age is not None else self.max_age
+        with self._lock:
+            entries = self.entries()
+            doomed: list[CacheEntry] = []
+            if age is not None:
+                cutoff = time.time() - age
+                doomed.extend(e for e in entries if e.accessed_at < cutoff)
+            survivors = [e for e in entries if e not in doomed]
+            if limit is not None and len(survivors) > limit:
+                doomed.extend(survivors[limit:])
+            return self._remove(doomed)
+
+    def size_bytes(self) -> int:
+        return directory_size(self.directory) if self.directory.exists() else 0
+
+    def describe(self) -> dict[str, Any]:
+        """Summary for ``pipewright cache info`` style output."""
+        entries = self.entries()
+        steps: dict[str, int] = {}
+        for entry in entries:
+            steps[entry.step] = steps.get(entry.step, 0) + 1
+        return {
+            "directory": str(self.directory),
+            "entries": len(entries),
+            "size_bytes": self.size_bytes(),
+            "steps": steps,
+            "stats": self.stats.to_dict(),
+        }
+
+    def __repr__(self) -> str:
+        return f"<StepCache {self.directory}>"
+
+
+def input_fingerprints(tables: Mapping[str, Table]) -> dict[str, str]:
+    """Fingerprint of each input table keyed by upstream step id."""
+    return {step_id: table_fingerprint(table) for step_id, table in tables.items()}
