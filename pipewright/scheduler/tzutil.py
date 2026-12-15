@@ -162,3 +162,45 @@ def resolve_wall(
     if in_overlap == "both":
         return sorted({first, second})
     raise SchedulerError(f"unknown overlap policy {in_overlap!r}; expected 'first', 'last' or 'both'")
+
+
+def parse_time_of_day(text: str) -> _dt.time:
+    """Parse ``HH:MM``, ``HH:MM:SS``, ``9am`` or ``9:30pm`` into a time."""
+    match = _TIME_RE.fullmatch(text.strip().lower())
+    if not match:
+        raise SchedulerError(f"invalid time of day {text!r}; expected HH:MM", details={"value": text})
+    hour = int(match.group("h"))
+    minute = int(match.group("m") or 0)
+    second = int(match.group("s") or 0)
+    meridiem = match.group("ampm")
+    if meridiem:
+        if not 1 <= hour <= 12:
+            raise SchedulerError(f"invalid 12-hour time {text!r}", details={"value": text})
+        hour = hour % 12 + (12 if meridiem == "pm" else 0)
+    if hour > 23 or minute > 59 or second > 59:
+        raise SchedulerError(f"time of day out of range: {text!r}", details={"value": text})
+    return _dt.time(hour, minute, second)
+
+
+_TIME_RE = re.compile(r"(?P<h>\d{1,2})(?::(?P<m>\d{2})(?::(?P<s>\d{2}))?)?\s*(?P<ampm>am|pm)?")
+
+
+def parse_moment(text: str, tz: _dt.tzinfo = UTC) -> _dt.datetime:
+    """Parse an ISO-8601 date or datetime; naive values are local to ``tz``.
+
+    Returns an aware UTC datetime.  A trailing ``Z`` is accepted.
+    """
+    raw = text.strip()
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+    try:
+        value = _dt.datetime.fromisoformat(raw.replace(" ", "T", 1) if " " in raw else raw)
+    except ValueError:
+        raise SchedulerError(f"invalid date/time {text!r}; expected ISO-8601", details={"value": text}) from None
+    return to_utc(value, tz)
+
+
+WallSource = Callable[[_dt.datetime], Iterator[_dt.datetime]]
+
+_ONE_SECOND = _dt.timedelta(seconds=1)
+MAX_CANDIDATES = 200_000
