@@ -271,3 +271,69 @@ class CreateTable(Statement):
         if self.query is not None:
             return f"{head} AS {self.query.to_sql()}"
         return f"{head} ({', '.join(c.to_sql() for c in self.columns)})"
+
+
+@dataclasses.dataclass(frozen=True)
+class DropTable(Statement):
+    """``DROP TABLE [IF EXISTS] name, ...``."""
+
+    names: tuple[str, ...]
+    if_exists: bool = False
+
+    def to_sql(self) -> str:
+        return "DROP TABLE " + ("IF EXISTS " if self.if_exists else "") + ", ".join(_name(n) for n in self.names)
+
+
+@dataclasses.dataclass(frozen=True)
+class Insert(Statement):
+    """``INSERT INTO table [(columns)] VALUES ... | query``."""
+
+    table: str
+    source: Query
+    columns: tuple[str, ...] = ()
+
+    def to_sql(self) -> str:
+        cols = " (" + ", ".join(_name(c) for c in self.columns) + ")" if self.columns else ""
+        return f"INSERT INTO {_name(self.table)}{cols} {self.source.to_sql()}"
+
+
+@dataclasses.dataclass(frozen=True)
+class Update(Statement):
+    """``UPDATE table [AS alias] SET col = expr, ... [WHERE cond]``."""
+
+    table: str
+    assignments: tuple[tuple[str, Expr], ...]
+    where: Expr | None = None
+    alias: str | None = None
+
+    def to_sql(self) -> str:
+        sets = ", ".join(f"{_name(col)} = {expr.to_sql()}" for col, expr in self.assignments)
+        text = f"UPDATE {_name(self.table)}{_alias(self.alias)} SET {sets}"
+        if self.where is not None:
+            text += " WHERE " + self.where.to_sql()
+        return text
+
+
+@dataclasses.dataclass(frozen=True)
+class Delete(Statement):
+    """``DELETE FROM table [AS alias] [WHERE cond]``."""
+
+    table: str
+    where: Expr | None = None
+    alias: str | None = None
+
+    def to_sql(self) -> str:
+        text = f"DELETE FROM {_name(self.table)}{_alias(self.alias)}"
+        if self.where is not None:
+            text += " WHERE " + self.where.to_sql()
+        return text
+
+
+@dataclasses.dataclass(frozen=True)
+class Explain(Statement):
+    """``EXPLAIN query``: describe the optimized plan instead of running it."""
+
+    statement: Query
+
+    def to_sql(self) -> str:
+        return "EXPLAIN " + self.statement.to_sql()
