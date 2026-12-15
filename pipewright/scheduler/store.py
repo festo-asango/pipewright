@@ -110,3 +110,36 @@ class JobStore(abc.ABC):
     def __len__(self) -> int:
         with self._lock:
             return len(self._job_ids())
+
+
+class MemoryJobStore(JobStore):
+    """Non-persistent store backed by dictionaries."""
+
+    def __init__(self, jobs: list[Job] | None = None) -> None:
+        super().__init__()
+        self._jobs: dict[str, Job] = {}
+        self._states: dict[str, JobState] = {}
+        for job in jobs or ():
+            self.add(job)
+
+    def _load_job(self, job_id: str) -> Job | None:
+        return self._jobs.get(job_id)
+
+    def _put_job(self, job: Job) -> None:
+        self._jobs[job.id] = job
+
+    def _delete_job(self, job_id: str) -> bool:
+        self._states.pop(job_id, None)
+        return self._jobs.pop(job_id, None) is not None
+
+    def _job_ids(self) -> list[str]:
+        return list(self._jobs)
+
+    def load_state(self, job_id: str) -> JobState:
+        with self._lock:
+            state = self._states.get(job_id)
+            return JobState(**vars(state)) if state is not None else JobState()
+
+    def save_state(self, job_id: str, state: JobState) -> None:
+        with self._lock:
+            self._states[job_id] = JobState(**vars(state))
