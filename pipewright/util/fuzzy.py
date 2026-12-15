@@ -161,3 +161,43 @@ class UnionFind:
 
     def __len__(self) -> int:
         return len(self._parent)
+
+
+def cluster(strings: Iterable[str], threshold: float = 0.85, *, scorer: str | Scorer = "levenshtein",
+            processor: Processor | None | bool = None, block_key: Callable[[str], Hashable] | None = None) -> list[list[str]]:
+    """Group near-duplicate strings into the connected components of "similarity >= ``threshold``".
+
+    ``block_key`` (e.g. the first letter or a Soundex code) restricts
+    comparisons to strings sharing a key, cutting the quadratic cost on large
+    inputs at the price of missing matches across blocks.  Clusters come
+    largest first, ties in order of first appearance; every occurrence is kept.
+    """
+    _check_cutoff(threshold)
+    score_fn = get_scorer(scorer)
+    process = _resolve_processor(processor)
+    items = list(strings)
+    processed = [process(s) for s in items]
+    forest = UnionFind(range(len(items)))
+
+    by_text: dict[str, int] = {}
+    unique: list[int] = []
+    for index, text in enumerate(processed):
+        if text in by_text:
+            forest.union(by_text[text], index)
+        else:
+            by_text[text] = index
+            unique.append(index)
+
+    blocks: dict[Hashable, list[int]] = defaultdict(list)
+    for index in unique:
+        blocks[block_key(items[index]) if block_key else None].append(index)
+
+    for members in blocks.values():
+        for pos, i in enumerate(members):
+            for j in members[pos + 1 :]:
+                if forest.find(i) != forest.find(j) and score_fn(processed[i], processed[j]) >= threshold:
+                    forest.union(i, j)
+
+    groups = forest.groups()
+    groups.sort(key=lambda group: (-len(group), group[0]))
+    return [[items[i] for i in group] for group in groups]
