@@ -218,3 +218,53 @@ class Schema(Sequence[Field]):
                 raise ColumnNotFoundError(name, self.names)
 
     # -- derivation -----------------------------------------------------------
+
+    def select(self, names: Iterable[str]) -> "Schema":
+        return Schema(self.field(n) for n in names)
+
+    def drop(self, names: Iterable[str]) -> "Schema":
+        dropped = set(names)
+        self.require(dropped)
+        return Schema(f for f in self._fields if f.name not in dropped)
+
+    def rename(self, mapping: Mapping[str, str]) -> "Schema":
+        self.require(mapping)
+        return Schema(f.with_name(mapping.get(f.name, f.name)) for f in self._fields)
+
+    def append(self, field: Field) -> "Schema":
+        return Schema((*self._fields, field))
+
+    def replace(self, field: Field) -> "Schema":
+        """Replace the field with the same name, or append it if absent."""
+        if field.name not in self._index:
+            return self.append(field)
+        return Schema(field if f.name == field.name else f for f in self._fields)
+
+    def with_types(self, **types: DataType | str) -> "Schema":
+        self.require(types)
+        return Schema(f.with_type(types[f.name]) if f.name in types else f for f in self._fields)
+
+    def merge(self, other: "Schema", *, widen: bool = True) -> "Schema":
+        """Union of two schemas; shared columns are widened to a common type."""
+        fields = {f.name: f for f in self._fields}
+        order = list(self.names)
+        for f in other:
+            if f.name in fields:
+                mine = fields[f.name]
+                if mine.dtype is not f.dtype:
+                    if not widen:
+                        raise SchemaError(
+                            f"conflicting types for {f.name!r}: {mine.dtype.value} vs {f.dtype.value}",
+                            details={"column": f.name},
+                        )
+                    mine = mine.with_type(common_supertype(mine.dtype, f.dtype))
+                fields[f.name] = mine.with_nullable(mine.nullable or f.nullable)
+            else:
+                fields[f.name] = f
+                order.append(f.name)
+        return Schema(fields[n] for n in order)
+
+    def prefixed(self, prefix: str) -> "Schema":
+        return Schema(f.with_name(prefix + f.name) for f in self._fields)
+
+    # -- comparison -----------------------------------------------------------
