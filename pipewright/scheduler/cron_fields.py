@@ -197,3 +197,71 @@ def _parse_dom_special(token: str, spec: FieldSpec, text: str, part: str) -> Fie
     if "l" in token or "w" in token:
         raise _error(spec, text, f"has an invalid element {part!r}; expected L, L-n, nW or LW")
     return None
+
+
+def _parse_dow_special(token: str, spec: FieldSpec, text: str, part: str) -> FieldItem | None:
+    if token == "l":
+        return FieldItem("range", 6, 6, 1, part)
+    nth = re.fullmatch(rf"({_NUMBER})#(\d+)", token)
+    if nth:
+        day = _value(nth.group(1), spec, text) % 7
+        occurrence = int(nth.group(2))
+        if not 1 <= occurrence <= 5:
+            raise _error(spec, text, f"occurrence in {part!r} must be between 1 and 5")
+        return FieldItem("nth", day, occurrence, 1, part)
+    if "#" in token:
+        raise _error(spec, text, f"has an invalid element {part!r}; expected weekday#n such as fri#2")
+    last = re.fullmatch(rf"({_NUMBER})l", token)
+    if last:
+        return FieldItem("last_dow", _value(last.group(1), spec, text) % 7, None, 1, part)
+    return None
+
+
+def _parse_step(raw: str | None, spec: FieldSpec, text: str) -> int:
+    if raw is None:
+        return 1
+    step = int(raw)
+    if step < 1:
+        raise _error(spec, text, f"has step {step}; steps must be at least 1")
+    if step > spec.span:
+        raise _error(spec, text, f"has step {step} larger than the {spec.name} range {spec.minimum}-{spec.maximum}")
+    return step
+
+
+def _value(raw: str, spec: FieldSpec, text: str) -> int:
+    if raw.isdigit():
+        value = int(raw)
+        if not spec.minimum <= value <= spec.maximum:
+            raise _error(spec, text, f"value {value} is out of range {spec.minimum}-{spec.maximum}")
+        return value
+    if raw in spec.aliases:
+        return spec.aliases[raw]
+    if not spec.aliases:
+        raise _error(spec, text, f"expects numbers, got {raw!r}")
+    hint = suggest(raw, list(spec.aliases))
+    message = f"has unknown name {raw!r}"
+    if hint:
+        message += f"; did you mean {hint!r}?"
+    raise _error(spec, text, message)
+
+
+def _expand(item: FieldItem, spec: FieldSpec) -> list[int]:
+    assert item.start is not None and item.end is not None
+    if item.start <= item.end:
+        return list(range(item.start, item.end + 1, item.step))
+    upper = 6 if spec is DAY_OF_WEEK else spec.maximum
+    sequence = list(range(item.start, upper + 1)) + list(range(spec.minimum, item.end + 1))
+    return sequence[:: item.step]
+
+
+def _error(spec: FieldSpec, text: str, problem: str) -> SchedulerError:
+    return SchedulerError(f"{spec.name} field {text.strip()!r} {problem}", details={"field": spec.name, "value": text})
+
+
+def cron_weekday(day: _dt.date) -> int:
+    """Weekday in cron numbering (Sunday = 0)."""
+    return (day.weekday() + 1) % 7
+
+
+def last_day_of_month(year: int, month: int) -> int:
+    return calendar.monthrange(year, month)[1]
