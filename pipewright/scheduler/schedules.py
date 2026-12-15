@@ -305,3 +305,58 @@ class IntervalSchedule(Schedule):
         if zone_name(self.timezone) != "UTC" and self.mode != "elapsed":
             text += f" ({zone_name(self.timezone)})"
         return text
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "type": self.kind,
+            "every": self.every.total_seconds(),
+            "timezone": zone_name(self.timezone),
+        }
+        for key in ("start_time", "end_time"):
+            value = getattr(self, key, None)
+            if value is not None:
+                data[key] = value.isoformat()
+        for key in ("anchor", "start", "end"):
+            value = getattr(self, key, None)
+            if value is not None:
+                data[key] = value.isoformat()
+        return data
+
+
+class OneOffSchedule(Schedule):
+    """Fires exactly once, at ``run_at``."""
+
+    kind = "once"
+
+    def __init__(self, run_at: _dt.datetime | str, *, timezone: str | _dt.tzinfo | None = None) -> None:
+        self.timezone = get_timezone(timezone)
+        self.run_at = parse_moment(run_at, self.timezone) if isinstance(run_at, str) else to_utc(run_at, self.timezone)
+
+    def next_after(self, after: _dt.datetime) -> _dt.datetime | None:
+        if to_utc(after, self.timezone) < self.run_at:
+            return self.run_at.astimezone(self.timezone)
+        return None
+
+    def previous_before(self, before: _dt.datetime) -> _dt.datetime | None:
+        if self.run_at < to_utc(before, self.timezone):
+            return self.run_at.astimezone(self.timezone)
+        return None
+
+    def describe(self) -> str:
+        return f"once at {self.run_at.astimezone(self.timezone).isoformat()}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"type": self.kind, "at": self.run_at.isoformat(), "timezone": zone_name(self.timezone)}
+
+
+# -- parsing ---------------------------------------------------------------------------
+
+_UNIT_WORDS = {
+    "s": "seconds", "sec": "seconds", "secs": "seconds", "second": "seconds", "seconds": "seconds",
+    "m": "minutes", "min": "minutes", "mins": "minutes", "minute": "minutes", "minutes": "minutes",
+    "h": "hours", "hr": "hours", "hrs": "hours", "hour": "hours", "hours": "hours",
+    "d": "days", "day": "days", "days": "days",
+    "w": "weeks", "week": "weeks", "weeks": "weeks",
+}
+_PERIOD_WORDS_RE = re.compile(r"^(?:(?P<count>\d+(?:\.\d+)?)\s*)?(?P<unit>[a-z]+)$")
+_CLAUSE_WORDS = {"starting", "from", "at", "between", "until", "to"}
