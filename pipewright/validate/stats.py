@@ -160,3 +160,35 @@ def bin_counts(values: Iterable[float], edges: Sequence[float], *, clamp: bool =
         if index is not None:
             counts[index] += 1
     return counts
+
+
+def histogram(values: Sequence[float], bins: int = 10, *, value_range: tuple[float, float] | None = None) -> list[Bin]:
+    """Equal-width histogram of finite ``values``."""
+    finite = [v for v in values if math.isfinite(v)]
+    if not finite:
+        return []
+    low, high = value_range if value_range is not None else (min(finite), max(finite))
+    edges = equal_width_edges(low, high, bins if high > low else 1)
+    counts = bin_counts(finite, edges, clamp=value_range is None)
+    return [Bin(edges[i], edges[i + 1], counts[i]) for i in range(len(counts))]
+
+
+def length_stats(texts: Iterable[str]) -> dict[str, float] | None:
+    """Minimum, maximum and mean length of strings."""
+    lengths = [len(t) for t in texts]
+    if not lengths:
+        return None
+    return {"min": min(lengths), "max": max(lengths), "mean": sum(lengths) / len(lengths)}
+
+
+def proportions(counts: Sequence[int]) -> list[float]:
+    total = sum(counts)
+    return [c / total for c in counts] if total else [0.0 for _ in counts]
+
+
+def systematic_sample(values: Sequence[Any], size: int) -> list[Any]:
+    """Deterministic evenly spaced sample of at most ``size`` items."""
+    if size <= 0 or len(values) <= size:
+        return list(values)
+    step = len(values) / size
+    return [values[int(i * step)] for i in range(size)]
