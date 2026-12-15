@@ -142,3 +142,64 @@ class ValidationReport:
             stopped_early=self.stopped_early or other.stopped_early,
             metadata={**other.metadata, **self.metadata},
         )
+
+    def raise_for(self, fail_on: str = "error") -> None:
+        """Raise :class:`ValidationFailed` if the report violates ``fail_on``."""
+        policy = check_policy(fail_on)
+        if self.passes(policy):
+            return
+        offending = self.failures(policy)
+        names = ", ".join(r.rule_id for r in offending[:5])
+        if len(offending) > 5:
+            names += f" and {len(offending) - 5} more"
+        target = f" for {self.dataset!r}" if self.dataset else ""
+        raise ValidationFailed(
+            f"validation{target} failed: {len(offending)} rule(s) at or above {policy!r} failed ({names})",
+            failures=offending,
+            details={"suite": self.suite_name, "fail_on": policy, "summary": self.summary()},
+        )
+
+    # -- serialisation --------------------------------------------------------
+
+    def to_dict(self, *, max_indices: int | None = 100, include_passed: bool = True) -> dict[str, Any]:
+        results = self.results if include_passed else [r for r in self.results if r.failed]
+        return {
+            "suite": self.suite_name,
+            "dataset": self.dataset,
+            "passed": self.passed,
+            "clean": self.clean,
+            "row_count": self.row_count,
+            "started_at": self.started_at.isoformat(),
+            "duration": round(self.duration, 6),
+            "stopped_early": self.stopped_early,
+            "summary": self.summary(),
+            "results": [r.to_dict(max_indices=max_indices) for r in results],
+            "metadata": dict(self.metadata),
+        }
+
+    def to_json(self, *, indent: int | None = 2, max_indices: int | None = 100) -> str:
+        return json.dumps(self.to_dict(max_indices=max_indices), indent=indent, default=str)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ValidationReport":
+        try:
+            started = _dt.datetime.fromisoformat(data["started_at"]) if data.get("started_at") else None
+            return cls(
+                suite_name=str(data.get("suite", "suite")),
+                results=[CheckResult.from_dict(r) for r in data.get("results", [])],
+                row_count=int(data.get("row_count", 0)),
+                dataset=data.get("dataset"),
+                started_at=started or _dt.datetime.now(tz=_dt.timezone.utc),
+                duration=float(data.get("duration", 0.0)),
+                stopped_early=bool(data.get("stopped_early", False)),
+                metadata=dict(data.get("metadata", {})),
+            )
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"invalid validation report: {exc}") from exc
+
+    @classmethod
+    def from_json(cls, text: str) -> "ValidationReport":
+        try:
+            return cls.from_dict(json.loads(text))
+        except json.JSONDecodeError as exc:
+            raise ConfigError(f"invalid validation report JSON: {exc.msg}") from exc
