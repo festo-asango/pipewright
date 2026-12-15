@@ -531,3 +531,68 @@ class WindowCall(Node):
 # ---------------------------------------------------------------------------
 # Tree utilities
 # ---------------------------------------------------------------------------
+
+
+def transform(node: N, fn: Callable[[Node], Node]) -> N:
+    """Rebuild ``node`` bottom-up, replacing every node by ``fn(node)``.
+
+    Unchanged subtrees are shared, so the cost is proportional to the size of
+    the tree.  Subquery plans are opaque and left untouched.
+    """
+    changes: dict[str, Any] = {}
+    for field in dataclasses.fields(node):
+        if field.name == "pos":
+            continue
+        value = getattr(node, field.name)
+        if isinstance(value, Node):
+            new_value: Any = transform(value, fn)
+            if new_value is not value:
+                changes[field.name] = new_value
+        elif isinstance(value, tuple) and any(isinstance(v, Node) for v in value):
+            new_items = tuple(transform(v, fn) if isinstance(v, Node) else v for v in value)
+            if any(a is not b for a, b in zip(new_items, value)):
+                changes[field.name] = new_items
+    if changes:
+        node = dataclasses.replace(node, **changes)
+    return fn(node)  # type: ignore[return-value]
+
+
+def conjuncts(expr: Expr | None) -> list[Expr]:
+    """Split a predicate on top-level ``AND`` operators."""
+    if expr is None:
+        return []
+    if isinstance(expr, BinaryOp) and expr.op == "AND":
+        return conjuncts(expr.left) + conjuncts(expr.right)
+    return [expr]
+
+
+def conjunction(parts: list[Expr]) -> Expr | None:
+    """Combine predicates with ``AND``; ``None`` for an empty list."""
+    result: Expr | None = None
+    for part in parts:
+        result = part if result is None else BinaryOp("AND", result, part)
+    return result
+
+
+def input_indices(expr: Node) -> set[int]:
+    """Input positions referenced by ``expr`` (subquery plans excluded)."""
+    return {node.index for node in expr.walk() if isinstance(node, InputRef)}
+
+
+def remap_inputs(expr: N, mapping: dict[int, int] | Callable[[int], int]) -> N:
+    """Rewrite every :class:`InputRef` index through ``mapping``."""
+    lookup = mapping.__getitem__ if isinstance(mapping, dict) else mapping
+
+    def step(node: Node) -> Node:
+        if isinstance(node, InputRef):
+            new_index = lookup(node.index)
+            if new_index != node.index:
+                return dataclasses.replace(node, index=new_index)
+        return node
+
+    return transform(expr, step)
+
+
+def shift_inputs(expr: N, offset: int) -> N:
+    """Add ``offset`` to every input position referenced by ``expr``."""
+    return remap_inputs(expr, lambda index: index + offset) if offset else expr
