@@ -77,3 +77,57 @@ class SqlFunction:
 
 
 BUILTINS: dict[str, SqlFunction] = {}
+
+
+def _arity(fn: Callable[..., Any]) -> tuple[int, int | None]:
+    minimum = 0
+    maximum: int | None = 0
+    for param in inspect.signature(fn).parameters.values():
+        if param.kind is param.VAR_POSITIONAL:
+            maximum = None
+        elif param.kind in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD):
+            if param.default is param.empty:
+                minimum += 1
+            if maximum is not None:
+                maximum += 1
+    return minimum, maximum
+
+
+def sql_function(
+    *names: str,
+    strict: bool = True,
+    deterministic: bool = True,
+    returns: ReturnRule = None,
+    min_args: int | None = None,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Register the decorated callable under one or more SQL names."""
+
+    def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
+        low, high = _arity(fn)
+        spec = SqlFunction(
+            name=names[0],
+            impl=fn,
+            min_args=low if min_args is None else min_args,
+            max_args=high,
+            strict=strict,
+            deterministic=deterministic,
+            returns=returns,
+        )
+        for name in names:
+            BUILTINS[name.lower()] = spec
+        return fn
+
+    return decorator
+
+
+def lookup_function(name: str) -> SqlFunction | None:
+    """Find a builtin, then a function registered in ``FUNCTIONS``."""
+    key = name.lower()
+    builtin = BUILTINS.get(key)
+    if builtin is not None:
+        return builtin
+    entry = FUNCTIONS.find(key)
+    if entry is None or isinstance(entry, type) or not callable(entry):
+        return None
+    deterministic = getattr(entry, "deterministic", False) is True
+    return SqlFunction(key, entry, 0, None, strict=False, deterministic=deterministic, returns=DataType.ANY)
