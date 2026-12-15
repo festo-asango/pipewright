@@ -87,3 +87,18 @@ def ifnull(value: Thunk, default: Thunk) -> Any:
 def nvl2(value: Thunk, if_not_null: Thunk, if_null: Thunk) -> Any:
     """``if_not_null`` when ``value`` is not null, otherwise ``if_null``."""
     return if_not_null() if value() is not None else if_null()
+
+
+@scalar(
+    "nullif",
+    "value:any",
+    "other:any",
+    returns=_first_type,
+    category="conditional",
+    propagate_nulls=False,
+)
+def nullif(value: Any, other: Any) -> Any:
+    """Null when ``value`` equals ``other``, otherwise ``value``."""
+    if value is None:
+        return None
+    return None if eq(value, other) is True else value
