@@ -170,3 +170,82 @@ def track(iterable: Iterable[T], total: int | None = None, **options: Any) -> It
         for item in iterable:
             yield item
             bar.update()
+
+
+class Spinner:
+    """An animated spinner shown while a block of work runs.
+
+    Used as a context manager it ends with a success mark, or a failure
+    mark if the block raised::
+
+        with Spinner("building index"):
+            build()
+    """
+
+    def __init__(self, message: str = "", *, frames: str = "dots", interval: float = 0.08, stream: IO[str] | None = None,
+                 interactive: bool | None = None, color: bool | None = None) -> None:
+        self.message = message
+        self.frames = SPINNER_FRAMES.get(frames, frames)
+        if not self.frames:
+            raise ConfigError("spinner needs at least one frame")
+        self.interval = interval
+        self.stream = stream if stream is not None else sys.stderr
+        self.interactive = _isatty(self.stream) if interactive is None else interactive
+        self._color = supports_color(self.stream) if color is None else color
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._width = 0
+
+    def _draw(self, text: str) -> None:
+        with self._lock:
+            limit = max(terminal_width() - 1, 10)
+            line = truncate_visible(text, limit)
+            width = visible_width(line)
+            self.stream.write("\r" + line + " " * max(0, self._width - width))
+            self.stream.flush()
+            self._width = width
+
+    def _spin(self) -> None:
+        for frame in itertools.cycle(self.frames):
+            if self._stop.is_set():
+                return
+            self._draw(f"{Style(fg='cyan').apply(frame, enabled=self._color)} {self.message}")
+            self._stop.wait(self.interval)
+
+    def start(self) -> "Spinner":
+        """Begin animating in a background thread (or print the message when not interactive)."""
+        if self._thread is not None:
+            return self
+        if not self.interactive:
+            self.stream.write(f"{self.message}...\n")
+            self.stream.flush()
+            return self
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._spin, name="pipewright-spinner", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self, final: str | None = None, *, symbol: str = "✔", fg: str = "green") -> None:
+        """Stop animating and print ``final`` (defaults to the message) with ``symbol``."""
+        if self._thread is not None:
+            self._stop.set()
+            self._thread.join()
+            self._thread = None
+        text = final if final is not None else self.message
+        line = f"{Style(fg=fg).apply(symbol, enabled=self._color)} {text}"
+        if self.interactive:
+            self._draw(line)
+            self.stream.write("\n")
+        else:
+            self.stream.write(line + "\n")
+        self.stream.flush()
+
+    def __enter__(self) -> "Spinner":
+        return self.start()
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        if exc is None:
+            self.stop()
+        else:
+            self.stop(f"{self.message} ({type(exc).__name__}: {exc})", symbol="✖", fg="red")
