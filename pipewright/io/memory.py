@@ -84,3 +84,80 @@ def _rows_from_sequences(rows: Sequence[Any], columns: Sequence[str] | None) -> 
         else:
             raise ConfigError(f"row {number} must be a mapping or a list, got {type(row).__name__}")
     return result
+
+
+@SOURCES.register()
+class MemorySource(InheritedOptions, Source):
+    """Serve a table held in memory.
+
+    Give exactly one of ``table`` (a :class:`Table`), ``rows`` (mappings, or
+    sequences together with ``columns``) or ``key`` (read what a keyed
+    :class:`MemorySink` stored).  ``schema`` types the rows; without it the
+    schema is inferred.
+    """
+
+    name = "memory"
+    path_option: ClassVar[str] = "key"
+
+    def __init__(
+        self,
+        rows: Sequence[Any] | None = None,
+        *,
+        table: Table | None = None,
+        key: str | None = None,
+        columns: Sequence[str] | None = None,
+        schema: Any = None,
+    ) -> None:
+        given = [name for name, value in (("rows", rows), ("table", table), ("key", key)) if value is not None]
+        if len(given) != 1:
+            raise ConfigError("memory source needs exactly one of 'rows', 'table' or 'key'", details={"given": given})
+        if table is not None and not isinstance(table, Table):
+            raise ConfigError("'table' must be a Table instance")
+        self.key = key
+        self.explicit_schema = parse_schema(schema)
+        self._table: Table | None = table
+        if rows is not None:
+            self._table = self._build(_rows_from_sequences(rows, columns))
+        if self._table is not None and self.explicit_schema is not None and self._table.schema != self.explicit_schema:
+            self._table = self._table.with_schema(self.explicit_schema)
+
+    def _build(self, rows: list[dict[str, Any]]) -> Table:
+        if self.explicit_schema is not None:
+            return Table(self.explicit_schema, list(coerce_rows(rows, self.explicit_schema, source="memory")), validate=False)
+        return Table.from_rows(rows)
+
+    def current(self) -> Table:
+        """The table this source currently serves."""
+        if self._table is not None:
+            return self._table
+        assert self.key is not None
+        table = STORE.get(self.key)
+        if self.explicit_schema is not None and table.schema != self.explicit_schema:
+            table = table.with_schema(self.explicit_schema)
+        return table
+
+    def read(self, ctx: Any = None) -> Table:
+        table = self.current()
+        record_read(ctx, self.name, len(table))
+        return table
+
+    def iter_batches(self, batch_size: int = 10_000, ctx: Any = None) -> Iterator[Table]:
+        table = self.current()
+        record_read(ctx, self.name, len(table))
+        if not table:
+            yield table
+            return
+        yield from table.batches(batch_size)
+
+    def schema(self) -> Schema | None:
+        if self._table is not None:
+            return self._table.schema
+        return self.explicit_schema
+
+    def describe(self) -> dict[str, Any]:
+        info: dict[str, Any] = {"type": self.name}
+        if self.key is not None:
+            info["key"] = self.key
+        elif self._table is not None:
+            info["rows"] = len(self._table)
+        return info
