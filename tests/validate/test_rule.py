@@ -63,3 +63,70 @@ def test_row_rule_reports_failing_rows(table):
     assert result.row_level
     assert result.failing_ratio == pytest.approx(0.6)
     assert "3 of 5 rows failed" in result.message
+
+
+def test_sample_size_limits_values_not_indices(table):
+    result = PositiveRule("x", sample_size=1).check(table)
+    assert result.failing_values == [-2]
+    assert len(result.failing_indices) == 3
+
+
+def test_where_restricts_rows(table):
+    result = PositiveRule("x", where="kind = 'a'").check(table)
+    assert result.checked_count == 3
+    assert result.failing_indices == [2, 4]
+
+
+def test_missing_column_produces_error_result(table):
+    result = PositiveRule("nope").check(table)
+    assert result.failed and result.errored
+    assert "nope" in result.error
+    assert result.details["missing_columns"] == ["nope"]
+    assert result.describe().startswith("ERROR")
+
+
+def test_missing_where_column_is_reported(table):
+    result = PositiveRule("x", where="missing > 1").check(table)
+    assert result.errored
+    assert result.details["missing_columns"] == ["missing"]
+
+
+def test_invalid_where_is_config_error():
+    with pytest.raises(ConfigError, match="where"):
+        PositiveRule("x", where="x >")
+
+
+def test_rule_id_defaults_and_overrides():
+    assert PositiveRule("x").rule_id == "test_positive:x"
+    assert PositiveRule("x", id="custom").rule_id == "custom"
+    with pytest.raises(ConfigError):
+        PositiveRule("x", id="  ")
+
+
+def test_common_option_validation():
+    with pytest.raises(ConfigError, match="sample_size"):
+        PositiveRule("x", sample_size=-1)
+    rule = PositiveRule("x", tags="critical", severity="info")
+    assert rule.tags == ("critical",)
+    assert rule.severity is Severity.INFO
+
+
+def test_build_rule_from_config(registered, table):
+    rule = build_rule({"type": "positive", "column": "x", "allow_zero": True, "severity": "warning"})
+    assert isinstance(rule, PositiveRule)
+    assert rule.allow_zero and rule.severity is Severity.WARNING
+    assert rule.check(table).failing_indices == [1, 4]
+
+
+def test_build_rule_errors(registered):
+    with pytest.raises(ConfigError, match="requires a 'type'"):
+        build_rule({"column": "x"})
+    with pytest.raises(ConfigError, match="no rule named 'postive'; did you mean 'positive'"):
+        build_rule({"type": "postive", "column": "x"})
+    with pytest.raises(ConfigError, match="missing required option"):
+        build_rule({"type": "positive"})
+    with pytest.raises(ConfigError, match="unknown option") as info:
+        build_rule({"type": "positive", "column": "x", "colour": "red"})
+    assert info.value.details["rule_type"] == "positive"
+    with pytest.raises(ConfigError, match="mapping"):
+        build_rule(["not", "a", "mapping"])  # type: ignore[arg-type]
