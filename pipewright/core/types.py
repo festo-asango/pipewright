@@ -458,3 +458,89 @@ def _to_decimal(value: Any, strict: bool) -> decimal.Decimal:
     if isinstance(value, str):
         return parse_decimal(value)
     raise TypeCoercionError(value, "decimal")
+
+
+def _to_string(value: Any, strict: bool) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (_dt.date, _dt.time)):
+        return value.isoformat()
+    if isinstance(value, _dt.timedelta):
+        return format_duration(value)
+    if isinstance(value, bytes):
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError:
+            return base64.b64encode(value).decode("ascii")
+    if isinstance(value, (list, dict)):
+        return json.dumps(value, default=str, sort_keys=True)
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e16:
+        return repr(value)
+    return str(value)
+
+
+def _to_date(value: Any, strict: bool) -> _dt.date:
+    if isinstance(value, _dt.datetime):
+        if strict and value.time() != _dt.time():
+            raise TypeCoercionError(value, "date", "time component would be lost")
+        return value.date()
+    if isinstance(value, _dt.date):
+        return value
+    if isinstance(value, str):
+        return parse_date(value)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return _dt.datetime.fromtimestamp(value, tz=_dt.timezone.utc).date()
+    raise TypeCoercionError(value, "date")
+
+
+def _to_datetime(value: Any, strict: bool) -> _dt.datetime:
+    if isinstance(value, _dt.datetime):
+        return value
+    if isinstance(value, _dt.date):
+        return _dt.datetime(value.year, value.month, value.day)
+    if isinstance(value, str):
+        return parse_datetime(value)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return _dt.datetime.fromtimestamp(value, tz=_dt.timezone.utc)
+    raise TypeCoercionError(value, "datetime")
+
+
+def _to_time(value: Any, strict: bool) -> _dt.time:
+    if isinstance(value, _dt.datetime):
+        return value.timetz() if value.tzinfo else value.time()
+    if isinstance(value, _dt.time):
+        return value
+    if isinstance(value, str):
+        return parse_time(value)
+    raise TypeCoercionError(value, "time")
+
+
+def _to_duration(value: Any, strict: bool) -> _dt.timedelta:
+    if isinstance(value, _dt.timedelta):
+        return value
+    if isinstance(value, bool):
+        raise TypeCoercionError(value, "duration")
+    if isinstance(value, (int, float, decimal.Decimal)):
+        return _dt.timedelta(seconds=float(value))
+    if isinstance(value, str):
+        return parse_duration(value)
+    raise TypeCoercionError(value, "duration")
+
+
+def _to_bytes(value: Any, strict: bool) -> bytes:
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, bytearray):
+        return bytes(value)
+    if isinstance(value, str):
+        if value.startswith("base64:"):
+            return base64.b64decode(value[7:])
+        if value.startswith("0x") and len(value) % 2 == 0:
+            try:
+                return bytes.fromhex(value[2:])
+            except ValueError:
+                pass
+        return value.encode("utf-8")
+    raise TypeCoercionError(value, "bytes")
