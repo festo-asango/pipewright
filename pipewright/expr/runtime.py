@@ -104,3 +104,84 @@ def sub(a: Any, b: Any) -> Any:
     if isinstance(a, _dt.datetime) != isinstance(b, _dt.datetime) and isinstance(a, _dt.date) and isinstance(b, _dt.date):
         a, b = _align_temporal(a, b)
     return _arith(operator.sub, "-", a, b)
+
+
+def mul(a: Any, b: Any) -> Any:
+    if a is None or b is None:
+        return None
+    return _arith(operator.mul, "*", a, b)
+
+
+def div(a: Any, b: Any) -> Any:
+    if a is None or b is None:
+        return None
+    return _arith(operator.truediv, "/", a, b)
+
+
+def mod(a: Any, b: Any) -> Any:
+    if a is None or b is None:
+        return None
+    if isinstance(a, (str, bytes)):
+        raise ExpressionError(f"cannot apply '%' to {type_name(a)} and {type_name(b)}")
+    return _arith(operator.mod, "%", a, b)
+
+
+def neg(a: Any) -> Any:
+    if a is None:
+        return None
+    try:
+        return -a
+    except TypeError:
+        raise ExpressionError(f"cannot negate a {type_name(a)} value") from None
+
+
+def pos(a: Any) -> Any:
+    if a is None:
+        return None
+    if isinstance(a, bool) or not isinstance(a, (int, float, decimal.Decimal, _dt.timedelta)):
+        raise ExpressionError(f"unary '+' needs a number, not {type_name(a)}")
+    return a
+
+
+def to_text(value: Any) -> str:
+    """Text form used by ``||`` and string functions.
+
+    Booleans render as ``true``/``false``, lists and maps as JSON, bytes are
+    decoded as UTF-8; everything else uses ``str``.
+    """
+    if isinstance(value, str):
+        return value
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, (list, tuple, dict)):
+        return json.dumps(value, default=str)
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", errors="replace")
+    return str(value)
+
+
+def concat(a: Any, b: Any) -> Any:
+    """``a || b``: list concatenation for two lists, otherwise text concatenation."""
+    if a is None or b is None:
+        return None
+    if isinstance(a, list) and isinstance(b, list):
+        return a + b
+    return to_text(a) + to_text(b)
+
+
+ARITHMETIC: dict[str, Callable[[Any, Any], Any]] = {
+    "+": add,
+    "-": sub,
+    "*": mul,
+    "/": div,
+    "%": mod,
+    "||": concat,
+}
+UNARY: dict[str, Callable[[Any], Any]] = {"-": neg, "+": pos}
+
+
+# -- comparison ------------------------------------------------------------------
+
+_UTC = _dt.timezone.utc
