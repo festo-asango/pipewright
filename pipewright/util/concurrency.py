@@ -85,3 +85,25 @@ def imap_ordered(fn: Callable[[T], R], items: Iterable[T], *, max_workers: int =
             future.cancel()
         if own_pool:
             pool.shutdown(wait=False, cancel_futures=True)
+
+
+def parallel_map(fn: Callable[[T], R], items: Iterable[T], *, max_workers: int = 4, max_pending: int | None = None,
+                 timeout: float | None = None, item_timeout: float | None = None, return_exceptions: bool = False) -> list[R | BaseException]:
+    """Apply ``fn`` to every item using threads and return the results in input order.
+
+    With ``return_exceptions`` failures are returned in place of results
+    instead of aborting the whole map (timeouts still raise).
+    """
+    if return_exceptions:
+
+        def safe(item: T) -> Any:
+            try:
+                return fn(item)
+            except Exception as exc:  # noqa: BLE001 - returned to the caller by request
+                return exc
+
+        target: Callable[[T], Any] = safe
+    else:
+        target = fn
+    options = {"max_workers": max_workers, "max_pending": max_pending, "timeout": timeout, "item_timeout": item_timeout}
+    return list(imap_ordered(target, items, **options))  # type: ignore[arg-type]
