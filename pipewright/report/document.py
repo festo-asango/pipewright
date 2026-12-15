@@ -205,3 +205,58 @@ class KeyValue(Block):
         if specs:
             data["formats"] = specs
         return data
+
+
+@_block
+@dataclasses.dataclass
+class Chart(Block):
+    """A chart described by a :class:`~pipewright.report.chartspec.ChartSpec`."""
+
+    kind: ClassVar[str] = "chart"
+    spec: ChartSpec
+    caption: str = ""
+
+    def __post_init__(self) -> None:
+        if isinstance(self.spec, Mapping):
+            self.spec = ChartSpec.from_dict(self.spec)
+        if not isinstance(self.spec, ChartSpec):
+            raise ConfigError(f"Chart needs a ChartSpec, got {type(self.spec).__name__}")
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"type": self.kind, "spec": self.spec.to_dict()}
+        if self.caption:
+            data["caption"] = self.caption
+        return data
+
+
+@_block
+@dataclasses.dataclass
+class CodeBlock(Block):
+    """Pre-formatted text, optionally tagged with a language for highlighting."""
+
+    kind: ClassVar[str] = "code"
+    code: str
+    language: str = ""
+    title: str = ""
+
+
+@_block
+@dataclasses.dataclass
+class Callout(Block):
+    """A highlighted note; ``level`` is info, warning, error or success."""
+
+    kind: ClassVar[str] = "callout"
+    text: str
+    level: str = "info"
+    title: str = ""
+
+    def __post_init__(self) -> None:
+        level = _CALLOUT_ALIASES.get(self.level.lower(), self.level.lower())
+        if level not in CALLOUT_LEVELS:
+            raise ConfigError(f"unknown callout level {self.level!r}", details={"available": list(CALLOUT_LEVELS)})
+        self.level = level
+
+    @property
+    def label(self) -> str:
+        """Title, or the capitalised level when no title is set."""
+        return self.title or self.level.capitalize()
