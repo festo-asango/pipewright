@@ -62,3 +62,90 @@ def extract_records(
     if flatten:
         rows = [flatten_record(row, sep=sep, max_depth=max_depth, lists=lists) for row in rows]
     return rows
+
+
+def rows_to_table(rows: list[dict[str, Any]], schema: Schema | None, *, label: str, parse_strings: bool = False, on_type_error: str = "raise") -> Table:
+    """Build a table from JSON rows, coercing to ``schema`` or inferring one."""
+    if schema is not None:
+        return Table(schema, list(coerce_rows(rows, schema, source=label, on_error=on_type_error)), validate=False)
+    inferred = Schema.infer(rows, parse_strings=parse_strings, sample=None)
+    if parse_strings:
+        return Table(inferred, list(coerce_rows(rows, inferred, source=label, on_error=on_type_error)), validate=False)
+    return Table(inferred, rows)
+
+
+@SOURCES.register()
+class JsonSource(FileSource):
+    """Read JSON documents.
+
+    ``records_path`` is a dotted path to the list of records (``*`` maps over
+    lists).  ``orient`` is ``records`` or ``columns``.  ``flatten`` expands
+    nested objects into ``parent.child`` columns (``sep``, ``max_depth`` and
+    ``lists`` = ``keep``/``json``/``index`` refine it).  ``parse_strings``
+    infers dates and numbers stored as strings; ``use_decimal`` parses
+    non-integer numbers as :class:`~decimal.Decimal` to keep precision.
+    """
+
+    name = "json"
+
+    def __init__(
+        self,
+        path: Any,
+        *,
+        records_path: str | None = None,
+        orient: str = "records",
+        flatten: bool = False,
+        sep: str = ".",
+        max_depth: int | None = None,
+        lists: str = "keep",
+        value_column: str = "value",
+        parse_strings: bool = False,
+        use_decimal: bool = False,
+        on_type_error: str = "raise",
+        **options: Any,
+    ) -> None:
+        super().__init__(path, **options)
+        self.records_path = records_path
+        self.orient = check_choice("orient", orient, ("records", "columns"))
+        self.flatten = bool(flatten)
+        self.sep = sep
+        self.max_depth = max_depth
+        self.lists = check_choice("lists", lists, ("keep", "json", "index"))
+        self.value_column = value_column
+        self.parse_strings = bool(parse_strings)
+        self.use_decimal = bool(use_decimal)
+        self.on_type_error = check_choice("on_type_error", on_type_error, ("raise", "null"))
+
+    def parse_document(self, document: Any, label: str = "<document>", schema: Schema | None = None) -> Table:
+        """Convert an already parsed document into a table."""
+        rows = extract_records(
+            document,
+            records_path=self.records_path,
+            orient=self.orient,
+            flatten=self.flatten,
+            sep=self.sep,
+            max_depth=self.max_depth,
+            lists=self.lists,
+            value_column=self.value_column,
+        )
+        schema = schema if schema is not None else self.schema_for(None)
+        return rows_to_table(rows, schema, label=label, parse_strings=self.parse_strings, on_type_error=self.on_type_error)
+
+    def load(self, stream: TextIO, label: str) -> Any:
+        """Parse JSON text from ``stream`` with precise error locations."""
+        try:
+            return json.load(stream, parse_float=decimal.Decimal if self.use_decimal else float)
+        except json.JSONDecodeError as exc:
+            raise ConnectorError(
+                f"invalid JSON in {label} at line {exc.lineno}, column {exc.colno}: {exc.msg}",
+                details={"source": label, "line": exc.lineno, "column": exc.colno},
+            ) from exc
+
+    def read_text(self, text: str, label: str = "<text>") -> Table:
+        """Parse JSON content held in a string."""
+        return self.parse_document(self.load(io.StringIO(text), label), label)
+
+    def read_file(self, path: Path, ctx: Any = None) -> Table:
+        with self.open_text(path, newline=None) as stream:
+            document = self.load(stream, str(path))
+        return self.parse_document(document, str(path), self.schema_for(path, ctx))
