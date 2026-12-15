@@ -69,3 +69,86 @@ class Registry(Generic[T]):
                     raise DuplicateError(f"{self.kind} alias {alias!r} is already registered")
                 self._aliases[alias_key] = key
         return obj
+
+    def add_lazy(self, name: str, module: str, *, aliases: Iterable[str] = ()) -> None:
+        """Declare that importing ``module`` registers ``name`` (and ``aliases``).
+
+        Declarations for names that are already registered are ignored, so it
+        is harmless if the module happened to be imported first.
+        """
+        key = self._key(name)
+        with self._lock:
+            if key not in self._entries and key not in self._aliases:
+                self._entries[key] = LazyEntry(module)  # type: ignore[assignment]
+            for alias in aliases:
+                alias_key = self._key(alias)
+                if alias_key not in self._entries and alias_key not in self._aliases:
+                    self._aliases[alias_key] = key
+
+    def declare(self, module: str, names: Iterable[str | tuple[str, Iterable[str]]]) -> None:
+        """Bulk form of :meth:`add_lazy` for one module.
+
+        Each item is a name or a ``(name, aliases)`` pair.
+        """
+        for item in names:
+            if isinstance(item, str):
+                self.add_lazy(item, module)
+            else:
+                name, aliases = item
+                self.add_lazy(name, module, aliases=aliases)
+
+    def _load(self, key: str) -> T:
+        entry = self._entries[key]
+        if not isinstance(entry, LazyEntry):
+            return entry
+        try:
+            importlib.import_module(entry.module)
+        except ImportError as exc:
+            raise PluginError(
+                f"cannot load {self.kind} {key!r} from {entry.module}: {exc}",
+                details={"kind": self.kind, "module": entry.module},
+            ) from exc
+        with self._lock:
+            loaded = self._entries.get(key)
+        if isinstance(loaded, LazyEntry) or loaded is None:
+            raise PluginError(
+                f"module {entry.module} did not register {self.kind} {key!r}",
+                details={"kind": self.kind, "module": entry.module},
+            )
+        return loaded
+
+    def is_loaded(self, name: str) -> bool:
+        """True if the entry's defining module has been imported."""
+        with self._lock:
+            return not isinstance(self._entries[self._resolve(name)], LazyEntry)
+
+    def module_of(self, name: str) -> str | None:
+        """Module that defines (or will define) ``name``, if known."""
+        with self._lock:
+            entry = self._entries[self._resolve(name)]
+        if isinstance(entry, LazyEntry):
+            return entry.module
+        return getattr(entry, "__module__", None) or getattr(type(entry), "__module__", None)
+
+    @overload
+    def register(self, name: str | None = None, *, aliases: tuple[str, ...] = (), replace: bool = False) -> Callable[[T], T]: ...
+
+    @overload
+    def register(self, name: T) -> T: ...  # type: ignore[overload-overlap]
+
+    def register(self, name: Any = None, *, aliases: tuple[str, ...] = (), replace: bool = False) -> Any:
+        """Decorator registering a class or function.
+
+        The name defaults to the object's ``name`` attribute, then to its
+        ``__name__``.  Usable bare (``@reg.register``) or called
+        (``@reg.register("csv", aliases=("tsv",))``).
+        """
+        if name is not None and not isinstance(name, str):
+            obj = name
+            self.add(_default_name(obj), obj)
+            return obj
+
+        def decorator(obj: T) -> T:
+            return self.add(name or _default_name(obj), obj, aliases=aliases, replace=replace)
+
+        return decorator
