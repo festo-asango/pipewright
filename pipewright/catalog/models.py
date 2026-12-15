@@ -89,3 +89,57 @@ class RunStatus(str, enum.Enum):
         except ValueError:
             allowed = ", ".join(m.value for m in cls)
             raise CatalogError(f"unknown run status {value!r}; expected one of {allowed}") from None
+
+
+def _duration(start: _dt.datetime | None, end: _dt.datetime | None) -> float | None:
+    if start is None or end is None:
+        return None
+    return (end - start).total_seconds()
+
+
+@dataclasses.dataclass
+class DatasetRecord:
+    """A registered dataset: where it lives, its format, schema and metadata."""
+
+    name: str
+    location: str = ""
+    format: str = ""
+    schema: Schema | None = None
+    tags: tuple[str, ...] = ()
+    owner: str = ""
+    description: str = ""
+    properties: dict[str, Any] = dataclasses.field(default_factory=dict)
+    created_at: _dt.datetime | None = None
+    updated_at: _dt.datetime | None = None
+    id: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "location": self.location,
+            "format": self.format,
+            "schema": self.schema.to_dict() if self.schema is not None else None,
+            "tags": list(self.tags),
+            "owner": self.owner,
+            "description": self.description,
+            "properties": dict(self.properties),
+            "created_at": _iso(self.created_at),
+            "updated_at": _iso(self.updated_at),
+        }
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any], tags: tuple[str, ...] = ()) -> "DatasetRecord":
+        schema_data = loads(row["schema_json"])
+        return cls(
+            id=row["id"],
+            name=row["name"],
+            location=row["location"] or "",
+            format=row["format"] or "",
+            schema=Schema.from_dict(schema_data) if schema_data is not None else None,
+            tags=tags,
+            owner=row["owner"] or "",
+            description=row["description"] or "",
+            properties=loads(row["properties_json"], {}),
+            created_at=from_timestamp(row["created_at"]),
+            updated_at=from_timestamp(row["updated_at"]),
+        )
