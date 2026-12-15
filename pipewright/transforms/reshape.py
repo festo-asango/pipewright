@@ -142,3 +142,89 @@ class Pivot(TableTransform):
             dtype = AGGREGATES.get(self._aggregates[value_column]).output_type(input_schema.field(value_column).dtype)
             fields.append(Field(name, dtype))
         return Schema(fields)
+
+
+def _aggregate_name(name: str) -> str:
+    try:
+        return AGGREGATES.canonical_name(name)
+    except NotFoundError as exc:
+        raise TransformError(f"pivot aggregate: {exc.message}") from exc
+
+
+@TRANSFORMS.register("unpivot", aliases=("melt", "pivot_longer"))
+class Unpivot(TableTransform):
+    """Turn columns into rows of (variable, value) pairs.
+
+    Options:
+        id_columns: selection spec of columns kept on every output row.
+        value_columns: selection spec of columns to unpivot (default: every
+            column that is not an id column).
+        var_name: name of the column receiving the source column names.
+        value_name: name of the column receiving the values.
+        drop_nulls: skip pairs whose value is null.
+    """
+
+    name = "unpivot"
+
+    def __init__(
+        self,
+        id_columns: SelectorSpec = None,
+        value_columns: SelectorSpec = None,
+        var_name: str = "variable",
+        value_name: str = "value",
+        drop_nulls: bool = False,
+    ) -> None:
+        if id_columns is None and value_columns is None:
+            raise TransformError("unpivot needs 'id_columns' and/or 'value_columns'")
+        self.id_columns = id_columns
+        self.value_columns = value_columns
+        self.var_name = var_name
+        self.value_name = value_name
+        self.drop_nulls = bool(drop_nulls)
+        if var_name == value_name:
+            raise TransformError("unpivot var_name and value_name must differ")
+
+    def _layout(self, schema: Schema) -> tuple[list[str], list[str]]:
+        ids = select_columns(schema, self.id_columns)
+        if self.value_columns is None:
+            values = [n for n in schema.names if n not in ids]
+        else:
+            values = [n for n in select_columns(schema, self.value_columns, allow_empty=False) if n not in ids]
+        if not values:
+            raise TransformError("unpivot found no value columns", details={"id_columns": ids})
+        check_unique([*ids, self.var_name, self.value_name], "unpivot")
+        return ids, values
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        ids, values = self._layout(input_schema)
+        types = {input_schema.field(name).dtype for name in values}
+        if len(types) == 1:
+            dtype = types.pop()
+        elif all(t.is_numeric for t in types):
+            dtype = DataType.FLOAT if DataType.FLOAT in types else DataType.DECIMAL
+        else:
+            # Mixed types are not converted, so the value column is untyped.
+            dtype = DataType.ANY
+        return Schema(
+            [
+                *(input_schema.field(n) for n in ids),
+                Field(self.var_name, DataType.STRING, nullable=False),
+                Field(self.value_name, dtype),
+            ]
+        )
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = self.output_schema(table.schema)
+        ids, values = self._layout(table.schema)
+        rows: list[Row] = []
+        for row in table.rows:
+            base = {n: row[n] for n in ids}
+            for name in values:
+                value = row[name]
+                if self.drop_nulls and is_null(value):
+                    continue
+                out = dict(base)
+                out[self.var_name] = name
+                out[self.value_name] = value
+                rows.append(out)
+        return Table(schema, rows, validate=False)
