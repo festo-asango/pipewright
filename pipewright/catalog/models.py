@@ -143,3 +143,87 @@ class DatasetRecord:
             created_at=from_timestamp(row["created_at"]),
             updated_at=from_timestamp(row["updated_at"]),
         )
+
+
+@dataclasses.dataclass
+class DatasetVersion:
+    """A snapshot of a dataset's content at one point in time."""
+
+    dataset: str
+    version: int
+    row_count: int | None = None
+    content_hash: str | None = None
+    column_stats: dict[str, Any] = dataclasses.field(default_factory=dict)
+    schema: Schema | None = None
+    run_id: str | None = None
+    created_at: _dt.datetime | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "dataset": self.dataset,
+            "version": self.version,
+            "row_count": self.row_count,
+            "content_hash": self.content_hash,
+            "column_stats": dict(self.column_stats),
+            "schema": self.schema.to_dict() if self.schema is not None else None,
+            "run_id": self.run_id,
+            "created_at": _iso(self.created_at),
+        }
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "DatasetVersion":
+        schema_data = loads(row["schema_json"])
+        return cls(
+            dataset=row["dataset"],
+            version=row["version"],
+            row_count=row["row_count"],
+            content_hash=row["content_hash"],
+            column_stats=loads(row["column_stats_json"], {}),
+            schema=Schema.from_dict(schema_data) if schema_data is not None else None,
+            run_id=row["run_id"],
+            created_at=from_timestamp(row["created_at"]),
+        )
+
+
+@dataclasses.dataclass
+class RunRecord:
+    """One execution of a pipeline."""
+
+    run_id: str
+    pipeline: str
+    status: RunStatus = RunStatus.RUNNING
+    params: dict[str, Any] = dataclasses.field(default_factory=dict)
+    metrics: dict[str, Any] = dataclasses.field(default_factory=dict)
+    error: str | None = None
+    started_at: _dt.datetime | None = None
+    finished_at: _dt.datetime | None = None
+
+    @property
+    def duration(self) -> float | None:
+        return _duration(self.started_at, self.finished_at)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "pipeline": self.pipeline,
+            "status": self.status.value,
+            "params": dict(self.params),
+            "metrics": dict(self.metrics),
+            "error": self.error,
+            "started_at": _iso(self.started_at),
+            "finished_at": _iso(self.finished_at),
+            "duration": self.duration,
+        }
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> "RunRecord":
+        return cls(
+            run_id=row["run_id"],
+            pipeline=row["pipeline"],
+            status=RunStatus.parse(row["status"]),
+            params=loads(row["params_json"], {}),
+            metrics=loads(row["metrics_json"], {}),
+            error=row["error"],
+            started_at=from_timestamp(row["started_at"]),
+            finished_at=from_timestamp(row["finished_at"]),
+        )
