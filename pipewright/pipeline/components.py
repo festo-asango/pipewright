@@ -129,3 +129,70 @@ class OptionProblem:
 
     option: str
     message: str
+
+
+def check_component_options(step: Step, cls: Any, options: Mapping[str, Any]) -> list[OptionProblem]:
+    """Compare ``options`` with the constructor signature of ``cls``."""
+    if not (isinstance(cls, type) and issubclass(cls, Configurable)):
+        return []
+    if step.kind is StepKind.VALIDATE:
+        options, _ = split_validate_options(options, step=step.id)
+    required, optional = cls.option_names()
+    problems: list[OptionProblem] = []
+    label = cls.name or cls.__name__
+    for name in required:
+        if name not in options:
+            problems.append(OptionProblem(name, f"missing required option {name!r} for {label}"))
+    if not cls.accepts_extra_options():
+        known = required + optional
+        for name in options:
+            if name == "type" or name in known:
+                continue
+            hint = suggest(name, known)
+            message = f"unknown option {name!r} for {label}"
+            if hint:
+                message += f"; did you mean {hint!r}?"
+            problems.append(OptionProblem(name, message))
+    return problems
+
+
+class RuleAdapter:
+    """Runs a validation rule as a pass-through step.
+
+    The rule may expose ``apply(table, ctx)`` returning a table, or one of
+    ``check``/``validate``/``evaluate`` returning a boolean, an object with
+    ``passed``/``ok``/``success`` and optional ``failures``, or a list of
+    failures.  A failing result raises :class:`ValidationFailed`.
+    """
+
+    def __init__(self, rule: Any, *, step: str) -> None:
+        self.rule = rule
+        self.step = step
+        self.name = getattr(rule, "name", "") or type(rule).__name__
+
+    def _call(self, table: Table, ctx: Any) -> Any:
+        for method in ("check", "validate", "evaluate"):
+            fn = getattr(self.rule, method, None)
+            if callable(fn):
+                return fn(table, ctx) if _accepts_two(fn) else fn(table)
+        if callable(self.rule):
+            return self.rule(table)
+        raise ConfigError(
+            f"step {self.step!r}: rule {self.name!r} has no check(), validate() or evaluate() method",
+            details={"step": self.step},
+        )
+
+    def apply(self, table: Table, ctx: Any = None) -> Table:
+        apply = getattr(self.rule, "apply", None)
+        if callable(apply):
+            result = apply(table, ctx)
+            if isinstance(result, Table):
+                return result
+        else:
+            result = self._call(table, ctx)
+        passed, failures = interpret_check(result)
+        if not passed:
+            raise ValidationFailed(
+                f"step {self.step!r}: rule {self.name!r} failed", failures, details={"step": self.step, "rule": self.name}
+            )
+        return table
