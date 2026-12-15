@@ -247,3 +247,60 @@ class TypeRule(RowRule):
         if result.failed and self._last_error:
             result.details["first_error"] = self._last_error
         return result
+
+
+@register_rule("numeric_precision", aliases=("decimal_places",))
+class PrecisionRule(RowRule):
+    """Numbers have at most ``max_decimals`` digits after the decimal point.
+
+    Typical for currency amounts.  Floats are judged on their shortest
+    ``repr``, so ``0.1`` has one decimal; numeric strings on their text.
+    Other values and infinities fail.
+    """
+
+    name = "numeric_precision"
+
+    def __init__(self, column: str, *, max_decimals: int, **common: Any) -> None:
+        if check_number_option(max_decimals, "max_decimals", self.name) is None or int(max_decimals) < 0:
+            raise ConfigError("numeric_precision: 'max_decimals' must be a non-negative integer")
+        self._columns = resolve_columns(column, None, rule=self.name)
+        self.max_decimals = int(max_decimals)
+        super().__init__(**common)
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        return self._columns
+
+    @staticmethod
+    def decimals(value: Any) -> int | None:
+        """Digits after the decimal point, or ``None`` for non-numbers and infinities."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return 0
+        if isinstance(value, decimal.Decimal):
+            number = value
+        elif isinstance(value, (float, str)):
+            try:
+                number = decimal.Decimal(repr(value) if isinstance(value, float) else value.strip())
+            except decimal.InvalidOperation:
+                return None
+        else:
+            return None
+        exponent = number.normalize().as_tuple().exponent
+        if not isinstance(exponent, int):
+            return None
+        return max(0, -exponent)
+
+    def row_passes(self, row: Row) -> bool:
+        value = row[self._columns[0]]
+        if is_null(value):
+            return True
+        places = self.decimals(value)
+        return places is not None and places <= self.max_decimals
+
+    def describe_failure(self, failing: int, checked: int) -> str:
+        return f"{failing} of {checked} values of {self._columns[0]} have more than {self.max_decimals} decimals"
+
+    def describe_success(self, checked: int) -> str:
+        return f"all values of {self._columns[0]} have at most {self.max_decimals} decimals"
