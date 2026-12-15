@@ -163,3 +163,76 @@ class MarkdownRenderer(Renderer):
             indent = "  " * (entry.level - base)
             lines.append(f"{indent}- [{escape_markdown(entry.title)}](#{entry.anchor})")
         return "\n".join(lines)
+
+    def section_heading(self, section: Section, depth: int) -> str:
+        return self._heading(section.title, section_level(depth), self.anchor(section))
+
+    def render_heading(self, block: Heading, depth: int) -> str:
+        return self._heading(block.text, block.level, self.anchor(block))
+
+    def render_paragraph(self, block: Paragraph, depth: int) -> str:
+        return inline_to_markdown(block.text)
+
+    def render_list(self, block: BulletList, depth: int) -> str:
+        lines = []
+        for number, item in enumerate(block.items, start=1):
+            marker = f"{number}." if block.ordered else "-"
+            body = inline_to_markdown(item).replace("\n", "\n" + " " * (len(marker) + 1))
+            lines.append(f"{marker} {body}")
+        return "\n".join(lines)
+
+    def render_table(self, block: TableBlock, depth: int) -> str:
+        visible = block.visible_table()
+        formats = block.column_formats()
+        columns = visible.columns
+        parts = []
+        if block.title:
+            parts.append(f"**{inline_to_markdown(block.title)}**")
+        if not columns:
+            parts.append("*(no columns)*")
+            return "\n\n".join(parts)
+        aligns = [formats[c].align or Alignment.LEFT for c in columns]
+        parts.append(markdown_table(header_labels(columns, formats), format_rows(visible.rows, columns, formats), aligns))
+        notes = []
+        if not visible.num_rows:
+            notes.append("*(no rows)*")
+        if block.hidden_rows:
+            plural = "s" if block.hidden_rows != 1 else ""
+            notes.append(
+                f"*… {format_integer(block.hidden_rows)} more row{plural} "
+                f"(showing {format_integer(visible.num_rows)} of {format_integer(block.table.num_rows)})*"
+            )
+        if block.caption:
+            notes.append(inline_to_markdown(block.caption))
+        parts.extend(notes)
+        return "\n\n".join(parts)
+
+    def render_key_value(self, block: KeyValue, depth: int) -> str:
+        table = markdown_table(["Key", "Value"], [list(pair) for pair in block.formatted()], [Alignment.LEFT, Alignment.LEFT])
+        return f"**{inline_to_markdown(block.title)}**\n\n{table}" if block.title else table
+
+    def render_chart(self, block: Chart, depth: int) -> str:
+        if self.charts == "none":
+            return ""
+        spec = block.spec
+        if self.charts == "ascii":
+            body = code_fence(render_ascii(spec, width=self.chart_width), "text")
+        else:
+            body = self._chart_table(spec)
+            if spec.title:
+                body = f"**{escape_markdown(spec.title)}**\n\n{body}"
+        if block.caption:
+            body += "\n\n" + inline_to_markdown(block.caption)
+        return body
+
+    def _chart_table(self, spec: Any) -> str:
+        if spec.kind in ("scatter",) or (spec.kind == "line" and not spec.categories):
+            headers = ["series", "x", "y"]
+            rows = [[s.name, format_value(x), format_value(y)] for s in spec.series for x, y in s.points()]
+            return markdown_table(headers, rows, [Alignment.LEFT, Alignment.RIGHT, Alignment.RIGHT])
+        if spec.kind in ("histogram", "sparkline"):
+            values = spec.series[0].values
+            return markdown_table(["#", "value"], [[str(i + 1), format_value(v)] for i, v in enumerate(values)], [Alignment.RIGHT, Alignment.RIGHT])
+        headers = [spec.x_label or "category"] + [s.name for s in spec.series]
+        rows = [[category] + [format_value(s.values[i]) for s in spec.series] for i, category in enumerate(spec.categories)]
+        return markdown_table(headers, rows, [Alignment.LEFT] + [Alignment.RIGHT] * len(spec.series))
