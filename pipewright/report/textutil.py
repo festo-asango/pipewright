@@ -131,3 +131,70 @@ def pad(text: str, width: int, align: Alignment | str = Alignment.LEFT, fill: st
         left = gap // 2
         return fill * left + text + fill * (gap - left)
     return text + fill * gap
+
+
+def _split_words(line: str) -> list[str]:
+    return [word for word in line.split(" ") if word]
+
+
+def _break_word(word: str, width: int) -> list[str]:
+    pieces = []
+    while display_width(word) > width:
+        head, used = _take(word, width)
+        if not head:  # a single double-width char in a one-cell column
+            head = word[0]
+        pieces.append(head)
+        word = word[len(head) :]
+    if word:
+        pieces.append(word)
+    return pieces
+
+
+def wrap(
+    text: str,
+    width: int,
+    *,
+    break_long_words: bool = True,
+    initial_indent: str = "",
+    subsequent_indent: str = "",
+) -> list[str]:
+    """Word-wrap ``text`` to ``width`` cells, keeping explicit line breaks.
+
+    Unlike :mod:`textwrap` this measures display width, so wide characters
+    are accounted for.  Words longer than the available width are split
+    when ``break_long_words`` is true and overflow otherwise.  Blank input
+    lines are preserved as empty strings.
+    """
+    if width < 1:
+        raise ConfigError("wrap width must be at least 1", details={"width": width})
+    lines: list[str] = []
+    room = max(1, width - max(display_width(initial_indent), display_width(subsequent_indent)))
+    for paragraph in clean(text, newlines="\n").split("\n"):
+        lead = initial_indent if not lines else subsequent_indent
+        words = _split_words(paragraph)
+        if not words:
+            lines.append(lead.rstrip())
+            continue
+        current, used, started = lead, display_width(lead), False
+        for word in words:
+            pieces = _break_word(word, room) if break_long_words and display_width(word) > room else [word]
+            for piece in pieces:
+                size = display_width(piece)
+                if not started:
+                    current, used, started = current + piece, used + size, True
+                elif used + 1 + size <= width:
+                    current, used = f"{current} {piece}", used + 1 + size
+                else:
+                    lines.append(current)
+                    current, used = subsequent_indent + piece, display_width(subsequent_indent) + size
+        lines.append(current)
+    return lines
+
+
+def indent(text: str, prefix: str, *, first: str | None = None) -> str:
+    """Prefix every line (``first`` overrides the prefix of the first line)."""
+    out = []
+    for index, line in enumerate(text.split("\n")):
+        lead = first if index == 0 and first is not None else prefix
+        out.append((lead + line).rstrip() if line else lead.rstrip())
+    return "\n".join(out)
