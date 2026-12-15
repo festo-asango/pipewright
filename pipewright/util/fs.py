@@ -335,3 +335,14 @@ def list_files(directory: PathLike, pattern: str = "*", *, recursive: bool = Fal
             infos.append(FileInfo(rel, st.st_size, st.st_mtime, st.st_mode, stat.S_ISDIR(st.st_mode)))
     infos.sort(key=_SORT_KEYS[sort], reverse=reverse)
     return infos
+
+
+def format_listing(entries: Iterable[FileInfo], *, human: bool = True, time_format: str = "%Y-%m-%d %H:%M") -> str:
+    """Render entries like ``ls -l``: mode, size, modification time and name."""
+    rows = []
+    for info in entries:
+        size = "-" if info.is_dir else (humanize_bytes(info.size) if human else str(info.size))
+        when = dt.datetime.fromtimestamp(info.mtime).strftime(time_format)
+        rows.append((stat.filemode(info.mode), size, when, info.path.as_posix() + ("/" if info.is_dir else "")))
+    width = max((len(row[1]) for row in rows), default=0)
+    return "\n".join(f"{mode}  {size.rjust(width)}  {when}  {name}" for mode, size, when, name in rows)
