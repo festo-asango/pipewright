@@ -285,3 +285,78 @@ def arithmetic(op: str, a: Any, b: Any) -> Any:
         raise QueryError(f"operator {op} cannot be applied to {_type_name(a)} and {_type_name(b)}") from None
     except OverflowError:
         raise QueryError(f"numeric overflow in {a!r} {op} {b!r}") from None
+
+
+def negate(value: Any) -> Any:
+    if is_null(value):
+        return None
+    if isinstance(value, bool) or not isinstance(value, (*_NUMBER, _dt.timedelta)):
+        raise QueryError(f"cannot negate {_type_name(value)} {value!r}")
+    return -value
+
+
+def to_text(value: Any) -> str:
+    """String form used by ``||``, ``CONCAT`` and string functions."""
+    if isinstance(value, str):
+        return value
+    return coerce(value, DataType.STRING)
+
+
+def concat(a: Any, b: Any) -> str | None:
+    """The ``||`` operator: NULL if either operand is NULL."""
+    if is_null(a) or is_null(b):
+        return None
+    return to_text(a) + to_text(b)
+
+
+def _round_half_away(value: float | decimal.Decimal) -> int:
+    quantized = decimal.Decimal(str(value)).quantize(decimal.Decimal(1), rounding=decimal.ROUND_HALF_UP)
+    return int(quantized)
+
+
+def cast_value(value: Any, dtype: DataType) -> Any:
+    """Implement ``CAST(value AS dtype)``.
+
+    Fractional numbers are rounded half away from zero when cast to an
+    integer, as in PostgreSQL; failures raise :class:`QueryError`.
+    """
+    if is_null(value):
+        return None
+    if dtype is DataType.INT and isinstance(value, (float, decimal.Decimal)) and not isinstance(value, bool):
+        if isinstance(value, float) and math.isinf(value):
+            raise QueryError(f"cannot cast {value!r} to int")
+        return _round_half_away(value)
+    if dtype is DataType.INT and isinstance(value, str):
+        number = _parse_number(value)
+        if isinstance(number, float) and not math.isinf(number):
+            return _round_half_away(number)
+    try:
+        return coerce(value, dtype)
+    except TypeCoercionError as exc:
+        raise QueryError(f"cannot cast {_type_name(value)} {value!r} to {dtype.value}: {exc.message}") from None
+
+
+@functools.lru_cache(maxsize=512)
+def like_regex(pattern: str, escape: str | None = "\\", case_insensitive: bool = False) -> re.Pattern[str]:
+    """Translate a ``LIKE`` pattern into a compiled regular expression."""
+    if escape is not None and len(escape) != 1:
+        raise QueryError(f"LIKE escape must be a single character, got {escape!r}")
+    parts: list[str] = []
+    i = 0
+    while i < len(pattern):
+        char = pattern[i]
+        if escape is not None and char == escape:
+            if i + 1 >= len(pattern):
+                raise QueryError(f"LIKE pattern {pattern!r} ends with the escape character")
+            parts.append(re.escape(pattern[i + 1]))
+            i += 2
+            continue
+        if char == "%":
+            parts.append(".*")
+        elif char == "_":
+            parts.append(".")
+        else:
+            parts.append(re.escape(char))
+        i += 1
+    flags = re.DOTALL | (re.IGNORECASE if case_insensitive else 0)
+    return re.compile("".join(parts), flags)
