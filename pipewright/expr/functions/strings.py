@@ -393,3 +393,59 @@ def regex_replace(s: Any, pattern: Any, replacement: Any, flags: str | None = No
         return _regex(pattern, flags).sub(to_text(replacement), to_text(s))
     except (re.error, IndexError) as exc:
         raise ExpressionError(f"regex_replace(): invalid replacement {replacement!r}: {exc}") from None
+
+
+class _SafeFormatter(string.Formatter):
+    """``str.format`` restricted to positional fields without attribute or item access."""
+
+    def get_field(self, field_name: str, args: Any, kwargs: Any) -> Any:
+        if not field_name.isdigit():
+            raise ExpressionError(
+                f"format() field {{{field_name}}} is not allowed; use {{}} or {{0}}, {{1}} ...",
+            )
+        return super().get_field(field_name, args, kwargs)
+
+    def format_field(self, value: Any, format_spec: str) -> Any:
+        # Nulls render as empty text whatever the format spec says.
+        if value is None:
+            return ""
+        return super().format_field(value, format_spec)
+
+
+_FORMATTER = _SafeFormatter()
+
+
+def _check_template(args: list[Any]) -> str | None:
+    template = constant_string(args, 0)
+    if template is None:
+        return None
+    try:
+        fields = [field for _, field, _, _ in _FORMATTER.parse(template) if field is not None]
+    except ValueError as exc:
+        return f"invalid format template {template!r}: {exc}"
+    for field in fields:
+        if field and not field.isdigit():
+            return f"format() field {{{field}}} is not allowed; use {{}} or {{0}}, {{1}} ..."
+    return None
+
+
+@scalar(
+    "format",
+    "template:string",
+    "values:any...",
+    returns=_STRING,
+    category="string",
+    propagate_nulls=False,
+    validator=_check_template,
+)
+def format_(template: Any, *values: Any) -> str | None:
+    """Fill ``{}`` / ``{0}`` placeholders with format specs, e.g. ``format('{:.2f} kg', w)``.
+
+    Null values render as empty text; a null template gives null.
+    """
+    if template is None:
+        return None
+    try:
+        return _FORMATTER.format(to_text(template), *values)
+    except IndexError:
+        raise ExpressionError(f"format() template needs more than the {len(values)} value(s) given") from None
