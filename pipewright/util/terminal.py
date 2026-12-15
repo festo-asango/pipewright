@@ -153,3 +153,106 @@ def char_width(ch: str) -> int:
     if unicodedata.east_asian_width(ch) in ("W", "F"):
         return 2
     return 1
+
+
+def visible_width(text: str) -> int:
+    """Display width of ``text`` ignoring escape codes (widest line for multi-line text)."""
+    plain = strip_ansi(text)
+    if "\n" in plain:
+        return max(visible_width(line) for line in plain.split("\n"))
+    return sum(char_width(ch) for ch in plain)
+
+
+def pad(text: str, width: int, align: str = "left", fill: str = " ") -> str:
+    """Pad to ``width`` display columns; text that is already wider is returned unchanged."""
+    if len(fill) != 1 or char_width(fill) != 1:
+        raise ConfigError("pad fill must be a single narrow character", details={"fill": fill})
+    gap = width - visible_width(text)
+    if gap <= 0:
+        return text
+    if align == "left":
+        return text + fill * gap
+    if align == "right":
+        return fill * gap + text
+    if align == "center":
+        left = gap // 2
+        return fill * left + text + fill * (gap - left)
+    raise ConfigError(f"unknown alignment {align!r}; expected 'left', 'right' or 'center'", details={"align": align})
+
+
+def truncate_visible(text: str, width: int, ellipsis: str = "…") -> str:
+    """Cut ``text`` to ``width`` display columns, keeping escape codes intact (and closing open styles)."""
+    if visible_width(text) <= width:
+        return text
+    room = width - visible_width(ellipsis)
+    if room < 0:
+        return ellipsis[:width]
+    out: list[str] = []
+    used = 0
+    styled = False
+    pos = 0
+    while pos < len(text):
+        match = _ANSI_RE.match(text, pos)
+        if match is not None:
+            out.append(match.group(0))
+            styled = match.group(0) != RESET
+            pos = match.end()
+            continue
+        w = char_width(text[pos])
+        if used + w > room:
+            break
+        out.append(text[pos])
+        used += w
+        pos += 1
+    return "".join(out) + (RESET if styled else "") + ellipsis
+
+
+def terminal_width(default: int = 80) -> int:
+    """Columns of the attached terminal, honouring ``$COLUMNS``; ``default`` when unknown."""
+    return shutil.get_terminal_size((default, 24)).columns
+
+
+def box(text: str, *, title: str | None = None, border: str = "rounded", padding: int = 1, width: int | None = None,
+        align: str = "left", border_style: Style | None = None, enabled: bool | None = None) -> str:
+    """Draw a box around ``text``.
+
+    With ``width`` (total width including borders) long lines are wrapped to
+    fit; otherwise the box hugs the widest line.  ``title`` is embedded in
+    the top border.  ``border_style`` colours the frame only.
+    """
+    try:
+        tl, horizontal, tr, side, bl, br = BOX_STYLES[border]
+    except KeyError:
+        raise ConfigError(f"unknown box style {border!r}; expected one of {', '.join(BOX_STYLES)}", details={"border": border}) from None
+    if padding < 0:
+        raise ConfigError("box padding must be non-negative", details={"padding": padding})
+    lines = text.split("\n")
+    if width is not None:
+        inner = width - 2 - 2 * padding
+        if inner < 1:
+            raise ConfigError("box width too small for its padding", details={"width": width, "padding": padding})
+        wrapped: list[str] = []
+        for line in lines:
+            wrapped.extend(wrap(line, inner, measure=visible_width).split("\n") if line.strip() else [""])
+        lines = wrapped
+    else:
+        inner = max(visible_width(line) for line in lines)
+        if title:
+            inner = max(inner, visible_width(title) + 3 - 2 * padding)
+
+    def paint(fragment: str) -> str:
+        return border_style.apply(fragment, enabled=enabled) if border_style is not None else fragment
+
+    span = inner + 2 * padding
+    if title:
+        label = f" {truncate_visible(title, max(span - 3, 1))} "
+        top = tl + horizontal + label + horizontal * (span - visible_width(label) - 1) + tr
+    else:
+        top = tl + horizontal * span + tr
+    out = [paint(top)]
+    space = " " * padding
+    for line in lines:
+        body = pad(truncate_visible(line, inner), inner, align)
+        out.append(paint(side) + space + body + space + paint(side))
+    out.append(paint(bl + horizontal * span + br))
+    return "\n".join(out)
