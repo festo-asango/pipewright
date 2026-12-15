@@ -143,3 +143,82 @@ def arithmetic_result(op: str, left: DataType, right: DataType) -> DataType | No
     if op == "%" and left is duration and right is duration:
         return duration
     return None
+
+
+def comparable(op: str, left: DataType, right: DataType) -> bool:
+    """Whether values of the two types can be compared with ``op`` at runtime."""
+    if _ANY in (left, right) or _NULL in (left, right):
+        return True
+    if op in ("=", "!="):
+        return True
+    if left in _NUMERIC and right in _NUMERIC:
+        return True
+    if left in _DATES and right in _DATES:
+        return True
+    temporal = _DATES | {DataType.TIME, DataType.DURATION}
+    if (left in temporal and right is DataType.STRING) or (right in temporal and left is DataType.STRING):
+        return True
+    return left is right and left is not DataType.MAP
+
+
+def _equality_suspicious(left: DataType, right: DataType) -> bool:
+    """True when ``=`` between the two types can never be true (e.g. string vs int)."""
+    if _ANY in (left, right) or _NULL in (left, right) or left is right:
+        return False
+    if left in _NUMERIC and right in _NUMERIC or left in _DATES and right in _DATES:
+        return False
+    temporal = _DATES | {DataType.TIME, DataType.DURATION}
+    return not ((left in temporal and right is DataType.STRING) or (right in temporal and left is DataType.STRING))
+
+
+class TypeChecker(NodeVisitor[DataType]):
+    """Infers node types and collects errors and warnings.
+
+    ``schema`` supplies column types; with ``require_columns`` (the default)
+    columns missing from it are errors.  ``source`` is used to point error
+    messages at the offending text.
+    """
+
+    def __init__(self, schema: Schema | None = None, *, source: str | None = None, require_columns: bool = True) -> None:
+        self.schema = schema
+        self.source = source
+        self.require_columns = require_columns
+        self.types: dict[int, DataType] = {}
+        self.errors: list[PipewrightError] = []
+        self.warnings: list[ExpressionError] = []
+
+    def check(self, node: Node) -> TypeReport:
+        output = self.infer(node)
+        return TypeReport(output, self.types, self.errors, self.warnings)
+
+    def infer(self, node: Node) -> DataType:
+        dtype = self.visit(node)
+        self.types[id(node)] = dtype
+        return dtype
+
+    def error(self, node: Node, message: str, *, hint: str | None = None) -> None:
+        position = node.pos if node.pos >= 0 else None
+        end = node.end if node.end >= 0 else None
+        self.errors.append(make_error(message, self.source, position, end=end, hint=hint))
+
+    def warn(self, node: Node, message: str) -> None:
+        position = node.pos if node.pos >= 0 else None
+        self.warnings.append(make_error(message, self.source, position, end=node.end if node.end >= 0 else None))
+
+    # -- leaves -------------------------------------------------------------------------
+
+    def visit_Literal(self, node: Literal) -> DataType:
+        return node.dtype
+
+    def visit_Column(self, node: Column) -> DataType:
+        if self.schema is None:
+            return _ANY
+        field = self.schema.get(node.name)
+        if field is None:
+            if self.require_columns:
+                error = ColumnNotFoundError(node.name, self.schema.names)
+                if node.pos >= 0:
+                    error.with_details(position=node.pos)
+                self.errors.append(error)
+            return _ANY
+        return field.dtype
