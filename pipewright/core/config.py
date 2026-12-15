@@ -124,3 +124,106 @@ def _coerce_env(raw: str, current: Any) -> Any:
     if isinstance(current, Path):
         return Path(raw).expanduser()
     return raw
+
+
+def default_home() -> Path:
+    return Path(os.environ.get(ENV_PREFIX + "HOME", Path.home() / ".pipewright")).expanduser()
+
+
+@dataclasses.dataclass
+class Settings:
+    """Process-wide settings.
+
+    Resolution order (later wins): defaults, ``$PIPEWRIGHT_HOME/config.toml``,
+    an explicit config file, ``PIPEWRIGHT_*`` environment variables, then
+    keyword overrides.
+    """
+
+    home: Path = dataclasses.field(default_factory=default_home)
+    catalog_path: Path | None = None
+    log_level: str = "INFO"
+    log_format: str = "text"
+    max_workers: int = 4
+    default_batch_size: int = 10_000
+    color: bool = True
+    timezone: str = "UTC"
+    server_host: str = "127.0.0.1"
+    server_port: int = 8765
+    plugin_paths: list[str] = dataclasses.field(default_factory=list)
+    extra: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+    @property
+    def catalog_file(self) -> Path:
+        return self.catalog_path or (self.home / "catalog.sqlite3")
+
+    @property
+    def runs_dir(self) -> Path:
+        return self.home / "runs"
+
+    @property
+    def cache_dir(self) -> Path:
+        return self.home / "cache"
+
+    @classmethod
+    def load(
+        cls,
+        path: str | os.PathLike[str] | None = None,
+        *,
+        env: Mapping[str, str] | None = None,
+        **overrides: Any,
+    ) -> "Settings":
+        env = os.environ if env is None else env
+        settings = cls()
+        home_file = settings.home / "config.toml"
+        if home_file.exists():
+            settings = settings.updated(load_file(home_file).get("settings", {}))
+        if path is not None:
+            settings = settings.updated(load_file(path).get("settings", {}))
+        env_values: dict[str, Any] = {}
+        for f in dataclasses.fields(cls):
+            key = ENV_PREFIX + f.name.upper()
+            if key in env and f.name not in ("extra", "plugin_paths"):
+                env_values[f.name] = _coerce_env(env[key], getattr(settings, f.name))
+        if ENV_PREFIX + "PLUGIN_PATHS" in env:
+            env_values["plugin_paths"] = [p for p in env[ENV_PREFIX + "PLUGIN_PATHS"].split(os.pathsep) if p]
+        settings = settings.updated(env_values)
+        return settings.updated(overrides)
+
+    def updated(self, values: Mapping[str, Any]) -> "Settings":
+        known = {f.name for f in dataclasses.fields(self)}
+        clean: dict[str, Any] = {}
+        extra = dict(self.extra)
+        for key, value in values.items():
+            if key in known:
+                if key in ("home", "catalog_path") and value is not None:
+                    value = Path(value).expanduser()
+                clean[key] = value
+            else:
+                extra[key] = value
+        clean["extra"] = extra
+        result = dataclasses.replace(self, **clean)
+        result.validate()
+        return result
+
+    def validate(self) -> None:
+        if self.max_workers < 1:
+            raise ConfigError("max_workers must be at least 1", details={"max_workers": self.max_workers})
+        if self.default_batch_size < 1:
+            raise ConfigError("default_batch_size must be positive")
+        if self.log_level.upper() not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+            raise ConfigError(f"invalid log level {self.log_level!r}")
+        if self.log_format not in ("text", "json"):
+            raise ConfigError(f"invalid log format {self.log_format!r}")
+        if not 0 < self.server_port < 65536:
+            raise ConfigError(f"invalid server port {self.server_port}")
+
+    def to_dict(self) -> dict[str, Any]:
+        data = dataclasses.asdict(self)
+        for key, value in list(data.items()):
+            if isinstance(value, Path):
+                data[key] = str(value)
+        return data
+
+    def ensure_dirs(self) -> None:
+        for directory in (self.home, self.runs_dir, self.cache_dir):
+            directory.mkdir(parents=True, exist_ok=True)
