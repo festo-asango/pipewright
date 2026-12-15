@@ -218,3 +218,32 @@ def sniff_dialect(sample: str, base: DialectOptions | None = None, *, candidates
         )
     guessed = guess_delimiter(sample, candidates)
     return base.with_delimiter(guessed) if guessed else base
+
+
+def sniff_header(sample: str, dialect: DialectOptions) -> bool:
+    """Guess whether the first row of ``sample`` is a header.
+
+    Uses :meth:`csv.Sniffer.has_header` and, when that fails, checks whether
+    the first row is entirely non-numeric while later rows contain numbers.
+    """
+    if not sample.strip():
+        return False
+    try:
+        return csv.Sniffer().has_header(sample)
+    except csv.Error:
+        pass
+    rows = list(csv.reader(sample.splitlines()[:20], **dialect.reader_kwargs()))
+    if len(rows) < 2:
+        return True
+
+    def numeric(cell: str) -> bool:
+        try:
+            float(cell.replace(",", ""))
+        except ValueError:
+            return False
+        return True
+
+    if any(numeric(cell) for cell in rows[0] if cell.strip()):
+        return False
+    body_numeric = any(numeric(cell) for row in rows[1:] for cell in row if cell.strip())
+    return body_numeric or len(set(rows[0])) == len(rows[0])
