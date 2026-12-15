@@ -132,3 +132,106 @@ def format_literal(value: Any) -> str:
     if isinstance(value, (bytes, bytearray)):
         return f"cast({quote_string('0x' + bytes(value).hex())} as bytes)"
     raise ExpressionError(f"cannot render a {type(value).__name__} value as an expression literal")
+
+
+class SourcePrinter(NodeVisitor[str]):
+    """Visitor implementing :func:`to_source`."""
+
+    def child(self, node: Node, minimum: int) -> str:
+        text = self.visit(node)
+        if precedence(node) < minimum:
+            return f"({text})"
+        return text
+
+    def visit_Literal(self, node: Literal) -> str:
+        return format_literal(node.value)
+
+    def visit_Column(self, node: Column) -> str:
+        return quote_identifier(node.name)
+
+    def visit_Parameter(self, node: Parameter) -> str:
+        return "$" + node.name
+
+    def visit_Unary(self, node: Unary) -> str:
+        operand = self.child(node.operand, UNARY)
+        separator = " " if operand.startswith(("-", "+")) else ""
+        return f"{node.op}{separator}{operand}"
+
+    def visit_Not(self, node: Not) -> str:
+        return "not " + self.child(node.operand, _NOT)
+
+    def visit_BinaryOp(self, node: BinaryOp) -> str:
+        prec = _BINARY_PRECEDENCE[node.op]
+        return f"{self.child(node.left, prec)} {node.op} {self.child(node.right, prec + 1)}"
+
+    def visit_Comparison(self, node: Comparison) -> str:
+        return f"{self.child(node.left, _COMPARE + 1)} {node.op} {self.child(node.right, _COMPARE + 1)}"
+
+    def visit_BoolOp(self, node: BoolOp) -> str:
+        prec = _BOOL_PRECEDENCE[node.op]
+        return f" {node.op} ".join(self.child(operand, prec + 1) for operand in node.operands)
+
+    def visit_IsNull(self, node: IsNull) -> str:
+        return f"{self.child(node.operand, _IS + 1)} is {'not ' if node.negated else ''}null"
+
+    def visit_IsBool(self, node: IsBool) -> str:
+        value = "true" if node.value else "false"
+        return f"{self.child(node.operand, _IS + 1)} is {'not ' if node.negated else ''}{value}"
+
+    def visit_IsDistinct(self, node: IsDistinct) -> str:
+        middle = "is not distinct from" if node.negated else "is distinct from"
+        return f"{self.child(node.left, _IS + 1)} {middle} {self.child(node.right, _IS + 1)}"
+
+    def visit_InList(self, node: InList) -> str:
+        items = ", ".join(self.visit(item) for item in node.items)
+        keyword = "not in" if node.negated else "in"
+        return f"{self.child(node.operand, _PREDICATE)} {keyword} ({items})"
+
+    def visit_Between(self, node: Between) -> str:
+        keyword = "not between" if node.negated else "between"
+        low = self.child(node.low, _PREDICATE + 1)
+        high = self.child(node.high, _PREDICATE + 1)
+        return f"{self.child(node.operand, _PREDICATE)} {keyword} {low} and {high}"
+
+    def visit_Like(self, node: Like) -> str:
+        keyword = ("not " if node.negated else "") + ("ilike" if node.case_insensitive else "like")
+        return f"{self.child(node.operand, _PREDICATE)} {keyword} {self.child(node.pattern, _PREDICATE + 1)}"
+
+    def visit_RegexMatch(self, node: RegexMatch) -> str:
+        op = ("!" if node.negated else "") + "~" + ("*" if node.case_insensitive else "")
+        return f"{self.child(node.operand, _PREDICATE)} {op} {self.child(node.pattern, _PREDICATE + 1)}"
+
+    def visit_Member(self, node: Member) -> str:
+        return f"{self.child(node.operand, POSTFIX)}.{quote_identifier(node.name)}"
+
+    def visit_Index(self, node: Index) -> str:
+        return f"{self.child(node.operand, POSTFIX)}[{self.visit(node.index)}]"
+
+    def visit_Call(self, node: Call) -> str:
+        return f"{node.name}({', '.join(self.visit(arg) for arg in node.args)})"
+
+    def visit_ListExpr(self, node: ListExpr) -> str:
+        return "[" + ", ".join(self.visit(item) for item in node.items) + "]"
+
+    def visit_When(self, node: When) -> str:
+        return f"when {self.visit(node.condition)} then {self.visit(node.result)}"
+
+    def visit_Case(self, node: Case) -> str:
+        parts = ["case"]
+        if node.operand is not None:
+            parts.append(self.visit(node.operand))
+        parts.extend(self.visit(when) for when in node.whens)
+        if node.default is not None:
+            parts.append("else " + self.visit(node.default))
+        parts.append("end")
+        return " ".join(parts)
+
+    def visit_Cast(self, node: Cast) -> str:
+        name = "try_cast" if node.safe else "cast"
+        return f"{name}({self.visit(node.operand)} as {node.target.value})"
+
+    def generic_visit(self, node: Node, *args: Any, **kwargs: Any) -> str:
+        raise ExpressionError(f"cannot render node of type {type(node).__name__}")
+
+
+_PRINTER = SourcePrinter()
