@@ -219,3 +219,11 @@ class ColumnSelector:
 
     def __repr__(self) -> str:
         return f"ColumnSelector({self.describe()})"
+
+
+def _strings(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [str(v) for v in value]
