@@ -465,3 +465,34 @@ def _parent(data: Any, path: tuple[PathKey, ...]) -> Any:
     for key in path[:-1]:
         data = data[key]
     return data
+
+
+@functools.lru_cache(maxsize=512)
+def compile_path(path: str) -> JSONPath:
+    """Compile (and cache) a JSONPath expression."""
+    return JSONPath(path)
+
+
+def get(data: Any, path: str, default: Any = _MISSING) -> Any:
+    """First value matching ``path``; ``default`` if nothing matches (:class:`KeyError` without one)."""
+    hits = _walk(data, compile_path(path).selectors, data)
+    if hits:
+        return hits[0][1]
+    if default is _MISSING:
+        raise KeyError(path)
+    return default
+
+
+def get_all(data: Any, path: str) -> list[Any]:
+    """Every value matching ``path`` (possibly empty)."""
+    return compile_path(path).values(data)
+
+
+def set_value(data: Any, path: str, value: Any, *, create: bool = True) -> int:
+    """Assign ``value`` at ``path`` in place; see :meth:`JSONPath.set`."""
+    return compile_path(path).set(data, value, create=create)
+
+
+def delete(data: Any, path: str) -> int:
+    """Remove the values at ``path`` in place; returns how many were removed."""
+    return compile_path(path).delete(data)
