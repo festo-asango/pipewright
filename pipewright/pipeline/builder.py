@@ -282,3 +282,115 @@ def normalize_result(value: Any, *, step: str) -> Table | None:
         f"step {step!r} returned {type(value).__name__}; expected a Table, row dictionaries, a column mapping or None",
         details={"step": step},
     )
+
+
+class StepHandle:
+    """Fluent reference to one step of a pipeline.
+
+    Every configuration method replaces the step inside the pipeline and
+    returns the handle, so calls chain.  The chaining methods
+    (:meth:`transform`, :meth:`sink` ...) add a new step that consumes this
+    one and return the new step's handle.
+    """
+
+    __slots__ = ("pipeline", "id")
+
+    def __init__(self, pipeline: Any, step_id: str) -> None:
+        self.pipeline = pipeline
+        self.id = step_id
+
+    @property
+    def step(self) -> Step:
+        return self.pipeline.get(self.id)
+
+    def _update(self, **changes: Any) -> "StepHandle":
+        self.pipeline.replace_step(self.step.evolve(**changes))
+        return self
+
+    def retry(
+        self,
+        max_attempts: int | RetryPolicy = 3,
+        *,
+        backoff: str = "exponential",
+        delay: float | str = 1.0,
+        max_delay: float | str | None = None,
+        multiplier: float = 2.0,
+        jitter: float = 0.0,
+        retry_on: Iterable[str | type] = (),
+        give_up_on: Iterable[str | type] = (),
+    ) -> "StepHandle":
+        """Retry the step; pass a :class:`RetryPolicy` or its settings."""
+        if isinstance(max_attempts, RetryPolicy):
+            return self._update(retry=max_attempts)
+        policy = RetryPolicy(
+            max_attempts=max_attempts,
+            backoff=backoff,
+            delay=delay,  # type: ignore[arg-type]
+            max_delay=max_delay,  # type: ignore[arg-type]
+            multiplier=multiplier,
+            jitter=jitter,
+            retry_on=tuple(retry_on),  # type: ignore[arg-type]
+            give_up_on=tuple(give_up_on),  # type: ignore[arg-type]
+        )
+        return self._update(retry=policy)
+
+    def no_retry(self) -> "StepHandle":
+        return self._update(retry=RetryPolicy())
+
+    def timeout(self, seconds: float | str | None) -> "StepHandle":
+        return self._update(timeout=seconds)
+
+    def when(self, condition: str | None) -> "StepHandle":
+        """Run the step only when ``condition`` (over parameters) is true."""
+        return self._update(condition=condition)
+
+    def tag(self, *tags: str) -> "StepHandle":
+        return self._update(tags=(*self.step.tags, *tags))
+
+    def cached(self, enabled: bool = True) -> "StepHandle":
+        return self._update(cache=enabled)
+
+    def describe(self, text: str) -> "StepHandle":
+        return self._update(description=text)
+
+    def options(self, **options: Any) -> "StepHandle":
+        """Merge component options into the step."""
+        return self._update(options={**self.step.options, **options})
+
+    def enable(self, enabled: bool = True) -> "StepHandle":
+        return self._update(enabled=enabled)
+
+    def disable(self) -> "StepHandle":
+        return self._update(enabled=False)
+
+    # -- chaining -----------------------------------------------------------
+
+    def then(self, kind: str | StepKind, step_id: str, type: str = "", **options: Any) -> "StepHandle":
+        """Add a step of ``kind`` reading this step's output."""
+        return self.pipeline.add(kind, step_id, type, input=self.id, **options)
+
+    def transform(self, step_id: str, type: str, **options: Any) -> "StepHandle":
+        return self.then(StepKind.TRANSFORM, step_id, type, **options)
+
+    def sink(self, step_id: str, type: str, **options: Any) -> "StepHandle":
+        return self.then(StepKind.SINK, step_id, type, **options)
+
+    def validate(self, step_id: str, type: str = "validate", **options: Any) -> "StepHandle":
+        return self.then(StepKind.VALIDATE, step_id, type, **options)
+
+    def custom(self, step_id: str, function: Callable[..., Any] | str, **options: Any) -> "StepHandle":
+        return self.pipeline.custom(step_id, function, input=self.id, **options)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, StepHandle):
+            return NotImplemented
+        return self.pipeline is other.pipeline and self.id == other.id
+
+    def __hash__(self) -> int:
+        return hash((id(self.pipeline), self.id))
+
+    def __repr__(self) -> str:
+        try:
+            return f"<StepHandle {self.step.label}>"
+        except (PipelineError, NotFoundError):
+            return f"<StepHandle {self.id} (removed)>"
