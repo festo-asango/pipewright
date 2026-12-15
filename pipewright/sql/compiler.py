@@ -160,3 +160,72 @@ def _function(expr: FunctionCall, ctx: "ExecutionContext") -> Compiled:
             raise QueryError(f"{name}() failed for arguments {values!r}: {exc}") from None
 
     return call
+
+
+def _case(expr: Case, ctx: "ExecutionContext") -> Compiled:
+    arms = [(compile_expr(w.condition, ctx), compile_expr(w.result, ctx)) for w in expr.whens]
+    default = compile_expr(expr.default, ctx) if expr.default is not None else (lambda row: None)
+    if expr.operand is not None:
+        operand = compile_expr(expr.operand, ctx)
+
+        def simple(row: Row) -> Any:
+            value = operand(row)
+            for condition, result in arms:
+                if equals(value, condition(row)) is True:
+                    return result(row)
+            return default(row)
+
+        return simple
+
+    def searched(row: Row) -> Any:
+        for condition, result in arms:
+            if truth(condition(row)) is True:
+                return result(row)
+        return default(row)
+
+    return searched
+
+
+def _cast(expr: Cast, ctx: "ExecutionContext") -> Compiled:
+    operand = compile_expr(expr.operand, ctx)
+    dtype = expr.dtype
+    return lambda row: cast_value(operand(row), dtype)
+
+
+def _membership(value: Any, candidates: Any, negated: bool) -> bool | None:
+    """SQL ``IN``: TRUE if found, NULL if not found but NULLs were compared."""
+    if is_null(value):
+        return None
+    saw_null = False
+    for candidate in candidates:
+        result = equals(value, candidate)
+        if result is True:
+            return not negated
+        if result is None:
+            saw_null = True
+    if saw_null:
+        return None
+    return negated
+
+
+def _in_list(expr: InList, ctx: "ExecutionContext") -> Compiled:
+    operand = compile_expr(expr.operand, ctx)
+    negated = expr.negated
+    items = [compile_expr(item, ctx) for item in expr.items]
+    return lambda row: _membership(operand(row), (item(row) for item in items), negated)
+
+
+def _between(expr: Between, ctx: "ExecutionContext") -> Compiled:
+    operand = compile_expr(expr.operand, ctx)
+    low = compile_expr(expr.low, ctx)
+    high = compile_expr(expr.high, ctx)
+    negated = expr.negated
+
+    def between(row: Row) -> bool | None:
+        value = operand(row)
+        lower = compare(value, low(row))
+        upper = compare(value, high(row))
+        result = logical_and(None if lower is None else lower >= 0, None if upper is None else upper <= 0)
+        return result if result is None or not negated else not result
+
+    return between
