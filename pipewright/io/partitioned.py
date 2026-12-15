@@ -218,3 +218,39 @@ class PartitionedSink(InheritedOptions, Sink):
             total_bytes,
             {"partitions": len(groups), "files": files, "mode": self.mode},
         )
+
+
+@SOURCES.register(aliases=("hive",))
+class PartitionedSource(InheritedOptions, Source):
+    """Read a partitioned directory tree back into one table.
+
+    ``format`` and ``options`` configure the per-file source (by default the
+    format is taken from ``_schema.json`` or the file extensions).
+    ``filters`` prunes partitions before reading: a mapping from partition
+    column to an allowed value or list of values (compared as text).
+    Partition columns are typed from ``_schema.json``, ``partition_types``,
+    or inferred from the directory values.
+    """
+
+    name = "partitioned"
+
+    def __init__(
+        self,
+        path: str | os.PathLike,
+        *,
+        format: str | None = None,
+        options: Mapping[str, Any] | None = None,
+        filters: Mapping[str, Any] | None = None,
+        partition_types: Mapping[str, str] | None = None,
+        infer_partition_types: bool = True,
+        null_value: str | None = None,
+    ) -> None:
+        self.path = path
+        self.format = format
+        self.options = dict(options or {})
+        if "path" in self.options:
+            raise ConfigError("option 'path' is controlled by the partitioned source")
+        self.filters = {key: _filter_values(value) for key, value in (filters or {}).items()}
+        self.partition_types = {key: DataType.parse(t) for key, t in (partition_types or {}).items()}
+        self.infer_partition_types = bool(infer_partition_types)
+        self.null_value = null_value
