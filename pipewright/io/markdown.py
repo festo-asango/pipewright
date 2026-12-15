@@ -70,3 +70,142 @@ def split_cells(line: str) -> list[str]:
         index += 1
     cells.append("".join(current).strip())
     return cells
+
+
+def _is_separator(line: str) -> bool:
+    cells = split_cells(line)
+    return bool(cells) and all(_SEPARATOR_CELL_RE.match(cell.replace(" ", "")) for cell in cells)
+
+
+def _alignment(cell: str) -> str | None:
+    cell = cell.replace(" ", "")
+    if cell.startswith(":") and cell.endswith(":"):
+        return "center"
+    if cell.endswith(":"):
+        return "right"
+    if cell.startswith(":"):
+        return "left"
+    return None
+
+
+def find_tables(text: str) -> list[MarkdownTable]:
+    """Every pipe table in ``text`` with the nearest preceding heading.
+
+    Tables inside fenced code blocks are ignored.
+    """
+    lines = text.splitlines()
+    tables: list[MarkdownTable] = []
+    heading: str | None = None
+    in_fence = False
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            index += 1
+            continue
+        if in_fence:
+            index += 1
+            continue
+        match = _HEADING_RE.match(line)
+        if match:
+            heading = match.group(2)
+            index += 1
+            continue
+        if "|" in line and index + 1 < len(lines) and _is_separator(lines[index + 1]):
+            header = split_cells(line)
+            alignments = [_alignment(cell) for cell in split_cells(lines[index + 1])]
+            body: list[list[str]] = []
+            cursor = index + 2
+            while cursor < len(lines) and "|" in lines[cursor] and lines[cursor].strip():
+                body.append(split_cells(lines[cursor]))
+                cursor += 1
+            tables.append(MarkdownTable(header, alignments, body, index + 1, heading))
+            index = cursor
+            continue
+        index += 1
+    return tables
+
+
+def strip_markup(text: str) -> str:
+    """Remove common inline formatting (code spans, emphasis, links)."""
+    for pattern, replacement in _MARKUP_RES:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+@SOURCES.register(aliases=("md",))
+class MarkdownSource(FileSource):
+    """Read a pipe table from a Markdown document.
+
+    ``table_index`` picks among the tables (after filtering by ``heading``,
+    a case-insensitive substring of the closest preceding heading).
+    ``strip_markup`` removes inline formatting from cells; ``<br>`` becomes a
+    newline.  Typing follows ``schema`` or inference, after ``null_values``.
+    """
+
+    name = "markdown"
+
+    def __init__(
+        self,
+        path: Any,
+        *,
+        table_index: int = 0,
+        heading: str | None = None,
+        strip_markup: bool = True,
+        infer_types: bool = True,
+        null_values: Sequence[str] | str | None = ("",),
+        on_type_error: str = "raise",
+        **options: Any,
+    ) -> None:
+        super().__init__(path, **options)
+        self.table_index = check_non_negative("table_index", table_index, allow_none=False) or 0
+        self.heading = heading
+        self.strip_markup = bool(strip_markup)
+        self.infer_types = bool(infer_types)
+        self.null_values = NullValues(null_values)
+        self.on_type_error = check_choice("on_type_error", on_type_error, ("raise", "null"))
+
+    def select_table(self, text: str, label: str) -> MarkdownTable:
+        """The table this source reads from ``text``."""
+        tables = find_tables(text)
+        if self.heading is not None:
+            needle = self.heading.lower()
+            tables = [t for t in tables if t.heading and needle in t.heading.lower()]
+        if self.table_index >= len(tables):
+            where = f" under a heading matching {self.heading!r}" if self.heading else ""
+            raise ConnectorError(
+                f"{label} has {len(tables)} table(s){where}; table_index {self.table_index} is out of range",
+                details={"source": label, "tables": len(tables)},
+            )
+        return tables[self.table_index]
+
+    def _cell(self, text: str) -> str:
+        text = _BREAK_RE.sub("\n", text)
+        return strip_markup(text) if self.strip_markup else text
+
+    def read_text(self, text: str, label: str = "<markdown>", ctx: Any = None, path: Path | None = None) -> Table:
+        """Parse the selected table from Markdown text."""
+        found = self.select_table(text, label)
+        columns = unique_names(self._cell(cell) for cell in found.header)
+        width = len(columns)
+        rows = []
+        for cells in found.rows:
+            cells = (cells + [""] * width)[:width]
+            rows.append({name: self.null_values.convert(self._cell(cell)) for name, cell in zip(columns, cells)})
+        explicit = self.schema_for(path, ctx)
+        if explicit is not None:
+            schema = explicit
+        elif self.infer_types:
+            schema = infer_text_schema(rows, columns)
+        else:
+            schema = string_schema(columns)
+        first = found.line + 2
+        typed = coerce_rows(rows, schema, source=label, on_error=self.on_type_error, first_row=first)
+        return Table(schema, list(typed), validate=False)
+
+    def read_file(self, path: Path, ctx: Any = None) -> Table:
+        with self.open_text(path, newline=None) as stream:
+            text = stream.read()
+        return self.read_text(text, str(path), ctx, path)
