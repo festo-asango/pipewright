@@ -41,3 +41,66 @@ def truth(value: Any) -> bool | None:
     if value is None or value is True or value is False:
         return value
     return bool(value)
+
+
+def logical_not(value: Any) -> bool | None:
+    result = truth(value)
+    return None if result is None else not result
+
+
+def and3(values: Iterable[Any]) -> bool | None:
+    """Three-valued conjunction of already evaluated values."""
+    result: bool | None = True
+    for value in values:
+        current = truth(value)
+        if current is False:
+            return False
+        if current is None:
+            result = None
+    return result
+
+
+def is_bool(value: Any, expected: bool, negated: bool) -> bool:
+    """``value is [not] true|false``; never ``None``."""
+    matches = truth(value) is expected
+    return not matches if negated else matches
+
+
+# -- arithmetic ------------------------------------------------------------------
+
+
+def _mixed(op: Callable[[Any, Any], Any], symbol: str, a: Any, b: Any) -> Any:
+    """Retry ``op`` after widening Decimal/float mixtures, else raise."""
+    if isinstance(a, decimal.Decimal) and isinstance(b, float) or isinstance(a, float) and isinstance(b, decimal.Decimal):
+        return op(float(a), float(b))
+    raise ExpressionError(f"cannot apply {symbol!r} to {type_name(a)} and {type_name(b)}")
+
+
+def _arith(op: Callable[[Any, Any], Any], symbol: str, a: Any, b: Any) -> Any:
+    try:
+        return op(a, b)
+    except ZeroDivisionError:
+        return None
+    except TypeError:
+        try:
+            return _mixed(op, symbol, a, b)
+        except ZeroDivisionError:
+            return None
+    except OverflowError:
+        raise ExpressionError(f"numeric overflow in {type_name(a)} {symbol} {type_name(b)}") from None
+    except decimal.InvalidOperation:
+        raise ExpressionError(f"invalid decimal operation {a!r} {symbol} {b!r}") from None
+
+
+def add(a: Any, b: Any) -> Any:
+    if a is None or b is None:
+        return None
+    return _arith(operator.add, "+", a, b)
+
+
+def sub(a: Any, b: Any) -> Any:
+    if a is None or b is None:
+        return None
+    if isinstance(a, _dt.datetime) != isinstance(b, _dt.datetime) and isinstance(a, _dt.date) and isinstance(b, _dt.date):
+        a, b = _align_temporal(a, b)
+    return _arith(operator.sub, "-", a, b)
