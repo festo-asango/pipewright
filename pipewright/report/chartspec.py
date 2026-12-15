@@ -77,3 +77,126 @@ class Series:
             return cls(str(data["name"]), list(data["values"]), data.get("xs"), data.get("color"))
         except KeyError as exc:
             raise ConfigError(f"series definition is missing {exc.args[0]!r}") from None
+
+
+@dataclasses.dataclass
+class ChartSpec:
+    """Everything a backend needs to draw one chart.
+
+    ``categories`` label the x positions of bar and line charts and the
+    slices of a pie.  ``value_format`` is a column format spec (for example
+    ``"percent:0"``) used for value labels and the value axis.
+    """
+
+    kind: str
+    series: list[Series]
+    categories: list[str] = dataclasses.field(default_factory=list)
+    title: str = ""
+    description: str = ""
+    x_label: str = ""
+    y_label: str = ""
+    stacked: bool = False
+    horizontal: bool = False
+    donut: bool = False
+    bins: int | str = "auto"
+    width: int | None = None
+    height: int | None = None
+    value_format: str | None = None
+
+    def __post_init__(self) -> None:
+        self.kind = self.kind.lower()
+        if self.kind not in CHART_KINDS:
+            raise ConfigError(f"unknown chart kind {self.kind!r}", details={"available": list(CHART_KINDS)})
+        self.series = [s if isinstance(s, Series) else Series.from_dict(s) for s in self.series]
+        self.categories = [str(c) for c in self.categories]
+        if not self.series:
+            raise ConfigError(f"{self.kind} chart needs at least one series")
+        names = [s.name for s in self.series]
+        if len(set(names)) != len(names):
+            raise ConfigError("series names must be unique", details={"series": names})
+        for size, label in ((self.width, "width"), (self.height, "height")):
+            if size is not None and size < 1:
+                raise ConfigError(f"chart {label} must be positive", details={label: size})
+        getattr(self, f"_check_{self.kind}")()
+
+    def _check_categorical(self) -> None:
+        for series in self.series:
+            if self.categories and len(series.values) != len(self.categories):
+                raise ConfigError(
+                    f"series {series.name!r} has {len(series.values)} values for {len(self.categories)} categories"
+                )
+
+    def _check_bar(self) -> None:
+        self._check_categorical()
+        if not self.categories:
+            self.categories = [str(i + 1) for i in range(len(self.series[0].values))]
+            self._check_categorical()
+        if self.stacked and any(v is not None and v < 0 for s in self.series for v in s.values):
+            raise ConfigError("stacked bar charts do not support negative values")
+
+    def _check_line(self) -> None:
+        if all(s.xs is not None for s in self.series):
+            return
+        self._check_categorical()
+
+    def _check_scatter(self) -> None:
+        for series in self.series:
+            if series.xs is None:
+                raise ConfigError(f"scatter series {series.name!r} needs x values")
+
+    def _check_histogram(self) -> None:
+        if isinstance(self.bins, int) and self.bins < 1:
+            raise ConfigError("histogram needs at least one bin", details={"bins": self.bins})
+
+    def _check_pie(self) -> None:
+        if len(self.series) != 1:
+            raise ConfigError("pie charts take exactly one series")
+        self._check_categorical()
+        values = self.series[0].values
+        if any(v is not None and v < 0 for v in values):
+            raise ConfigError("pie charts cannot show negative values")
+        if not any(v for v in values):
+            raise ConfigError("pie chart values sum to zero")
+
+    def _check_sparkline(self) -> None:
+        if len(self.series) != 1:
+            raise ConfigError("sparklines take exactly one series")
+
+    @property
+    def all_values(self) -> list[float]:
+        """Every non-missing value of every series."""
+        return [v for s in self.series for v in s.finite]
+
+    def stack_totals(self) -> list[float]:
+        """Per-category sum of all series (bars stacked on top of each other)."""
+        width = max((len(s.values) for s in self.series), default=0)
+        return [sum((s.values[i] or 0.0) for s in self.series if i < len(s.values)) for i in range(width)]
+
+    def value_range(self) -> tuple[float, float]:
+        """Smallest and largest value the value axis must show."""
+        values = self.stack_totals() if self.stacked else self.all_values
+        if self.kind == "bar":
+            values = list(values) + [0.0]
+        if not values:
+            return (0.0, 1.0)
+        return (min(values), max(values))
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"kind": self.kind, "series": [s.to_dict() for s in self.series]}
+        for field in dataclasses.fields(self)[2:]:
+            value = getattr(self, field.name)
+            if value != (field.default if field.default is not dataclasses.MISSING else []):
+                data[field.name] = value
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ChartSpec":
+        options = dict(data)
+        if "kind" not in options or "series" not in options:
+            raise ConfigError("chart definition needs 'kind' and 'series'")
+        known = set(cls.__dataclass_fields__)
+        unknown = sorted(set(options) - known)
+        if unknown:
+            raise ConfigError(f"unknown chart option(s): {', '.join(unknown)}", details={"allowed": sorted(known)})
+        options["series"] = [Series.from_dict(s) for s in options["series"]]
+        return cls(**options)
