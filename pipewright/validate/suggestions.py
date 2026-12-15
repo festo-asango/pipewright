@@ -272,3 +272,24 @@ def _range(column: ColumnProfile, opts: SuggestOptions, evidence: float) -> Sugg
     reason = f"{column.name} ranged from {bounds[0]} to {bounds[1]}"
     return _make({"type": "range", "column": column.name, "min": bounds[0], "max": bounds[1],
                   "severity": opts.soft_severity}, reason, 0.6 * evidence)
+
+
+def _text_suggestions(column: ColumnProfile, opts: SuggestOptions, evidence: float) -> list[Suggestion]:
+    out: list[Suggestion] = []
+    name = column.name
+    if opts.include_types and column.inferred_type:
+        out.append(_make({"type": "type", "column": name, "dtype": column.inferred_type, "severity": opts.soft_severity},
+                         f"every value of {name} parsed as {column.inferred_type}", 0.7 * evidence))
+        return out
+    shape, count = column.patterns[0] if opts.include_patterns and column.patterns else ("", 0)
+    # Collapsed ("A+") and truncated ("…") shapes are too ambiguous to turn into a regex.
+    plain = shape and "+" not in shape and not shape.endswith("…")
+    if plain and count / column.non_null >= opts.pattern_share:
+        regex = pattern_to_regex(shape)
+        out.append(_make({"type": "regex", "column": name, "pattern": regex, "severity": opts.soft_severity},
+                         f"{count / column.non_null:.0%} of {name} share the shape {shape!r}", 0.75 * evidence))
+    elif column.min_length is not None and column.max_length is not None:
+        out.append(_make({"type": "length", "column": name, "min": column.min_length, "max": column.max_length,
+                          "severity": opts.soft_severity},
+                         f"lengths of {name} ranged from {column.min_length} to {column.max_length}", 0.5 * evidence))
+    return out
