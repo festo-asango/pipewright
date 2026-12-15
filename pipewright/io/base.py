@@ -359,3 +359,89 @@ class FileSource(InheritedOptions, Source):
         if self.encoding != "utf-8":
             info["encoding"] = self.encoding
         return info
+
+
+class FileSink(InheritedOptions, Sink):
+    """Base class for sinks writing a single local file.
+
+    Options shared by every file sink:
+
+    ``path``
+        Target file; relative paths resolve against the run's working directory.
+    ``mode``
+        ``overwrite`` (default, atomic), ``append``, ``error`` if the target
+        exists, or ``ignore`` (skip silently).
+    ``encoding`` / ``encoding_errors`` / ``bom``
+        Output codec, encoding error handler, and whether to write a
+        byte-order mark.
+    ``compression`` / ``compresslevel``
+        ``infer`` from the extension or an explicit codec.
+    ``atomic``
+        Write to a temporary file and rename it into place (overwrite only).
+    ``columns``
+        Subset and order of columns to write.
+    ``schema_sidecar``
+        Also write ``<file>.schema.json`` describing the columns.
+    """
+
+    #: Whether new rows can simply be written after the existing content.
+    #: Formats with a closing structure (a JSON array, an XML root) set this
+    #: to ``False`` and are appended to by rewriting the merged result.
+    streaming_append: ClassVar[bool] = True
+    #: Newline translation passed to the text writer.
+    newline: ClassVar[str | None] = ""
+
+    def __init__(
+        self,
+        path: str | os.PathLike,
+        *,
+        mode: str = "overwrite",
+        encoding: str = "utf-8",
+        encoding_errors: str = "strict",
+        bom: bool = False,
+        compression: str | None = "infer",
+        compresslevel: int | None = None,
+        atomic: bool = True,
+        columns: Sequence[str] | None = None,
+        schema_sidecar: bool = False,
+    ) -> None:
+        if not isinstance(path, (str, os.PathLike)):
+            raise ConfigError(f"{self.name or type(self).__name__} sink needs a single file path, got {path!r}")
+        self.path = path
+        self.mode = WriteMode.parse(mode)
+        self.encoding = normalize_encoding(encoding)
+        self.encoding_errors = validate_errors(encoding_errors)
+        self.bom = bool(bom)
+        normalize_compression(compression)
+        self.compression = compression
+        if compresslevel is not None and not 0 <= int(compresslevel) <= 9:
+            raise ConfigError(f"compresslevel must be between 0 and 9, got {compresslevel!r}")
+        self.compresslevel = compresslevel
+        self.atomic = bool(atomic)
+        self.columns = list(columns) if columns is not None else None
+        self.schema_sidecar = bool(schema_sidecar)
+
+    def target(self, ctx: Any = None) -> Path:
+        """Resolved output path."""
+        return resolve_path(self.path, ctx)
+
+    def prepare_table(self, table: Table) -> Table:
+        """Restrict ``table`` to the configured columns."""
+        if self.columns is None:
+            return table
+        return table.select(self.columns)
+
+    @abc.abstractmethod
+    def write_stream(self, stream: TextIO, table: Table, *, appending: bool) -> None:
+        """Render ``table`` to ``stream``; ``appending`` continues an existing file."""
+
+    def check_append(self, target: Path, table: Table) -> Table:
+        """Validate (and possibly reorder) ``table`` before appending to ``target``."""
+        return table
+
+    def read_existing(self, target: Path) -> Table:
+        """Load the current content of ``target`` for formats without streaming append."""
+        raise ConnectorError(
+            f"{self.name or type(self).__name__} sink cannot append to an existing file",
+            details={"path": str(target)},
+        )
