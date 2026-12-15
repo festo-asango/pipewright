@@ -153,3 +153,68 @@ class DialectOptions:
         data = dataclasses.asdict(self)
         data["quoting"] = quoting_name(self.quoting)
         return data
+
+
+def _consistency_score(lines: Sequence[str], delimiter: str, quotechar: str) -> tuple[int, int]:
+    """(number of lines agreeing on the modal field count, that field count)."""
+    counts: dict[int, int] = {}
+    reader = csv.reader(lines, delimiter=delimiter, quotechar=quotechar)
+    try:
+        for row in reader:
+            if row:
+                counts[len(row)] = counts.get(len(row), 0) + 1
+    except csv.Error:
+        return 0, 0
+    if not counts:
+        return 0, 0
+    width, agreeing = max(counts.items(), key=lambda item: (item[1], item[0]))
+    return (agreeing if width > 1 else 0), width
+
+
+def guess_delimiter(sample: str, candidates: Sequence[str] = SNIFF_DELIMITERS, quotechar: str = '"') -> str | None:
+    """Pick the delimiter producing the most consistent multi-field rows."""
+    lines = [line for line in sample.splitlines()[:50] if line.strip()]
+    if not lines:
+        return None
+    best: tuple[int, int] = (0, 0)
+    choice: str | None = None
+    for delimiter in candidates:
+        score = _consistency_score(lines, delimiter, quotechar)
+        if score > best:
+            best, choice = score, delimiter
+    return choice
+
+
+def sniff_dialect(sample: str, base: DialectOptions | None = None, *, candidates: Sequence[str] = SNIFF_DELIMITERS) -> DialectOptions:
+    """Guess delimiter, quote character and spacing for ``sample``.
+
+    ``base`` supplies the options that are not sniffed (line terminator,
+    escape character, strictness).  Single-column data falls back to the base
+    delimiter.
+    """
+    base = base or DialectOptions()
+    if not sample.strip():
+        return base
+    sniffer = csv.Sniffer()
+    try:
+        sniffed = sniffer.sniff(sample, delimiters="".join(candidates))
+    except csv.Error:
+        sniffed = None
+    if sniffed is not None and sniffed.delimiter in candidates:
+        heuristic = guess_delimiter(sample, candidates, sniffed.quotechar or '"')
+        delimiter = sniffed.delimiter
+        # The sniffer occasionally prefers a delimiter that appears inside values;
+        # trust the consistency heuristic when it disagrees strongly.
+        if heuristic and heuristic != delimiter:
+            lines = [line for line in sample.splitlines()[:50] if line.strip()]
+            if _consistency_score(lines, heuristic, '"') > _consistency_score(lines, delimiter, '"'):
+                delimiter = heuristic
+        return dataclasses.replace(
+            base,
+            delimiter=delimiter,
+            quotechar=sniffed.quotechar or base.quotechar,
+            skipinitialspace=bool(sniffed.skipinitialspace),
+            doublequote=bool(sniffed.doublequote) if sniffed.quotechar else base.doublequote,
+        )
+    guessed = guess_delimiter(sample, candidates)
+    return base.with_delimiter(guessed) if guessed else base
