@@ -158,3 +158,24 @@ class SlidingWindowLimiter(Limiter):
             if excess <= 0:
                 return 0.0
             return max(0.0, self._events[excess - 1] + self.window - now)
+
+
+def rate_limited(limiter: Limiter, *, block: bool = True, timeout: float | None = None, tokens: float = 1) -> Callable:
+    """Decorator that acquires from ``limiter`` before every call.
+
+    With ``block=False`` (or when a blocking acquire times out) the call is
+    refused with :class:`~pipewright.util.errors.RateLimitExceeded`, whose
+    ``retry_after`` tells the caller how long to wait.
+    """
+
+    def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            allowed = limiter.acquire(tokens, timeout) if block else limiter.try_acquire(tokens)
+            if not allowed:
+                raise RateLimitExceeded(limiter.wait_time(tokens))
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    return decorate
