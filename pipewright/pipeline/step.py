@@ -131,3 +131,110 @@ def parse_inputs(value: Any, *, step: str) -> tuple[StepInput, ...]:
                 details={"step": step, "option": "inputs"},
             )
     return tuple(result)
+
+
+def _named_input(name: str, upstream: Any, step: str) -> StepInput:
+    if not INPUT_NAME_RE.match(name):
+        raise ConfigError(f"step {step!r}: invalid input name {name!r}", details={"step": step, "option": "inputs"})
+    if not isinstance(upstream, str):
+        raise ConfigError(
+            f"step {step!r}: input {name!r} must name a step, got {upstream!r}", details={"step": step, "option": "inputs"}
+        )
+    return StepInput(_check_ref(upstream.strip(), step), name)
+
+
+def _check_ref(ref: str, step: str) -> str:
+    if not STEP_ID_RE.match(ref):
+        raise ConfigError(f"step {step!r}: invalid input reference {ref!r}", details={"step": step, "option": "inputs"})
+    if ref == step:
+        raise ConfigError(f"step {step!r} cannot use its own output as input", details={"step": step, "option": "inputs"})
+    return ref
+
+
+def normalize_tags(value: Any, *, step: str) -> tuple[str, ...]:
+    """Tags as a de-duplicated tuple of non-empty strings."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, Iterable):
+        raise ConfigError(f"step {step!r}: tags must be a list of strings", details={"step": step, "option": "tags"})
+    tags: list[str] = []
+    for tag in value:
+        if not isinstance(tag, str) or not tag.strip():
+            raise ConfigError(f"step {step!r}: invalid tag {tag!r}", details={"step": step, "option": "tags"})
+        tags.append(tag.strip())
+    return tuple(dict.fromkeys(tags))
+
+
+@dataclasses.dataclass(frozen=True)
+class Step:
+    """A single pipeline node.
+
+    ``type`` is the component name looked up in the registry for ``kind``;
+    custom steps may instead carry a Python ``function``.  ``retry``,
+    ``timeout`` and ``cache`` left as ``None`` inherit the pipeline settings.
+    """
+
+    id: str
+    kind: StepKind
+    type: str = ""
+    inputs: tuple[StepInput, ...] = ()
+    options: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+    retry: RetryPolicy | None = None
+    timeout: float | None = None
+    cache: bool | None = None
+    condition: str | None = None
+    tags: tuple[str, ...] = ()
+    description: str = ""
+    enabled: bool = True
+    function: Callable[..., Any] | None = dataclasses.field(default=None, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not STEP_ID_RE.match(self.id):
+            raise ConfigError(
+                f"invalid step id {self.id!r}: start with a letter or underscore and use letters, digits, '_' or '-'",
+                details={"step": self.id},
+            )
+        sid = self.id
+        object.__setattr__(self, "kind", StepKind.parse(self.kind, step=sid))
+        object.__setattr__(self, "inputs", parse_inputs(self.inputs, step=sid))
+        if not isinstance(self.options, Mapping):
+            raise ConfigError(f"step {sid!r}: options must be a table", details={"step": sid, "option": "options"})
+        object.__setattr__(self, "options", dict(self.options))
+        if not isinstance(self.type, str):
+            raise ConfigError(f"step {sid!r}: type must be a string", details={"step": sid, "option": "type"})
+        object.__setattr__(self, "type", self.type.strip())
+        if self.function is not None and not callable(self.function):
+            raise ConfigError(f"step {sid!r}: function must be callable", details={"step": sid, "option": "function"})
+        if not self.type and self.function is None:
+            what = "a type or a function" if self.kind is StepKind.CUSTOM else "a component type"
+            raise ConfigError(f"step {sid!r} ({self.kind.value}) needs {what}", details={"step": sid, "option": "type"})
+        if self.function is not None and self.kind is not StepKind.CUSTOM:
+            raise ConfigError(
+                f"step {sid!r}: only custom steps can wrap a Python function", details={"step": sid, "option": "function"}
+            )
+        if self.inputs and not self.kind.takes_inputs:
+            raise ConfigError(f"source step {sid!r} cannot have inputs", details={"step": sid, "option": "inputs"})
+        if not self.inputs and self.kind.requires_inputs:
+            raise ConfigError(
+                f"{self.kind.value} step {sid!r} needs at least one input", details={"step": sid, "option": "inputs"}
+            )
+        try:
+            object.__setattr__(self, "retry", RetryPolicy.from_config(self.retry))
+        except ConfigError as exc:
+            raise ConfigError(f"step {sid!r}: {exc.message}", details={"step": sid, "option": "retry"}) from None
+        object.__setattr__(self, "timeout", parse_timeout(self.timeout, step=sid))
+        if self.cache is not None and not isinstance(self.cache, bool):
+            raise ConfigError(f"step {sid!r}: cache must be true or false", details={"step": sid, "option": "cache"})
+        if self.condition is not None:
+            if not isinstance(self.condition, str):
+                raise ConfigError(
+                    f"step {sid!r}: condition must be an expression string", details={"step": sid, "option": "condition"}
+                )
+            object.__setattr__(self, "condition", self.condition.strip() or None)
+        object.__setattr__(self, "tags", normalize_tags(self.tags, step=sid))
+        if not isinstance(self.enabled, bool):
+            raise ConfigError(f"step {sid!r}: enabled must be true or false", details={"step": sid, "option": "enabled"})
+
+    # -- inputs -----------------------------------------------------------
