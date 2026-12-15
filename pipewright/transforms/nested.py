@@ -292,3 +292,46 @@ class Flatten(TableTransform):
             table.schema.field(n) if n not in owners else Field(n, infer_dtype(r[n] for r in rows)) for n in names
         ]
         return Table(Schema(fields), rows, validate=False)
+
+
+@TRANSFORMS.register("nest", aliases=("pack",))
+class Nest(TableTransform):
+    """Combine the selected columns into one map column.
+
+    Options:
+        columns: selection spec of the columns to pack.
+        into: name of the new map column.
+        keep_original: keep the packed columns as well.
+        skip_nulls: leave null values out of the map.
+    """
+
+    name = "nest"
+
+    def __init__(self, columns: SelectorSpec, into: str, keep_original: bool = False, skip_nulls: bool = False) -> None:
+        if not into:
+            raise TransformError("nest needs an 'into' column name")
+        self.columns = columns
+        self.into = into
+        self.keep_original = bool(keep_original)
+        self.skip_nulls = bool(skip_nulls)
+
+    def _packed(self, schema: Schema) -> list[str]:
+        return select_columns(schema, self.columns, allow_empty=False)
+
+    def output_schema(self, input_schema: Schema) -> Schema:
+        packed = self._packed(input_schema)
+        kept = [f for f in input_schema if self.keep_original or f.name not in packed]
+        if any(f.name == self.into for f in kept):
+            raise TransformError(f"nest target column {self.into!r} already exists")
+        return Schema([*kept, Field(self.into, DataType.MAP, nullable=False)])
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = self.output_schema(table.schema)
+        packed = self._packed(table.schema)
+        names = schema.names
+        rows: list[Row] = []
+        for row in table.rows:
+            out = {n: row[n] for n in names if n != self.into}
+            out[self.into] = {c: row[c] for c in packed if not (self.skip_nulls and is_null(row[c]))}
+            rows.append({n: out[n] for n in names})
+        return Table(schema, rows, validate=False)
