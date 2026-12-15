@@ -128,3 +128,65 @@ class XmlSource(FileSource):
         self.infer_types = bool(infer_types)
         self.null_values = NullValues(null_values)
         self.on_type_error = check_choice("on_type_error", on_type_error, ("raise", "null"))
+
+    def _record(self, element: ET.Element) -> dict[str, Any]:
+        record = element_to_record(
+            element,
+            attributes=self.attributes,
+            attribute_prefix=self.attribute_prefix,
+            text_key=self.text_key,
+            strip_namespaces=self.strip_namespaces,
+        )
+        if self.flatten:
+            record = flatten_record(record, sep=self.sep)
+        return {key: self.null_values.convert(value) for key, value in record.items()}
+
+    def _iter_streaming(self, stream: TextIO, tag: str) -> Iterator[ET.Element]:
+        """Yield outermost ``tag`` elements below the root as soon as they are complete.
+
+        Each yielded element is detached from its parent afterwards so memory
+        use stays proportional to one record.
+        """
+        stack: list[ET.Element] = []
+        nested = 0
+        for event, element in ET.iterparse(stream, events=("start", "end")):
+            if event == "start":
+                stack.append(element)
+                if len(stack) > 1 and local_name(element.tag) == tag:
+                    nested += 1
+                continue
+            stack.pop()
+            if not stack or local_name(element.tag) != tag:
+                continue
+            nested -= 1
+            if nested == 0:
+                yield element
+                stack[-1].remove(element)
+
+    def _elements(self, stream: TextIO) -> Iterator[ET.Element]:
+        path = self.record_path
+        if path is None:
+            root = ET.parse(stream).getroot()
+            yield from (child for child in root if isinstance(child.tag, str))
+            return
+        if _SIMPLE_TAG_RE.match(path):
+            yield from self._iter_streaming(stream, path)
+            return
+        root = ET.parse(stream).getroot()
+        parts = path.split("/")
+        if parts and parts[0] and local_name(root.tag) == parts[0] and not path.startswith("."):
+            path = "/".join(parts[1:]) or "."
+        yield from root.iterfind(path)
+
+    def records(self, stream: TextIO, label: str) -> list[dict[str, Any]]:
+        """Parse record dictionaries (string values) from an XML stream."""
+        try:
+            return [self._record(element) for element in self._elements(stream)]
+        except ET.ParseError as exc:
+            line, column = exc.position
+            raise ConnectorError(
+                f"invalid XML in {label} at line {line}, column {column}: {exc}",
+                details={"source": label, "line": line, "column": column},
+            ) from exc
+        except SyntaxError as exc:
+            raise ConfigError(f"invalid record_path {self.record_path!r}: {exc}") from exc
