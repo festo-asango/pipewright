@@ -130,3 +130,60 @@ def run_pipeline_command(args: argparse.Namespace, app: "CliApp") -> int:
             app.output.warn(f"could not record {kind} in the catalog: {message}")
     _report(app, args, result)
     return ExitCode.OK if result.ok else ExitCode.FAILURE
+
+
+def _reopen_catalog_run(app: "CliApp", run_id: str) -> None:
+    """Mark a finished catalog run as running again so its new outcome is recorded."""
+    import dataclasses
+
+    from ...catalog import RunStatus
+
+    record = app.catalog.runs.find_run(run_id)
+    if record is not None and record.status.is_terminal:
+        app.catalog.runs.save_run(dataclasses.replace(record, status=RunStatus.RUNNING, error=None, finished_at=None))
+
+
+def _report(app: "CliApp", args: argparse.Namespace, result: Any) -> None:
+    out = app.output
+    shown = args.show_output
+    if out.json_mode:
+        data = result.to_dict(include_outputs=False)
+        if shown:
+            data["output"] = {"step": shown, "rows": result.output(shown)}
+        out.json(data)
+        return
+    out.print(result.summary())
+    if result.failed:
+        out.print(f"resume with: pipewright run {args.pipeline} --resume {result.run_id}", err=True)
+    if shown:
+        out.print()
+        out.table(result.output(shown), title=f"output of {shown}", max_rows=50)
+
+
+@command("plan", help="show what a pipeline run would do", order=21)
+def plan_command(parser: argparse.ArgumentParser) -> Any:
+    _add_selection(parser)
+    parser.add_argument("--format", choices=PLAN_FORMATS, default="text", help="text plan or a diagram (dot, mermaid)")
+    parser.add_argument("--validate", action="store_true", help="also check component options and report problems")
+    return plan_pipeline_command
+
+
+def plan_pipeline_command(args: argparse.Namespace, app: "CliApp") -> int:
+    """Print the execution plan or a diagram of the pipeline."""
+    from ...pipeline import plan_run, to_dot, to_mermaid, validate_pipeline
+
+    pipeline = _load(app, args.pipeline)
+    if args.validate:
+        report = validate_pipeline(pipeline)
+        for problem in report.warnings:
+            app.output.warn(str(problem))
+        report.raise_for_errors()
+    if args.format == "dot":
+        app.output.emit({"format": "dot", "diagram": to_dot(pipeline)}, lambda: to_dot(pipeline).rstrip("\n"))
+        return ExitCode.OK
+    if args.format == "mermaid":
+        app.output.emit({"format": "mermaid", "diagram": to_mermaid(pipeline)}, lambda: to_mermaid(pipeline).rstrip("\n"))
+        return ExitCode.OK
+    plan = plan_run(pipeline, _params(args), select=args.select, exclude=args.exclude, validate=False)
+    app.output.emit(plan.to_dict(), plan.describe)
+    return ExitCode.OK
