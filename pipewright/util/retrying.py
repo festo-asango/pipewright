@@ -266,3 +266,13 @@ class Retrying:
                 return
             state = RetryState(number, self.clock() - start, exception=attempt.exception)
             delay = self._after_failure(state, delay)
+
+
+def retry(fn: F | None = None, /, **options: Any) -> Any:
+    """Decorator form of :class:`Retrying`; usable bare (``@retry``) or with its keyword arguments.
+
+    The decorated function gains a ``retrying`` attribute exposing the
+    policy (and its ``statistics`` after a call).
+    """
+    policy = Retrying(**options)
+    return policy(fn) if fn is not None else policy
