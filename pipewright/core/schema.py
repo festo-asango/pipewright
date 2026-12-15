@@ -137,3 +137,84 @@ class Schema(Sequence[Field]):
                 dtype = DataType.ANY
             fields.append(Field(name, dtype, nullable=True))
         return cls(fields)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any] | Sequence[Any]) -> "Schema":
+        if isinstance(data, Mapping):
+            if "fields" in data:
+                return cls(Field.from_dict(f) for f in data["fields"])
+            return cls(Field(name, DataType.parse(t)) for name, t in data.items())
+        return cls(Field.from_dict(f) for f in data)
+
+    @classmethod
+    def from_json(cls, text: str) -> "Schema":
+        return cls.from_dict(json.loads(text))
+
+    # -- sequence protocol --------------------------------------------------
+
+    def __len__(self) -> int:
+        return len(self._fields)
+
+    def __iter__(self) -> Iterator[Field]:
+        return iter(self._fields)
+
+    def __getitem__(self, key: int | str | slice) -> Any:  # type: ignore[override]
+        if isinstance(key, str):
+            return self.field(key)
+        if isinstance(key, slice):
+            return Schema(self._fields[key])
+        return self._fields[key]
+
+    def __contains__(self, name: object) -> bool:
+        if isinstance(name, Field):
+            return name.name in self._index and self._fields[self._index[name.name]] == name
+        return name in self._index
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Schema):
+            return NotImplemented
+        return self._fields == other._fields
+
+    def __hash__(self) -> int:
+        return hash(self._fields)
+
+    def __repr__(self) -> str:
+        inner = ", ".join(str(f) for f in self._fields)
+        return f"Schema({inner})"
+
+    # -- lookup ---------------------------------------------------------------
+
+    @property
+    def names(self) -> list[str]:
+        return [f.name for f in self._fields]
+
+    @property
+    def types(self) -> list[DataType]:
+        return [f.dtype for f in self._fields]
+
+    def field(self, name: str) -> Field:
+        try:
+            return self._fields[self._index[name]]
+        except KeyError:
+            raise ColumnNotFoundError(name, self.names) from None
+
+    def get(self, name: str, default: Field | None = None) -> Field | None:
+        idx = self._index.get(name)
+        return default if idx is None else self._fields[idx]
+
+    def index_of(self, name: str) -> int:
+        try:
+            return self._index[name]
+        except KeyError:
+            raise ColumnNotFoundError(name, self.names) from None
+
+    def dtype_of(self, name: str) -> DataType:
+        return self.field(name).dtype
+
+    def require(self, names: Iterable[str]) -> None:
+        """Raise :class:`ColumnNotFoundError` if any name is missing."""
+        for name in names:
+            if name not in self._index:
+                raise ColumnNotFoundError(name, self.names)
+
+    # -- derivation -----------------------------------------------------------
