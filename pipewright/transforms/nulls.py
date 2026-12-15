@@ -62,3 +62,89 @@ class FillNull(TableTransform):
             raise TransformError("fill_null needs 'values', 'value' or a non-constant 'strategy'")
         if self.limit is not None and self.strategy not in ("forward", "backward"):
             raise TransformError("fill_null 'limit' only applies to forward/backward strategies")
+
+    def _is_missing(self, value: Any) -> bool:
+        if is_null(value):
+            return True
+        return self.treat_empty_as_null and isinstance(value, str) and not value.strip()
+
+    def _strategy_columns(self, schema: Schema) -> list[str]:
+        if self.strategy == "constant" and self.value is None:
+            return []
+        if self.columns is not None:
+            names = select_columns(schema, self.columns, allow_empty=False)
+        elif self.strategy in ("mean", "median"):
+            names = [f.name for f in schema if f.dtype.is_numeric]
+        elif self.strategy == "constant":
+            # Without explicit columns a constant only fills columns of a matching kind,
+            # so ``value=0`` does not turn null strings into "0".
+            kind = type_of(self.value)
+            names = [
+                f.name
+                for f in schema
+                if f.dtype in (kind, DataType.ANY)
+                or (f.dtype.is_numeric and kind in (DataType.INT, DataType.FLOAT))
+            ]
+        else:
+            names = list(schema.names)
+        return [n for n in names if n not in self.values and n not in self.partition_by]
+
+    def process(self, table: Table, ctx: Any = None) -> Table:
+        schema = table.schema
+        schema.require(self.values)
+        schema.require(self.partition_by)
+        rows = table.to_dicts()
+        filled = 0
+        for name, constant in self.values.items():
+            filled += self._fill_constant(rows, name, _typed(constant, schema.field(name).dtype, name))
+        targets = self._strategy_columns(schema)
+        if targets:
+            groups = _partition(rows, self.partition_by)
+            for name in targets:
+                if self.strategy == "constant":
+                    filled += self._fill_constant(rows, name, _typed(self.value, schema.field(name).dtype, name))
+                    continue
+                for members in groups:
+                    if self.strategy == "forward":
+                        filled += self._fill_directional(members, name)
+                    elif self.strategy == "backward":
+                        filled += self._fill_directional(list(reversed(members)), name)
+                    else:
+                        filled += self._fill_statistic(members, name, schema.field(name).dtype)
+        incr_metric(ctx, f"transform.{self.label}.values_filled", filled)
+        return Table(schema, rows, validate=False)
+
+    def _fill_constant(self, rows: list[Row], name: str, constant: Any) -> int:
+        count = 0
+        for row in rows:
+            if self._is_missing(row[name]):
+                row[name] = constant
+                count += 1
+        return count
+
+    def _fill_directional(self, rows: Sequence[Row], name: str) -> int:
+        count = 0
+        last: Any = None
+        have_last = False
+        run = 0
+        for row in rows:
+            if self._is_missing(row[name]):
+                run += 1
+                if have_last and (self.limit is None or run <= self.limit):
+                    row[name] = last
+                    count += 1
+            else:
+                last, have_last, run = row[name], True, 0
+        return count
+
+    def _fill_statistic(self, rows: Sequence[Row], name: str, dtype: DataType) -> int:
+        accumulator = make_accumulator(_STATISTICS[self.strategy])
+        for row in rows:
+            if not self._is_missing(row[name]):
+                accumulator.add(row[name])
+        statistic = accumulator.result()
+        if statistic is None:
+            return 0
+        if dtype is DataType.INT and isinstance(statistic, float):
+            statistic = round(statistic)
+        return self._fill_constant(list(rows), name, statistic)
