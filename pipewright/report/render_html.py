@@ -251,3 +251,69 @@ class HtmlRenderer(Renderer):
 
     def section_heading(self, section: Section, depth: int) -> str:
         return self._heading(section.title, section_level(depth), self.anchor(section))
+
+    def render_section(self, block: Section, depth: int) -> str:
+        inner = super().render_section(block, depth)
+        return f'<section class="pw-section">\n{inner}\n</section>'
+
+    def render_heading(self, block: Heading, depth: int) -> str:
+        return self._heading(block.text, block.level, self.anchor(block))
+
+    def render_paragraph(self, block: Paragraph, depth: int) -> str:
+        return f"<p>{inline_to_html(block.text)}</p>"
+
+    def render_list(self, block: BulletList, depth: int) -> str:
+        tag = "ol" if block.ordered else "ul"
+        items = "".join(f"<li>{inline_to_html(item)}</li>" for item in block.items)
+        return f"<{tag}>{items}</{tag}>"
+
+    def render_table(self, block: TableBlock, depth: int) -> str:
+        visible = block.visible_table()
+        formats = block.column_formats()
+        columns = visible.columns
+        out = []
+        if block.title:
+            out.append(f'<p class="pw-block-title">{inline_to_html(block.title)}</p>')
+        if not columns:
+            out.append('<p class="pw-note">(no columns)</p>')
+            return "\n".join(out)
+        classes = {Alignment.RIGHT: ' class="pw-right"', Alignment.CENTER: ' class="pw-center"'}
+        aligns = [classes.get(formats[c].align or Alignment.LEFT, "") for c in columns]
+        head = []
+        for name, label, align in zip(columns, header_labels(columns, formats), aligns):
+            dtype = visible.schema.dtype_of(name)
+            kind = "number" if dtype.is_numeric or dtype in (DataType.BOOL, DataType.DURATION) else "text"
+            head.append(f'<th scope="col" data-type="{kind}"{align}>{esc(label)}</th>')
+        rows = []
+        for row in visible.rows:
+            cells = []
+            for name, align in zip(columns, aligns):
+                value = row[name]
+                text = formats[name].format(value)
+                key = sort_key(value)
+                sort_attr = f' data-sort="{esc(key)}"' if key is not None else ""
+                if is_null(value):
+                    cells.append(f'<td{align}{sort_attr}><span class="pw-null">{esc(text)}</span></td>')
+                else:
+                    cells.append(f"<td{align}{sort_attr}>{esc(text)}</td>")
+            rows.append("<tr>" + "".join(cells) + "</tr>")
+        table_class = ' class="pw-sortable"' if self.sortable else ""
+        caption = f"<caption hidden>{esc(block.title)}</caption>" if block.title else ""
+        out.append(
+            f'<div class="pw-table-wrap"><table{table_class}>{caption}<thead><tr>{"".join(head)}</tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table></div>'
+        )
+        notes = []
+        if not visible.num_rows:
+            notes.append("(no rows)")
+        if block.hidden_rows:
+            plural = "s" if block.hidden_rows != 1 else ""
+            notes.append(
+                f"… {format_integer(block.hidden_rows)} more row{plural} "
+                f"(showing {format_integer(visible.num_rows)} of {format_integer(block.table.num_rows)})"
+            )
+        if notes:
+            out.append(f'<p class="pw-note">{esc(" ".join(notes))}</p>')
+        if block.caption:
+            out.append(f'<p class="pw-caption">{inline_to_html(block.caption)}</p>')
+        return "\n".join(out)
