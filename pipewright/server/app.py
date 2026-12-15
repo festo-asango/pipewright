@@ -87,3 +87,62 @@ class App:
                 log.exception("error handling %s %s", request.method, request.path)
         response.headers.update(self.cors_headers(request))
         return response
+
+
+class RequestHandler(BaseHTTPRequestHandler):
+    """Adapter from :mod:`http.server` to :meth:`App.handle`."""
+
+    server: "AppServer"
+    protocol_version = "HTTP/1.1"
+    server_version = "pipewright"
+
+    def _serve(self) -> None:
+        started = time.perf_counter()
+        response = self._response()
+        self.send_response(response.status)
+        streaming = response.stream is not None
+        headers = dict(response.headers)
+        if streaming:
+            headers["Connection"] = "close"
+            self.close_connection = True
+        else:
+            headers["Content-Length"] = str(len(response.body))
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.end_headers()
+        sent = 0
+        try:
+            if streaming:
+                for chunk in response.stream:  # type: ignore[union-attr]
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                    sent += len(chunk)
+            elif self.command != "HEAD":
+                self.wfile.write(response.body)
+                sent = len(response.body)
+        except (BrokenPipeError, ConnectionResetError):
+            log.debug("client went away during %s %s", self.command, self.path)
+        finally:
+            close = getattr(response.stream, "close", None)
+            if callable(close):
+                close()
+        elapsed = (time.perf_counter() - started) * 1000
+        log.info("%s %s %s %d %dB %.1fms", self.client_address[0], self.command, self.path, response.status, sent, elapsed)
+
+    def _response(self) -> Response:
+        length = self.headers.get("Content-Length")
+        try:
+            size = int(length) if length else 0
+        except ValueError:
+            return Response.error(HTTPError(400, "invalid Content-Length header"))
+        if size > MAX_BODY:
+            self.close_connection = True
+            return Response.error(HTTPError(413, f"request body exceeds {MAX_BODY} bytes", code="body_too_large"))
+        body = self.rfile.read(size) if size else b""
+        request = Request.from_target(self.command, self.path, dict(self.headers.items()), body, client=self.client_address[0])
+        return self.server.app.handle(request)
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _serve
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - signature of the base class
+        log.debug("%s - %s", self.address_string(), format % args)
