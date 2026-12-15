@@ -320,3 +320,67 @@ def _check_strftime(args: list[Any]) -> str | None:
     if fmt is not None and "%" not in fmt:
         return f"format {fmt!r} contains no strftime directives such as %Y or %d"
     return None
+
+
+@scalar("parse_date", "text:string", "format:string?", returns=DataType.DATE, category="datetime", validator=_check_strftime)
+def parse_date_(text: Any, fmt: str | None = None) -> _dt.date:
+    """Parse text into a date, with an optional ``strptime`` format; raises on invalid text."""
+    if fmt is None:
+        try:
+            return parse_date(str(text))
+        except TypeCoercionError:
+            raise ExpressionError(f"parse_date() cannot parse {text!r} as a date") from None
+    return _dt.datetime.strptime(str(text).strip(), fmt).date()
+
+
+@scalar(
+    "format_date",
+    "value:datetime",
+    "format:string",
+    returns=DataType.STRING,
+    category="datetime",
+    aliases=("strftime",),
+    validator=_check_strftime,
+)
+def format_date(value: Any, fmt: str) -> str:
+    """Format a date or timestamp with ``strftime`` directives."""
+    return as_temporal(value, "format_date").strftime(fmt)
+
+
+@scalar(
+    "to_timestamp",
+    "value:datetime",
+    "format:string?",
+    returns=DataType.DATETIME,
+    category="datetime",
+    aliases=("to_datetime",),
+    validator=_check_strftime,
+)
+def to_timestamp(value: Any, fmt: str | None = None) -> _dt.datetime:
+    """Convert text (optionally with a ``strptime`` format), a date or epoch seconds to a timestamp."""
+    if fmt is not None and isinstance(value, str):
+        return _dt.datetime.strptime(value.strip(), fmt)
+    return _as_datetime(as_temporal(value, "to_timestamp"))
+
+
+@scalar("epoch", "value:datetime", returns=DataType.FLOAT, category="datetime", aliases=("unix_timestamp",))
+def epoch(value: Any) -> float:
+    """Seconds since 1970-01-01 UTC; naive timestamps are taken as UTC."""
+    moment = _as_datetime(as_temporal(value, "epoch"))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=_UTC)
+    return (moment - _EPOCH).total_seconds()
+
+
+@scalar("make_date", "year:int", "month:int", "day:int", returns=DataType.DATE, category="datetime")
+def make_date(year: Any, month: Any, day: Any) -> _dt.date:
+    """Build a date from its components."""
+    return _dt.date(int(year), int(month), int(day))
+
+
+@scalar("last_day", "value:datetime", returns=DataType.DATE, category="datetime")
+def last_day(value: Any) -> _dt.date:
+    """Last day of the month containing the value."""
+    moment = as_temporal(value, "last_day")
+    day = moment.date() if isinstance(moment, _dt.datetime) else moment
+    return day.replace(day=calendar.monthrange(day.year, day.month)[1])
