@@ -198,3 +198,45 @@ def indent(text: str, prefix: str, *, first: str | None = None) -> str:
         lead = first if index == 0 and first is not None else prefix
         out.append((lead + line).rstrip() if line else lead.rstrip())
     return "\n".join(out)
+
+
+def fit_widths(natural: Sequence[int], available: int, minimum: Sequence[int] | int = 3) -> list[int]:
+    """Shrink column widths so that their sum does not exceed ``available``.
+
+    Columns keep their natural width when everything fits.  Otherwise the
+    widest columns are reduced first (water-filling), never below their
+    minimum, so narrow columns such as ids and flags stay readable.  If even
+    the minimums do not fit, the minimums are returned.
+    """
+    widths = list(natural)
+    minimums = [minimum] * len(widths) if isinstance(minimum, int) else list(minimum)
+    if len(minimums) != len(widths):
+        raise ConfigError("minimum widths must match the number of columns")
+    minimums = [min(m, w) for m, w in zip(minimums, widths)]
+    excess = sum(widths) - available
+    if excess <= 0:
+        return widths
+    if sum(minimums) >= available:
+        return minimums
+    while excess > 0:
+        shrinkable = [i for i, w in enumerate(widths) if w > minimums[i]]
+        if not shrinkable:
+            break
+        top = max(widths[i] for i in shrinkable)
+        leaders = [i for i in shrinkable if widths[i] == top]
+        runner_up = max((widths[i] for i in shrinkable if widths[i] < top), default=0)
+        floor = max(runner_up, max(minimums[i] for i in leaders))
+        step = min(top - floor, -(-excess // len(leaders))) or 1
+        for i in leaders:
+            if excess <= 0:
+                break
+            cut = min(step, widths[i] - minimums[i], excess)
+            widths[i] -= cut
+            excess -= cut
+    return widths
+
+
+def underline(text: str, char: str = "=") -> str:
+    """A rule of ``char`` as wide as the longest line of ``text``."""
+    width = max((display_width(line) for line in text.split("\n")), default=0)
+    return char * max(width, 1)
