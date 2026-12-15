@@ -190,3 +190,74 @@ class CsvSource(FileSource):
                 header = sniff_header(sample, dialect)
         lines = _Lines(itertools.chain(buffered, raw), comment=self.comment, start=self.skip_rows)
         return lines, dialect, bool(header)
+
+    def _names(self, header_row: list[str] | None, width: int, explicit: Schema | None, label: str) -> list[str]:
+        if header_row is not None:
+            names = unique_names(header_row)
+            if self.columns is not None:
+                if len(self.columns) != len(names):
+                    raise ConnectorError(
+                        f"{label}: 'columns' lists {len(self.columns)} names but the header has {len(names)}",
+                        details={"source": label, "header": names},
+                    )
+                return list(self.columns)
+            return names
+        if self.columns is not None:
+            return list(self.columns)
+        if explicit is not None:
+            return explicit.names
+        return [f"column_{i}" for i in range(1, width + 1)]
+
+    def _projection(self, names: list[str], label: str) -> list[tuple[int, str]]:
+        if self.usecols is None:
+            return list(enumerate(names))
+        selected: list[tuple[int, str]] = []
+        for item in self.usecols:
+            if isinstance(item, int) and not isinstance(item, bool):
+                if not 0 <= item < len(names):
+                    raise ConnectorError(f"{label}: usecols position {item} is out of range (0-{len(names) - 1})")
+                selected.append((item, names[item]))
+            elif item in names:
+                selected.append((names.index(item), item))
+            else:
+                raise ConnectorError(f"{label}: usecols names unknown column {item!r}", details={"columns": names})
+        return selected
+
+    def scan(self, stream: TextIO, label: str, explicit: Schema | None = None) -> tuple[list[str], Iterator[RowPair]]:
+        """Parse ``stream`` into column names and lazy ``(line, row)`` pairs."""
+        lines, dialect, has_header = self._prepare(stream)
+        reader = csv.reader(lines, **dialect.reader_kwargs())
+
+        def next_row() -> list[str] | None:
+            try:
+                for fields in reader:
+                    if fields or not self.skip_blank_lines:
+                        return fields
+            except csv.Error as exc:
+                raise ConnectorError(f"{label}, line {lines.line_no}: malformed CSV: {exc}", details={"source": label, "line": lines.line_no}) from exc
+            return None
+
+        first = next_row()
+        if first is None:
+            names = self._names(None, 0, explicit, label) if (self.columns or explicit) else []
+            return [name for _, name in self._projection(names, label)] if names else [], iter(())
+        header_row = first if has_header else None
+        names = self._names(header_row, len(first), explicit, label)
+        projection = self._projection(names, label)
+        width = len(names)
+        pending = None if has_header else (lines.line_no, first)
+
+        def rows() -> Iterator[RowPair]:
+            nonlocal pending
+            while True:
+                if pending is not None:
+                    line_no, fields = pending
+                    pending = None
+                else:
+                    fields = next_row()
+                    if fields is None:
+                        return
+                    line_no = lines.line_no
+                yield line_no, self._make_row(fields, width, projection, label, line_no)
+
+        return [name for _, name in projection], rows()
