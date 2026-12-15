@@ -203,3 +203,49 @@ class ValidationReport:
             return cls.from_dict(json.loads(text))
         except json.JSONDecodeError as exc:
             raise ConfigError(f"invalid validation report JSON: {exc.msg}") from exc
+
+    def to_text(self, *, verbose: bool = False, max_values: int = 3) -> str:
+        """Plain-text rendering for terminals and logs.
+
+        Failed rules are listed with their message and a few failing values;
+        passed rules are listed only when ``verbose`` is set.
+        """
+        summary = self.summary()
+        status = "PASSED" if self.passed else "FAILED"
+        subject = f" on {self.dataset}" if self.dataset else ""
+        lines = [
+            f"Validation {status}: suite {self.suite_name!r}{subject} ({self.row_count} rows, {self.duration * 1000:.1f} ms)",
+            f"  rules: {summary['rules']}  passed: {summary['passed']}  failed: {summary['failed']}"
+            + (f"  errored: {summary['errored']}" if summary["errored"] else ""),
+        ]
+        severity_parts = []
+        for level, counts in summary["by_severity"].items():
+            if counts["total"]:
+                severity_parts.append(f"{level} {counts['failed']}/{counts['total']} failed")
+        if severity_parts:
+            lines.append("  " + ", ".join(severity_parts))
+        if self.stopped_early:
+            lines.append("  stopped early after the first error")
+        shown = self.results if verbose else self.failures()
+        if shown:
+            lines.append("")
+        for result in _ordered(shown):
+            lines.append("  " + result.describe())
+            if result.failed and result.failing_values and max_values > 0:
+                sample = ", ".join(format_value(v, 40) for v in result.failing_values[:max_values])
+                lines.append(f"      failing values: {sample}")
+            if result.failed and result.row_level and result.failing_indices:
+                head = ", ".join(str(i) for i in result.failing_indices[:max_values * 3])
+                more = "" if len(result.failing_indices) <= max_values * 3 else ", ..."
+                lines.append(f"      rows: {head}{more}")
+        return "\n".join(lines)
+
+    def __str__(self) -> str:
+        return self.to_text()
+
+
+def _ordered(results: Iterable[CheckResult]) -> list[CheckResult]:
+    """Failures first, most severe first, otherwise in suite order."""
+    indexed = list(enumerate(results))
+    indexed.sort(key=lambda item: (item[1].passed, -item[1].severity.rank, item[0]))
+    return [result for _, result in indexed]
