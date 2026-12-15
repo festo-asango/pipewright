@@ -61,3 +61,94 @@ class Problem:
         if self.option:
             data["option"] = self.option
         return data
+
+
+@dataclasses.dataclass
+class ValidationReport:
+    """All problems found in a pipeline."""
+
+    pipeline: str
+    problems: list[Problem] = dataclasses.field(default_factory=list)
+    cycle: list[str] | None = None
+
+    @property
+    def errors(self) -> list[Problem]:
+        return [p for p in self.problems if p.is_error]
+
+    @property
+    def warnings(self) -> list[Problem]:
+        return [p for p in self.problems if not p.is_error]
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+    def for_step(self, step_id: str) -> list[Problem]:
+        return [p for p in self.problems if p.step == step_id]
+
+    def format(self) -> str:
+        if not self.problems:
+            return f"pipeline {self.pipeline!r} is valid"
+        head = f"pipeline {self.pipeline!r}: {len(self.errors)} error(s), {len(self.warnings)} warning(s)"
+        return "\n".join([head, *(f"  {p}" for p in self.problems)])
+
+    def raise_for_errors(self) -> None:
+        """Raise :class:`CycleError` or :class:`ConfigError` if there are errors."""
+        if self.cycle:
+            raise CycleError(self.cycle)
+        errors = self.errors
+        if not errors:
+            return
+        first = errors[0]
+        message = str(first).removeprefix("error: ")
+        if len(errors) > 1:
+            message = f"{message} (and {len(errors) - 1} more problem(s))"
+        raise ConfigError(
+            message,
+            details={"pipeline": self.pipeline, "step": first.step, "option": first.option, "problems": [str(e) for e in errors]},
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"pipeline": self.pipeline, "ok": self.ok, "problems": [p.to_dict() for p in self.problems]}
+
+
+def _without_prefix(message: str, step_id: str) -> str:
+    """Drop a leading ``step 'x': `` because problems name their step separately."""
+    return message.removeprefix(f"step {step_id!r}: ")
+
+
+class _Checker:
+    def __init__(self, pipeline: Any, check_components: bool) -> None:
+        self.pipeline = pipeline
+        self.check_components = check_components
+        self.steps: dict[str, Step] = {s.id: s for s in pipeline.steps}
+        self.report = ValidationReport(pipeline.name)
+
+    def add(self, severity: str, message: str, step: str | None = None, option: str | None = None, code: str = "invalid") -> None:
+        self.report.problems.append(Problem(severity, message, step, option, code))
+
+    def run(self) -> ValidationReport:
+        if not self.steps:
+            self.add(WARNING, "pipeline has no steps", code="empty")
+        self.check_inputs()
+        self.check_cycles()
+        declared = set(self.pipeline.params)
+        for step in self.steps.values():
+            self.check_condition(step, declared)
+            self.check_param_refs(step, declared)
+            if self.check_components:
+                self.check_component(step)
+        self.check_usage()
+        return self.report
+
+    def check_inputs(self) -> None:
+        for step in self.steps.values():
+            for item in step.inputs:
+                if item.step not in self.steps:
+                    hint = suggest(item.step, self.steps)
+                    message = f"input {item.step!r} is not a step of this pipeline"
+                    if hint:
+                        message += f"; did you mean {hint!r}?"
+                    self.add(ERROR, message, step.id, "inputs", "unknown_input")
+            if step.kind in (StepKind.SINK, StepKind.VALIDATE) and len(step.inputs) > 1:
+                self.add(ERROR, f"{step.kind.value} steps take exactly one input, got {len(step.inputs)}", step.id, "inputs", "input_count")
