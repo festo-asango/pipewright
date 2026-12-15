@@ -388,3 +388,28 @@ class DatasetStore:
                 ),
             )
         return self.get_version(name, version)
+
+    def snapshot(self, name: str, table: Table, *, run_id: str | None = None) -> DatasetVersion:
+        """Record a version computed from a table's content."""
+        return self.add_version(
+            name,
+            row_count=table.num_rows,
+            content_hash=table_fingerprint(table),
+            column_stats=column_stats(table),
+            schema=table.schema,
+            run_id=run_id,
+        )
+
+    def versions(self, name: str, *, limit: int | None = None) -> list[DatasetVersion]:
+        """Versions newest first."""
+        dataset_id = self._id(name)
+        sql = f"{_VERSION_SELECT} WHERE v.dataset_id = ? ORDER BY v.version DESC"
+        params: list[Any] = [dataset_id]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        return [DatasetVersion.from_row(row) for row in self.db.query(sql, params)]
+
+    def latest_version(self, name: str) -> DatasetVersion | None:
+        found = self.versions(name, limit=1)
+        return found[0] if found else None
