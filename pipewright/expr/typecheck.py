@@ -290,3 +290,98 @@ class TypeChecker(NodeVisitor[DataType]):
             if _equality_suspicious(operand, item_type):
                 self.warn(item, f"{item_type.value} value can never equal a {operand.value} operand")
         return _BOOL
+
+    def visit_Between(self, node: Between) -> DataType:
+        operand = self.infer(node.operand)
+        for bound in (node.low, node.high):
+            bound_type = self.infer(bound)
+            if not comparable("<=", operand, bound_type):
+                self.error(bound, f"cannot compare {operand.value} with {bound_type.value} in 'between'")
+        return _BOOL
+
+    def _pattern(self, node: Node, pattern: Node, kind: str) -> None:
+        self.infer(node)
+        pattern_type = self.infer(pattern)
+        if pattern_type not in (DataType.STRING, _ANY, _NULL):
+            self.error(pattern, f"{kind} pattern must be a string, got {pattern_type.value}")
+        operand_type = self.types[id(node)]
+        if operand_type in (DataType.LIST, DataType.MAP):
+            self.error(node, f"{kind} cannot be applied to a {operand_type.value} value")
+
+    def visit_Like(self, node: Like) -> DataType:
+        self._pattern(node.operand, node.pattern, "like")
+        return _BOOL
+
+    def visit_RegexMatch(self, node: RegexMatch) -> DataType:
+        self._pattern(node.operand, node.pattern, "regular expression")
+        if isinstance(node.pattern, Literal) and isinstance(node.pattern.value, str):
+            try:
+                re.compile(node.pattern.value)
+            except re.error as exc:
+                self.error(node.pattern, f"invalid regular expression {node.pattern.value!r}: {exc}")
+        return _BOOL
+
+    # -- structured access ----------------------------------------------------------
+
+    def visit_Member(self, node: Member) -> DataType:
+        operand = self.infer(node.operand)
+        if operand in (_ANY, _NULL):
+            return operand
+        if operand is DataType.MAP:
+            return _ANY
+        members = _TEMPORAL_MEMBERS.get(operand)
+        if members is not None:
+            if node.name in members:
+                return DataType.FLOAT if node.name == "total_seconds" else DataType.INT
+            self.error(node, f"{operand.value} values have no field {node.name!r}", hint="available: " + ", ".join(sorted(members)))
+            return _ANY
+        self.error(node, f"cannot read field {node.name!r} of a {operand.value} value")
+        return _ANY
+
+    def visit_Index(self, node: Index) -> DataType:
+        operand = self.infer(node.operand)
+        index = self.infer(node.index)
+        if operand in (_ANY, _NULL):
+            return operand
+        if operand is DataType.MAP:
+            return _ANY
+        if operand in (DataType.LIST, DataType.STRING, DataType.BYTES):
+            if index not in (DataType.INT, DataType.FLOAT, _ANY, _NULL):
+                self.error(node.index, f"{operand.value} index must be an integer, got {index.value}")
+            if operand is DataType.STRING:
+                return DataType.STRING
+            return DataType.INT if operand is DataType.BYTES else _ANY
+        self.error(node, f"cannot index a {operand.value} value")
+        return _ANY
+
+    def visit_ListExpr(self, node: ListExpr) -> DataType:
+        for item in node.items:
+            self.infer(item)
+        return DataType.LIST
+
+    # -- calls, case, cast ---------------------------------------------------------------
+
+    def visit_Call(self, node: Call) -> DataType:
+        arg_types = [self.infer(arg) for arg in node.args]
+        try:
+            function = resolve(node.name)
+        except ExpressionError as exc:
+            self.error(node, exc.message)
+            return _ANY
+        if function is None:
+            self.error(node, f"unknown function {node.name!r}", hint=did_you_mean(node.name, FUNCTIONS.names()))
+            return _ANY
+        problem = function.arity_error(len(node.args))
+        if problem:
+            self.error(node, problem, hint=function.signature())
+            return _ANY
+        for index, message in function.type_errors(arg_types):
+            self.error(node.args[index], message, hint=function.signature())
+        if function.validator is not None:
+            constants: list[Any] = [arg.value if isinstance(arg, Literal) else UNKNOWN for arg in node.args]
+            problem = function.validator(constants)
+            if problem:
+                self.error(node, problem)
+        if function.propagate_nulls and _NULL in arg_types:
+            return _NULL
+        return function.return_type(arg_types)
