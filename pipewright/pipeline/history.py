@@ -16,3 +16,15 @@ from typing import Any, Iterable
 
 from .checkpoints import RunStore
 from .results import StepResult, StepStatus
+
+
+def percentile(values: list[float], fraction: float) -> float:
+    """Linear-interpolated percentile of ``values`` (``fraction`` in ``[0, 1]``)."""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * fraction
+    low, high = math.floor(position), math.ceil(position)
+    if low == high:
+        return ordered[low]
+    return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
